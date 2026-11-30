@@ -205,18 +205,41 @@ def encode_connect_code(
     return CONNECT_CODE_PREFIX + encoded
 
 
+def _read_connect_code_from_file(raw: str) -> str | None:
+    """If `raw` is a local file path (e.g. downloaded `server.token` or `server.code`), read its text."""
+    text = str(raw or "").strip().strip("'\"")
+    if not text or "\n" in text or "\r" in text or len(text) > 512:
+        return None
+    if text.startswith(("http://", "https://")) or _CONNECT_CODE_FIND_RE.search(text):
+        return None
+    try:
+        p = Path(text).expanduser()
+        if p.is_file() and p.stat().st_size <= 8192:
+            content = p.read_text(encoding="utf-8", errors="replace")
+            if _CONNECT_CODE_FIND_RE.search(content):
+                return content
+    except OSError:
+        return None
+    return None
+
+
 def looks_like_connect_code(raw: str | None) -> bool:
     text = str(raw or "").strip()
     if not text:
         return False
-    return bool(_CONNECT_CODE_FIND_RE.search(text)) or text.startswith(("http://", "https://"))
+    if bool(_CONNECT_CODE_FIND_RE.search(text)) or text.startswith(("http://", "https://")):
+        return True
+    return _read_connect_code_from_file(text) is not None
 
 
 def decode_connect_code(raw: str) -> dict:
-    """Decode a `spwlink1_...` connect code or `http(s)://host:port/#token=...` URL."""
+    """Decode a `spwlink1_...` connect code, file path (`server.token`/`server.code`), or URL."""
     text = str(raw or "").strip().strip("'\"")
     if not text:
         raise DomainError("请粘贴服务端打印的一键连接码（spwlink1_...）。", "invalid_connect_code")
+    file_text = _read_connect_code_from_file(text)
+    if file_text is not None:
+        text = file_text.strip()
 
     match = _CONNECT_CODE_FIND_RE.search(text)
     if match:

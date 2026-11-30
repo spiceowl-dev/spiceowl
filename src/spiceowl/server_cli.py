@@ -48,6 +48,7 @@ from spiceowl.service import Controller
 
 
 TOKEN_FILENAME = "server.token"
+CODE_FILENAME = "server.code"
 PID_FILENAME = "server.pid"
 PORT_FILENAME = "server.port"
 LAST_PORT_FILENAME = "server.last_port"
@@ -191,24 +192,49 @@ def ensure_server_token(data_dir: str | Path, *, reset: bool = False) -> tuple[s
         raise DomainError("Server token file cannot be a symbolic link.", "invalid_server_token")
 
     if not reset and token_path.is_file():
-        existing = token_path.read_text(encoding="utf-8").strip()
-        if existing:
-            return _validate_token_value(existing), token_path, False
+        lines = [ln.strip() for ln in token_path.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.strip().startswith("#")]
+        if lines:
+            return _validate_token_value(lines[0]), token_path, False
 
     new_token = f"spw_{secrets.token_urlsafe(32)}"
-    temp_path = state_root / f".{TOKEN_FILENAME}.{secrets.token_hex(6)}.tmp"
+    _write_private_text_atomic(state_root, token_path, new_token + "\n")
+    return new_token, token_path, True
+
+
+def _write_private_text_atomic(state_root: Path, target_path: Path, text: str) -> None:
+    state_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temp_path = state_root / f".{target_path.name}.{secrets.token_hex(6)}.tmp"
     fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            stream.write(new_token + "\n")
+            stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
         chmod_private(temp_path, 0o600)
-        temp_path.replace(token_path)
-        chmod_private(token_path, 0o600)
+        temp_path.replace(target_path)
+        chmod_private(target_path, 0o600)
     finally:
         temp_path.unlink(missing_ok=True)
-    return new_token, token_path, True
+
+
+def persist_connect_code_files(
+    data_dir: str | Path,
+    *,
+    token: str,
+    connect_code: str,
+    token_path: Path | None = None,
+) -> Path:
+    """Save the one-line connect code into both `server.code` and line 2 of `server.token` (mode 0600)."""
+    state_root = Path(data_dir).expanduser().resolve()
+    code_path = state_root / CODE_FILENAME
+    tok_path = token_path or (state_root / TOKEN_FILENAME)
+    clean_code = str(connect_code or "").strip()
+    if clean_code:
+        if not code_path.is_symlink():
+            _write_private_text_atomic(state_root, code_path, clean_code + "\n")
+        if not os.environ.get("SPICEOWL_SERVER_TOKEN") and not tok_path.is_symlink():
+            _write_private_text_atomic(state_root, tok_path, f"{token.strip()}\n{clean_code}\n")
+    return code_path
 
 
 def _local_identity() -> tuple[str, str]:
@@ -412,7 +438,8 @@ def format_startup_banner(
     lines.append(f"  - SSH 隧道转发（若机房防火墙未放行 {port} 端口，也可手动在个人电脑运行）：")
     lines.append(f"      ssh -N -L {port}:127.0.0.1:{port} {username}@{hostname}")
     lines.append(f"    或从外部打开官方网页：https://spiceowl-dev.github.io/spiceowl/")
-    lines.append(f"  - 口令文件：{token_path}")
+    lines.append(f"  - 口令与连接码文件：{token_path}（第1行口令，第2行连接码）")
+    lines.append(f"  - 纯连接码文件：    {data_dir / CODE_FILENAME}")
     lines.append(f"  - 数据目录：{data_dir}")
     lines.append("============================================================")
     return "\n".join(lines)
@@ -713,12 +740,27 @@ def run_server(
             bound_port = int(server.server_address[1])
             _write_server_markers(app.store.directory, pid=os.getpid(), port=bound_port)
             hostname, username = _local_identity()
+            lan_ips = detect_lan_ipv4()
+            try:
+                from spiceowl.remote_client import encode_connect_code
+                live_code = encode_connect_code(
+                    name=hostname,
+                    host=lan_ips[0] if lan_ips else hostname,
+                    ips=lan_ips,
+                    user=username,
+                    port=bound_port,
+                    token=token,
+                    jump_host=resolved_jump,
+                )
+                persist_connect_code_files(app.store.directory, token=token, connect_code=live_code, token_path=token_path)
+            except Exception:
+                pass
             banner = format_startup_banner(
                 port=bound_port,
                 token=token,
                 token_path=token_path,
                 data_dir=app.store.directory,
-                lan_ips=detect_lan_ipv4(),
+                lan_ips=lan_ips,
                 hostname=hostname,
                 username=username,
                 local_host_id=local_host_id,
@@ -840,6 +882,7 @@ def main(argv: list[str] | None = None) -> int:
                 token=tok,
                 jump_host=resolved_jump,
             )
+            persist_connect_code_files(state_root, token=tok, connect_code=code)
             _safe_print(code)
             return 0
         if action == "stop":

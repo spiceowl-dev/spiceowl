@@ -1305,8 +1305,11 @@ function renderRemoteConnectFormHtml({bridgeMode = false} = {}) {
         <p class="subtle-note">粘贴服务端打印的一行<strong>一键连接码</strong>，或直接输入<strong>端口号 + 口令</strong>（本机连接器将自动测直连、自动穿透跳板机并自动兼容旧版 <code>ssh-rsa</code>）。</p>
         ${savedPills}
         <form id="remote-connect-form" data-bridge="1" class="server-login-form" autocomplete="off">
-          <label for="remote-connect-code">一键连接码（推荐 · 粘贴即自动填好全部参数）</label>
-          <input id="remote-connect-code" name="connect_code" type="text" value="${escapeAttr(connectorState.connectCodeInput || '')}" placeholder="粘贴服务端打印的 spwlink1_... 连接码（可选）" ${connectorState.serverBusy ? 'disabled' : ''}>
+          <div class="remote-code-label-row">
+            <label for="remote-connect-code">一键连接码（推荐 · 粘贴或导入 <code>server.token</code> 自动填好）</label>
+            <label class="remote-file-import-btn">导入文件<input id="remote-connect-code-file" type="file" accept=".token,.code,.txt,text/plain" hidden ${connectorState.serverBusy ? 'disabled' : ''}></label>
+          </div>
+          <input id="remote-connect-code" name="connect_code" type="text" value="${escapeAttr(connectorState.connectCodeInput || '')}" placeholder="粘贴 spwlink1_... 或点右侧导入 server.token / server.code" ${connectorState.serverBusy ? 'disabled' : ''}>
           ${parsedNoteHtml}
           <div class="remote-two-col">
             <div>
@@ -1350,8 +1353,11 @@ function renderRemoteConnectFormHtml({bridgeMode = false} = {}) {
       <h3>连接服务器上的 SpiceOwl Server（个人电脑零下载）</h3>
       <p class="subtle-note">粘贴服务端打印的一键连接码 <code>spwlink1_...</code>，或直接填写服务器地址（或隧道端口）与登录口令：</p>
       <form id="remote-connect-form" data-bridge="0" class="server-login-form" autocomplete="off">
-        <label for="remote-connect-code">一键连接码（可选 · 粘贴自动回填地址与口令）</label>
-        <input id="remote-connect-code" name="connect_code" type="text" value="${escapeAttr(connectorState.connectCodeInput || '')}" placeholder="粘贴服务端打印的 spwlink1_... 连接码" ${connectorState.serverBusy ? 'disabled' : ''}>
+        <div class="remote-code-label-row">
+          <label for="remote-connect-code">一键连接码（可选 · 粘贴或导入 <code>server.token</code> 自动回填）</label>
+          <label class="remote-file-import-btn">导入文件<input id="remote-connect-code-file" type="file" accept=".token,.code,.txt,text/plain" hidden ${connectorState.serverBusy ? 'disabled' : ''}></label>
+        </div>
+        <input id="remote-connect-code" name="connect_code" type="text" value="${escapeAttr(connectorState.connectCodeInput || '')}" placeholder="粘贴 spwlink1_... 或点右侧导入 server.token / server.code" ${connectorState.serverBusy ? 'disabled' : ''}>
         ${parsedNoteHtml}
         <label for="remote-server-url">服务器地址（或本机端口号）</label>
         <input id="remote-server-url" name="url" type="text" required value="${escapeAttr(connectorState.serverUrlInput || DEFAULT_CONNECTOR_BASE)}" placeholder="http://127.0.0.1:18765 或直接填端口号如 18765" ${connectorState.serverBusy ? 'disabled' : ''}>
@@ -9745,6 +9751,38 @@ document.addEventListener('input', event => {
     if (val.includes('spwlink1_') || /^https?:\/\//i.test(val.trim())) {
       void applyConnectCodeInDialog(val);
     }
+  }
+});
+
+document.addEventListener('change', event => {
+  if (event.target?.id === 'remote-connect-code-file') {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (file.size > 16384) {
+      connectorState.serverError = '文件过大，请选择服务器上的 server.token 或 server.code 文件。';
+      renderConnectorDialog();
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const content = String(reader.result || '').trim();
+      const parsed = parseConnectCodeClient(content);
+      if (parsed) {
+        void applyConnectCodeInDialog(parsed.code || content);
+      } else {
+        const firstLine = content.split(/\r?\n/).map(s => s.trim()).find(Boolean) || '';
+        if (firstLine.startsWith('spw_')) {
+          connectorState.serverTokenInput = firstLine;
+          connectorState.remoteHasSavedToken = false;
+          connectorState.parsedCodeNote = '✓ 已从文件导入登录口令（spw_...）';
+          renderConnectorDialog();
+        } else {
+          connectorState.serverError = '未在文件中识别到 spwlink1_... 连接码或 spw_... 口令。';
+          renderConnectorDialog();
+        }
+      }
+    };
+    reader.readAsText(file, 'utf-8');
   }
 });
 

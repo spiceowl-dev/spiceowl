@@ -635,6 +635,22 @@ class TestRemoteSpiceOwlServer(unittest.TestCase):
             decoded = remote_client.decode_connect_code(code_run.stdout.strip())
             self.assertEqual(decoded["port"], 21888)
             self.assertEqual(decoded["jump_host"], "10.0.0.50")
+            # Connect code is persisted in BOTH server.code and line 2 of server.token
+            code_file = student_state / server_cli.CODE_FILENAME
+            tok_file = student_state / server_cli.TOKEN_FILENAME
+            self.assertTrue(code_file.is_file())
+            self.assertEqual(code_file.read_text(encoding="utf-8").strip(), code_run.stdout.strip())
+            tok_lines = tok_file.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(tok_lines), 2)
+            self.assertTrue(tok_lines[0].startswith("spw_"))
+            self.assertEqual(tok_lines[1], code_run.stdout.strip())
+            # ensure_server_token cleanly reloads line 1 (raw spw_...) from 2-line server.token
+            reloaded_tok, _, _ = server_cli.ensure_server_token(student_state)
+            self.assertEqual(reloaded_tok, tok_lines[0])
+            # CLI / remote_client can directly decode from server.token or server.code file paths
+            self.assertTrue(remote_client.looks_like_connect_code(str(tok_file)))
+            self.assertEqual(remote_client.decode_connect_code(str(tok_file))["port"], 21888)
+            self.assertEqual(remote_client.decode_connect_code(str(code_file))["jump_host"], "10.0.0.50")
             # PYTHONDONTWRITEBYTECODE=1 ensures shared read-only dir stays free of __pycache__
             self.assertEqual(list(shared_prefix.rglob("__pycache__")), [])
 
