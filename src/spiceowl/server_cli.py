@@ -49,6 +49,7 @@ from spiceowl.service import Controller
 
 TOKEN_FILENAME = "server.token"
 CODE_FILENAME = "server.code"
+CONNECTION_INFO_FILENAME = "connection-info.txt"
 PID_FILENAME = "server.pid"
 PORT_FILENAME = "server.port"
 LAST_PORT_FILENAME = "server.last_port"
@@ -235,6 +236,15 @@ def persist_connect_code_files(
         if not os.environ.get("SPICEOWL_SERVER_TOKEN") and not tok_path.is_symlink():
             _write_private_text_atomic(state_root, tok_path, f"{token.strip()}\n{clean_code}\n")
     return code_path
+
+
+def persist_connection_info_file(data_dir: str | Path, text: str) -> Path:
+    """Save the complete startup connection banner to `<data_dir>/connection-info.txt` (mode 0600)."""
+    state_root = Path(data_dir).expanduser().resolve()
+    info_path = state_root / CONNECTION_INFO_FILENAME
+    if not info_path.is_symlink():
+        _write_private_text_atomic(state_root, info_path, text.rstrip("\n") + "\n")
+    return info_path
 
 
 def _local_identity() -> tuple[str, str]:
@@ -438,6 +448,7 @@ def format_startup_banner(
     lines.append(f"  - SSH 隧道转发（若机房防火墙未放行 {port} 端口，也可手动在个人电脑运行）：")
     lines.append(f"      ssh -N -L {port}:127.0.0.1:{port} {username}@{hostname}")
     lines.append(f"    或从外部打开官方网页：https://spiceowl-dev.github.io/spiceowl/")
+    lines.append(f"  - 完整连接信息文件：{data_dir / CONNECTION_INFO_FILENAME}（可传回本机直接导入）")
     lines.append(f"  - 口令与连接码文件：{token_path}（第1行口令，第2行连接码）")
     lines.append(f"  - 纯连接码文件：    {data_dir / CODE_FILENAME}")
     lines.append(f"  - 数据目录：{data_dir}")
@@ -766,6 +777,10 @@ def run_server(
                 local_host_id=local_host_id,
                 jump_host=resolved_jump,
             )
+            try:
+                persist_connection_info_file(app.store.directory, banner)
+            except OSError:
+                pass
             _safe_print(banner)
             try:
                 server.serve_forever()
@@ -801,6 +816,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("logs", "Show the recent tail of server.log."),
         ("token", "Print (or rotate with --reset) the persistent login token."),
         ("code", "Print the copy-pasteable one-line connect code (spwlink1_...)."),
+        ("info", "Print the full saved connection summary (connection-info.txt)."),
     ):
         sp = sub.add_parser(name, help=help_text)
         sp.add_argument("--data-dir", default=None, help="Override persistent state directory.")
@@ -847,7 +863,7 @@ def main(argv: list[str] | None = None) -> int:
             if res.get("running"):
                 hostname, username = _local_identity()
                 if res.get("token"):
-                    _safe_print(format_startup_banner(
+                    banner = format_startup_banner(
                         port=int(res["port"]),
                         token=str(res["token"]),
                         token_path=Path(str(res["token_path"])),
@@ -856,9 +872,15 @@ def main(argv: list[str] | None = None) -> int:
                         hostname=hostname,
                         username=username,
                         jump_host=res.get("jump_host"),
-                    ))
+                    )
                     status_note = "已在后台运行" if res.get("already_running") else "后台常驻已就绪"
-                    _safe_print(f"  {status_note} (PID {res['pid']})，日志：{res['log_path']}")
+                    tail_line = f"  {status_note} (PID {res['pid']})，日志：{res['log_path']}"
+                    try:
+                        persist_connection_info_file(Path(str(res["data_dir"])), banner + "\n" + tail_line)
+                    except OSError:
+                        pass
+                    _safe_print(banner)
+                    _safe_print(tail_line)
                 else:
                     _safe_print(f"SpiceOwl Server 已在后台运行：http://127.0.0.1:{res['port']} (PID {res['pid']})")
                 return 0
@@ -867,7 +889,7 @@ def main(argv: list[str] | None = None) -> int:
         if action == "code":
             from spiceowl.remote_client import encode_connect_code
             state_root = Path(data_dir).expanduser().resolve()
-            tok, _, _ = ensure_server_token(state_root, reset=False)
+            tok, tok_path, _ = ensure_server_token(state_root, reset=False)
             _, rec_port = _read_server_markers(state_root)
             code_port = int(port) if port is not None else (rec_port or DEFAULT_CONNECTOR_PORT)
             resolved_jump = resolve_server_jump_host(state_root, explicit_jump=jump_host)
@@ -882,8 +904,46 @@ def main(argv: list[str] | None = None) -> int:
                 token=tok,
                 jump_host=resolved_jump,
             )
-            persist_connect_code_files(state_root, token=tok, connect_code=code)
+            persist_connect_code_files(state_root, token=tok, connect_code=code, token_path=tok_path)
+            banner = format_startup_banner(
+                port=code_port,
+                token=tok,
+                token_path=tok_path,
+                data_dir=state_root,
+                lan_ips=lan_ips,
+                hostname=hostname,
+                username=username,
+                jump_host=resolved_jump,
+            )
+            try:
+                persist_connection_info_file(state_root, banner)
+            except OSError:
+                pass
             _safe_print(code)
+            return 0
+        if action == "info":
+            state_root = Path(data_dir).expanduser().resolve()
+            info_path = state_root / CONNECTION_INFO_FILENAME
+            if info_path.is_file():
+                _safe_print(info_path.read_text(encoding="utf-8", errors="replace").rstrip("\n"))
+                return 0
+            tok, tok_path, _ = ensure_server_token(state_root, reset=False)
+            _, rec_port = _read_server_markers(state_root)
+            info_port = rec_port or DEFAULT_CONNECTOR_PORT
+            resolved_jump = resolve_server_jump_host(state_root)
+            hostname, username = _local_identity()
+            banner = format_startup_banner(
+                port=info_port,
+                token=tok,
+                token_path=tok_path,
+                data_dir=state_root,
+                lan_ips=detect_lan_ipv4(),
+                hostname=hostname,
+                username=username,
+                jump_host=resolved_jump,
+            )
+            persist_connection_info_file(state_root, banner)
+            _safe_print(banner)
             return 0
         if action == "stop":
             res = stop_server_daemon(data_dir=data_dir)

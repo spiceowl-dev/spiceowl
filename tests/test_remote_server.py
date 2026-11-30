@@ -647,10 +647,28 @@ class TestRemoteSpiceOwlServer(unittest.TestCase):
             # ensure_server_token cleanly reloads line 1 (raw spw_...) from 2-line server.token
             reloaded_tok, _, _ = server_cli.ensure_server_token(student_state)
             self.assertEqual(reloaded_tok, tok_lines[0])
-            # CLI / remote_client can directly decode from server.token or server.code file paths
+            # CLI / remote_client can directly decode from server.token, server.code, or connection-info.txt
+            info_file = student_state / server_cli.CONNECTION_INFO_FILENAME
+            self.assertTrue(info_file.is_file())
+            info_text = info_file.read_text(encoding="utf-8")
+            self.assertIn(code_run.stdout.strip(), info_text)
+            self.assertIn(tok_lines[0], info_text)
             self.assertTrue(remote_client.looks_like_connect_code(str(tok_file)))
+            self.assertTrue(remote_client.looks_like_connect_code(str(info_file)))
             self.assertEqual(remote_client.decode_connect_code(str(tok_file))["port"], 21888)
             self.assertEqual(remote_client.decode_connect_code(str(code_file))["jump_host"], "10.0.0.50")
+            self.assertEqual(remote_client.decode_connect_code(str(info_file))["port"], 21888)
+            # `spiceowl-server info` prints the saved connection summary
+            info_run = subprocess.run(
+                [str(shared_prefix / "spiceowl-server"), "info", "--data-dir", str(student_state)],
+                env=clean_env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(info_run.returncode, 0, msg=info_run.stdout + info_run.stderr)
+            self.assertIn(code_run.stdout.strip(), info_run.stdout)
             # PYTHONDONTWRITEBYTECODE=1 ensures shared read-only dir stays free of __pycache__
             self.assertEqual(list(shared_prefix.rglob("__pycache__")), [])
 

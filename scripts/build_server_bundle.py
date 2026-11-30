@@ -60,7 +60,7 @@ if [ -f "$DIR/lab-config.json" ] && [ -z "${SPICEOWL_LAB_CONFIG:-}" ]; then
 fi
 
 case "${1:-}" in
-  start|stop|status|logs|token|code|run)
+  start|stop|status|logs|token|code|info|run)
     exec "$PY_BIN" -m spiceowl.server_cli "$@"
     ;;
   ""|--*)
@@ -257,7 +257,7 @@ export SPICEOWL_LAB_CONFIG="$INSTALL_DIR/lab-config.json"
 export PYTHONPATH="$INSTALL_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
 
 case "${1:-}" in
-  start|stop|status|logs|token|code|run)
+  start|stop|status|logs|token|code|info|run)
     exec "$PY_BIN" -m spiceowl.server_cli "$@"
     ;;
   ""|--*)
