@@ -31,6 +31,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import zlib
 
 from spiceowl import __version__
 from spiceowl._platform import IS_WINDOWS, chmod_private, default_state_dir, popen_isolation_kwargs
@@ -49,14 +50,44 @@ from spiceowl.service import Controller
 TOKEN_FILENAME = "server.token"
 PID_FILENAME = "server.pid"
 PORT_FILENAME = "server.port"
+LAST_PORT_FILENAME = "server.last_port"
 LOG_FILENAME = "server.log"
 JUMP_FILENAME = "server.jump"
+LAB_CONFIG_FILENAME = "lab-config.json"
 MIN_TOKEN_LEN = 16
 MAX_TOKEN_LEN = 256
+_MULTIUSER_PORT_BASE = 18800
+_MULTIUSER_PORT_SPAN = 9000
+
+
+def load_lab_config() -> dict:
+    """Read optional shared lab defaults (`lab-config.json`) placed by IT / lab admin."""
+    candidates: list[Path] = []
+    env_cfg = (os.environ.get("SPICEOWL_LAB_CONFIG") or "").strip()
+    if env_cfg:
+        candidates.append(Path(env_cfg).expanduser())
+    try:
+        # Bundle/shared layout: <prefix>/src/spiceowl/server_cli.py -> <prefix>/lab-config.json
+        candidates.append(Path(__file__).resolve().parents[3] / LAB_CONFIG_FILENAME)
+        candidates.append(Path(__file__).resolve().parents[2] / LAB_CONFIG_FILENAME)
+    except IndexError:
+        pass
+    if not IS_WINDOWS:
+        candidates.append(Path("/etc/spiceowl") / LAB_CONFIG_FILENAME)
+    for path in candidates:
+        try:
+            if not path.is_file() or path.stat().st_size > 16384:
+                continue
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except (OSError, ValueError):
+            continue
+    return {}
 
 
 def resolve_server_jump_host(data_dir: str | Path, *, explicit_jump: str | None = None) -> str | None:
-    """Resolve optional preset lab jump host from CLI flag, SPICEOWL_JUMP_HOST, or persisted server.jump."""
+    """Resolve preset lab jump host from CLI flag, SPICEOWL_JUMP_HOST, server.jump, or shared lab-config.json."""
     state_root = Path(data_dir).expanduser().resolve()
     jump_path = state_root / JUMP_FILENAME
     if explicit_jump is not None:
@@ -81,7 +112,54 @@ def resolve_server_jump_host(data_dir: str | Path, *, explicit_jump: str | None 
                 return saved
         except OSError:
             pass
-    return None
+    lab_jump = str(load_lab_config().get("jump_host") or "").strip()
+    return lab_jump or None
+
+
+def select_server_candidate_ports(
+    requested_port: int,
+    *,
+    state_dir: Path | None = None,
+    username: str | None = None,
+    auto_fallback: bool = True,
+) -> tuple[int, ...]:
+    """Build a multi-user zero-collision port candidate sequence for shared lab servers.
+
+    - Explicit non-default port or port 0: honored verbatim.
+    - Default 8765 with auto_fallback=True:
+      1. User's own previously bound port (`server.last_port`) for stability across restarts.
+      2. Standard fallback ports (`8765, 18765, 28765, 38765, 48765`).
+      3. Deterministic per-user port block inside `18800..27799` (64 probes) so
+         dozens of students sharing one EDA server never collide and keep stable ports.
+      4. Final safety fallback `0` (OS ephemeral port).
+    """
+    req = int(requested_port)
+    if not auto_fallback or req != DEFAULT_CONNECTOR_PORT:
+        return (req,)
+
+    ordered: list[int] = []
+    if state_dir is not None:
+        try:
+            lp = state_dir / LAST_PORT_FILENAME
+            if lp.is_file():
+                prev = int(lp.read_text(encoding="utf-8").strip())
+                if 1024 <= prev <= 65535 and prev not in ordered:
+                    ordered.append(prev)
+        except (OSError, ValueError):
+            pass
+
+    for p in candidate_connector_ports(req):
+        if p not in ordered:
+            ordered.append(p)
+
+    user_key = (username or "").strip() or getpass.getuser() or "user"
+    offset = zlib.crc32(user_key.encode("utf-8")) % _MULTIUSER_PORT_SPAN
+    for step in range(64):
+        cand = _MULTIUSER_PORT_BASE + ((offset + step) % _MULTIUSER_PORT_SPAN)
+        if cand not in ordered:
+            ordered.append(cand)
+    ordered.append(0)
+    return tuple(ordered)
 
 
 def _validate_token_value(raw: str) -> str:
@@ -352,10 +430,28 @@ def _probe_local_server(port: int, *, timeout: float = 0.8) -> dict | None:
     return None
 
 
+def _is_pid_alive(pid: int | None) -> bool:
+    if not pid or pid <= 0:
+        return False
+    if IS_WINDOWS:
+        return True
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
 def _write_server_markers(state_dir: Path, *, pid: int, port: int) -> None:
     try:
         (state_dir / PID_FILENAME).write_text(f"{int(pid)}\n", encoding="utf-8")
         (state_dir / PORT_FILENAME).write_text(f"{int(port)}\n", encoding="utf-8")
+        if int(port) > 0:
+            (state_dir / LAST_PORT_FILENAME).write_text(f"{int(port)}\n", encoding="utf-8")
     except OSError:
         pass
 
@@ -391,14 +487,24 @@ def _read_server_markers(state_dir: Path) -> tuple[int | None, int | None]:
 def server_status(*, data_dir: str | Path | None = None, port: int | None = None) -> dict:
     state_dir = Path(data_dir).expanduser().resolve() if data_dir is not None else default_state_dir("spiceowl")
     pid, recorded_port = _read_server_markers(state_dir)
-    check_port = int(port) if port is not None else (recorded_port or DEFAULT_CONNECTOR_PORT)
-    health = _probe_local_server(check_port)
-    running = bool(health and health.get("server_mode") is True)
+    if port is not None:
+        check_port = int(port)
+        health = _probe_local_server(check_port)
+        running = bool(health and health.get("server_mode") is True)
+    else:
+        # Multi-user isolation: NEVER mistake another student's server on port 8765 for our own.
+        check_port = recorded_port
+        if pid and recorded_port and _is_pid_alive(pid):
+            health = _probe_local_server(recorded_port)
+            running = bool(health and health.get("server_mode") is True)
+        else:
+            health = None
+            running = False
     return {
         "running": running,
         "pid": pid if running else None,
         "port": check_port if running else recorded_port,
-        "url": f"http://127.0.0.1:{check_port}" if running else None,
+        "url": f"http://127.0.0.1:{check_port}" if (running and check_port) else None,
         "token_path": str(state_dir / TOKEN_FILENAME),
         "log_path": str(state_dir / LOG_FILENAME),
         "data_dir": str(state_dir),
@@ -488,11 +594,19 @@ def start_server_daemon(
     env = dict(os.environ)
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     src_root = Path(__file__).resolve().parents[1]
     if (src_root / "spiceowl" / "__init__.py").is_file():
         existing_pp = env.get("PYTHONPATH", "")
         if str(src_root) not in existing_pp.split(os.pathsep):
             env["PYTHONPATH"] = str(src_root) + (os.pathsep + existing_pp if existing_pp else "")
+
+    # Clear stale markers before spawning so readiness strictly matches THIS child's PID & port
+    try:
+        (state_dir / PID_FILENAME).unlink(missing_ok=True)
+        (state_dir / PORT_FILENAME).unlink(missing_ok=True)
+    except OSError:
+        pass
 
     kwargs = popen_isolation_kwargs()
     if IS_WINDOWS:
@@ -513,12 +627,11 @@ def start_server_daemon(
     ready_port = None
     deadline = time.monotonic() + 8.0
     while time.monotonic() < deadline:
-        _, rec_port = _read_server_markers(state_dir)
-        probe_port = rec_port or int(port)
-        if probe_port > 0:
-            h = _probe_local_server(probe_port, timeout=0.45)
+        rec_pid, rec_port = _read_server_markers(state_dir)
+        if rec_pid == proc.pid and rec_port and rec_port > 0:
+            h = _probe_local_server(rec_port, timeout=0.45)
             if h and h.get("server_mode") is True:
-                ready_port = probe_port
+                ready_port = rec_port
                 break
         if proc.poll() is not None:
             break
@@ -568,10 +681,12 @@ def run_server(
             if isinstance(rec, dict):
                 local_host_id = rec.get("host_id")
 
-        ports_to_try = (
-            candidate_connector_ports(int(port))
-            if (auto_fallback and int(port) == DEFAULT_CONNECTOR_PORT)
-            else (int(port),)
+        _, username_for_ports = _local_identity()
+        ports_to_try = select_server_candidate_ports(
+            int(port),
+            state_dir=app.store.directory,
+            username=username_for_ports,
+            auto_fallback=auto_fallback,
         )
         server = None
         for idx, candidate_port in enumerate(ports_to_try):
@@ -588,9 +703,10 @@ def run_server(
             except OSError as exc:
                 if not is_port_bind_error(exc) or idx == len(ports_to_try) - 1:
                     raise
-                _safe_print(
-                    f"[SpiceOwl Server] 端口 {candidate_port} 已被占用，自动尝试下一个空闲端口 {ports_to_try[idx + 1]}..."
-                )
+                if idx < 3:
+                    _safe_print(
+                        f"[SpiceOwl Server] 端口 {candidate_port} 已被占用，自动顺延到空闲端口..."
+                    )
 
         assert server is not None
         with server:

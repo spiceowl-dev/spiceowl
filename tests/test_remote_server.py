@@ -8,6 +8,8 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -542,6 +544,99 @@ class TestRemoteSpiceOwlServer(unittest.TestCase):
                 srv_remote.shutdown()
                 srv_remote.server_close()
                 ctrl_remote.close()
+
+    @unittest.skipIf(IS_WINDOWS, "Shared POSIX lab installer & multi-user daemon test targets Linux/macOS")
+    def test_multiuser_port_pool_isolation_and_shared_lab_installer(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="spiceowl-lab-shared-") as tmp:
+            root = Path(tmp)
+
+            # 1. Deterministic per-user high-port pools prevent collisions for dozens of labmates
+            p_alice = server_cli.select_server_candidate_ports(8765, username="alice")
+            p_bob = server_cli.select_server_candidate_ports(8765, username="bob")
+            self.assertGreater(len(p_alice), 65)
+            self.assertEqual(p_alice[-1], 0)
+            self.assertNotEqual(p_alice[5], p_bob[5])
+            # Remembered last_port is tried first on restart
+            s_dir = root / "remember_port"
+            s_dir.mkdir()
+            (s_dir / server_cli.LAST_PORT_FILENAME).write_text("21234\n", encoding="utf-8")
+            self.assertEqual(server_cli.select_server_candidate_ports(8765, state_dir=s_dir, username="alice")[0], 21234)
+
+            # 2. Two independent users running daemons concurrently stay strictly isolated
+            user_a = root / "user_a_state"
+            user_b = root / "user_b_state"
+            started_a = server_cli.start_server_daemon(port=0, data_dir=user_a)
+            started_b = None
+            try:
+                self.assertTrue(started_a["running"])
+                # Before user B starts, user B status MUST be False (never confuses A's daemon for B)
+                self.assertFalse(server_cli.server_status(data_dir=user_b)["running"])
+                started_b = server_cli.start_server_daemon(port=0, data_dir=user_b)
+                self.assertTrue(started_b["running"])
+                self.assertNotEqual(started_a["port"], started_b["port"])
+                self.assertNotEqual(started_a["token"], started_b["token"])
+                self.assertNotEqual(started_a["pid"], started_b["pid"])
+            finally:
+                server_cli.stop_server_daemon(data_dir=user_a)
+                if started_b:
+                    server_cli.stop_server_daemon(data_dir=user_b)
+
+            # 3. End-to-end build_server_bundle -> extract -> run install-shared.sh -> student runs `spiceowl-server code`
+            bundle_script = Path(__file__).resolve().parents[1] / "scripts" / "build_server_bundle.py"
+            spec = importlib.util.spec_from_file_location("build_server_bundle_shared_test", bundle_script)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            tar_path = root / "spiceowl-server-lite.tar.gz"
+            mod.build_bundle(tar_path)
+
+            unpack_dir = root / "unpacked"
+            with tarfile.open(tar_path, "r:gz") as tf:
+                if sys.version_info >= (3, 12):
+                    tf.extractall(unpack_dir, filter="data")
+                else:
+                    tf.extractall(unpack_dir)
+            bundle_dir = unpack_dir / "spiceowl-server-lite"
+            self.assertTrue((bundle_dir / "install-shared.sh").is_file())
+
+            shared_prefix = root / "shared_lab"
+            inst = subprocess.run(
+                [
+                    "bash",
+                    str(bundle_dir / "install-shared.sh"),
+                    "--prefix",
+                    str(shared_prefix),
+                    "--jump-host",
+                    "10.0.0.50",
+                    "--python",
+                    sys.executable,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            self.assertEqual(inst.returncode, 0, msg=inst.stdout + inst.stderr)
+            self.assertTrue((shared_prefix / "spiceowl-server").is_file())
+            lab_cfg = json.loads((shared_prefix / "lab-config.json").read_text(encoding="utf-8"))
+            self.assertEqual(lab_cfg["jump_host"], "10.0.0.50")
+
+            # Student runs the shared launcher directly without unpacking or setting SPICEOWL_JUMP_HOST
+            student_state = root / "student_state"
+            clean_env = {k: v for k, v in os.environ.items() if not k.startswith("SPICEOWL_")}
+            code_run = subprocess.run(
+                [str(shared_prefix / "spiceowl-server"), "code", "--data-dir", str(student_state), "--port", "21888"],
+                env=clean_env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(code_run.returncode, 0, msg=code_run.stdout + code_run.stderr)
+            decoded = remote_client.decode_connect_code(code_run.stdout.strip())
+            self.assertEqual(decoded["port"], 21888)
+            self.assertEqual(decoded["jump_host"], "10.0.0.50")
+            # PYTHONDONTWRITEBYTECODE=1 ensures shared read-only dir stays free of __pycache__
+            self.assertEqual(list(shared_prefix.rglob("__pycache__")), [])
 
 
 if __name__ == "__main__":
