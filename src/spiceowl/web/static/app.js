@@ -541,6 +541,9 @@ const connectorState = {
   remoteAutoNotes: [],
   sshPrompt: null, // {auth_target, message, legacy_rsa, tunnel_mode}
   showRemoteSwitcher: false,
+  localHelperDetected: false,
+  localHelperBaseUrl: '',
+  remoteDetected: false,
 };
 const hasLocalTunnelBridge = () => Boolean(
   localBridgeState.connected && localBridgeState.baseUrl && localBridgeState.token && localBridgeState.capabilities?.remote_tunnel === true
@@ -1344,20 +1347,36 @@ function renderRemoteConnectFormHtml({bridgeMode = false} = {}) {
   }
 
   // Zero-install direct browser connect form (also supports pasting spwlink1_... connect code!)
-  const detectedBanner = connectorState.phase === 'remote_login'
+  const detectedBanner = connectorState.remoteDetected
     ? `<div class="direct-rec-integrity" style="margin-bottom:10px"><strong>✓ 已检测到远程 SpiceOwl Server 在线</strong><span>·</span><code>${escape(connectorState.serverUrlInput || connectorState.baseUrl)}</code></div>`
     : '';
+  const helperSection = connectorState.localHelperDetected
+    ? `<div class="remote-connect-legacy" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+        <div style="flex:1;min-width:220px">
+          <div style="font-size:12.5px;font-weight:600;color:var(--ink)">⚡ 检测到本机隧道助手已就绪（<code>${escape(connectorState.localHelperBaseUrl || DEFAULT_CONNECTOR_BASE)}</code>）</div>
+          <p class="subtle-note" style="margin:3px 0 0">若服务器在机房跳板机后（不能直接访问内网 IP），点右侧启用即可在网页内自动打 SSH 隧道并读取已保存配置。</p>
+        </div>
+        <button type="button" class="button secondary" data-action="connector-authorize-tunnel">启用跳板机自动打洞</button>
+      </div>`
+    : `<details class="remote-connect-legacy">
+        <summary>服务器在机房跳板机后、无法直接访问？启用本机隧道助手（可选）</summary>
+        <p class="subtle-note" style="margin-top:8px">直连或已在终端跑 <code>spiceowl open</code> 时无需安装任何本地程序；若希望纯网页一键穿透跳板机，可装一次轻量本机隧道助手。</p>
+        <div class="dialog-actions">
+          <a class="button secondary" href="${demoRepository}/archive/refs/heads/${escape(demoSource().branch)}.zip" target="_blank" rel="noopener noreferrer">下载安装包 (.zip)</a>
+          <button type="button" class="button secondary" data-action="connector-wake-legacy">检测 / 唤起本机助手</button>
+        </div>
+      </details>`;
   return `
     ${detectedBanner}
     <div class="remote-connect-card">
-      <h3>连接服务器上的 SpiceOwl Server（个人电脑零下载）</h3>
-      <p class="subtle-note">粘贴服务端打印的一键连接码 <code>spwlink1_...</code>，或直接填写服务器地址（或隧道端口）与登录口令：</p>
+      <h3>使用 Token / 一键连接码连接 SpiceOwl Server（个人电脑零下载）</h3>
+      <p class="subtle-note">粘贴或导入服务端生成的 <code>connection-info.txt</code> / <code>server.token</code> / <code>spwlink1_...</code>，或直接填写地址与 <code>spw_...</code> 口令：</p>
       <form id="remote-connect-form" data-bridge="0" class="server-login-form" autocomplete="off">
         <div class="remote-code-label-row">
-          <label for="remote-connect-code">一键连接码（可选 · 粘贴或导入 <code>server.token</code> 自动回填）</label>
+          <label for="remote-connect-code">一键连接码（可选 · 粘贴或导入 <code>connection-info.txt</code> / <code>server.token</code>）</label>
           <label class="remote-file-import-btn">导入文件<input id="remote-connect-code-file" type="file" accept=".token,.code,.txt,text/plain" hidden ${connectorState.serverBusy ? 'disabled' : ''}></label>
         </div>
-        <input id="remote-connect-code" name="connect_code" type="text" value="${escapeAttr(connectorState.connectCodeInput || '')}" placeholder="粘贴 spwlink1_... 或点右侧导入 server.token / server.code" ${connectorState.serverBusy ? 'disabled' : ''}>
+        <input id="remote-connect-code" name="connect_code" type="text" value="${escapeAttr(connectorState.connectCodeInput || '')}" placeholder="粘贴 spwlink1_... 或点右侧导入 connection-info.txt / server.token" ${connectorState.serverBusy ? 'disabled' : ''}>
         ${parsedNoteHtml}
         <label for="remote-server-url">服务器地址（或本机端口号）</label>
         <input id="remote-server-url" name="url" type="text" required value="${escapeAttr(connectorState.serverUrlInput || DEFAULT_CONNECTOR_BASE)}" placeholder="http://127.0.0.1:18765 或直接填端口号如 18765" ${connectorState.serverBusy ? 'disabled' : ''}>
@@ -1367,19 +1386,12 @@ function renderRemoteConnectFormHtml({bridgeMode = false} = {}) {
         ${errHtml}
         <div class="dialog-actions">
           <button type="button" class="button secondary" data-action="connector-close">取消</button>
-          <button type="submit" class="button primary" ${connectorState.serverBusy ? 'disabled' : ''}>${connectorState.serverBusy ? '正在验证连接…' : '连接服务器'}</button>
+          <button type="submit" class="button primary" ${connectorState.serverBusy ? 'disabled' : ''}>${connectorState.serverBusy ? '正在验证连接…' : '使用口令连接服务器'}</button>
         </div>
       </form>
-      <p class="subtle-note" style="margin-top:8px">💡 若机房有防火墙/跳板机，点下方启用<strong>本机轻量连接器</strong>即可在网页内自动打洞（免手敲 SSH）；也可在终端运行 <code>spiceowl open &lt;连接码&gt;</code>。</p>
+      <p class="subtle-note" style="margin-top:8px">💡 若已在终端执行 <code>spiceowl open</code>，浏览器会自动弹出并免输口令进入工作台。</p>
     </div>
-    <details class="remote-connect-legacy">
-      <summary>需要自动穿透机房跳板机？启用本机 SpiceOwl Connector（装一次，以后全在网页里点）</summary>
-      <p class="subtle-note" style="margin-top:8px">启用后，本网页可自动读取 <code>~/.ssh/config</code>、自动检测 <code>ssh-rsa</code> 跳板机并自动管理加密隧道，你只需在网页里粘连接码或填端口+口令。</p>
-      <div class="dialog-actions">
-        <a class="button secondary" href="${demoRepository}/archive/refs/heads/${escape(demoSource().branch)}.zip" target="_blank" rel="noopener noreferrer">下载安装包 (.zip)</a>
-        <button type="button" class="button primary" data-action="connector-wake-legacy">检测 / 唤起本机 Connector</button>
-      </div>
-    </details>`;
+    ${helperSection}`;
 }
 
 function renderConnectorDialog() {
@@ -1444,16 +1456,31 @@ async function startConnectorFlow({openModal = true, wakeLegacy = false} = {}) {
   }
   connectorState.serverError = '';
   connectorState.directOpenHintUrl = '';
+  connectorState.localHelperDetected = false;
+  connectorState.localHelperBaseUrl = '';
+  connectorState.remoteDetected = false;
   connectorState.phase = 'probing';
   renderConnectorDialog();
   if (openModal && dlg && !dlg.open) dlg.showModal();
+  const wantsLocalPair = wakeLegacy || ['codex', 'ssh', 'ssh_setup'].includes(connectorState.afterConnect);
   let found = await discoverConnectorHealth(connectorState.baseUrl, 900);
   if (found) {
-    connectorState.baseUrl = found.baseUrl;
-    connectorState.serverUrlInput = found.baseUrl;
     connectorState.version = found.health.version || '';
     connectorState.capabilities = found.health.capabilities && typeof found.health.capabilities === 'object' ? found.health.capabilities : null;
-    connectorState.phase = found.health.auth_required ? 'remote_login' : 'ready_to_pair';
+    if (found.health.auth_required) {
+      connectorState.baseUrl = found.baseUrl;
+      connectorState.serverUrlInput = found.baseUrl;
+      connectorState.remoteDetected = true;
+      connectorState.phase = 'remote_login';
+    } else if (wantsLocalPair) {
+      connectorState.baseUrl = found.baseUrl;
+      connectorState.phase = 'ready_to_pair';
+    } else {
+      // Do NOT hijack the remote Token login dialog with a blocking local-connector screen!
+      connectorState.localHelperDetected = true;
+      connectorState.localHelperBaseUrl = found.baseUrl;
+      connectorState.phase = 'remote_login';
+    }
     renderConnectorDialog();
     return;
   }
@@ -1467,10 +1494,17 @@ async function startConnectorFlow({openModal = true, wakeLegacy = false} = {}) {
       found = await discoverConnectorHealth(connectorState.baseUrl, 800);
       if (found) {
         connectorState.baseUrl = found.baseUrl;
-        connectorState.serverUrlInput = found.baseUrl;
         connectorState.version = found.health.version || '';
         connectorState.capabilities = found.health.capabilities && typeof found.health.capabilities === 'object' ? found.health.capabilities : null;
-        connectorState.phase = found.health.auth_required ? 'remote_login' : 'ready_to_pair';
+        if (found.health.auth_required) {
+          connectorState.serverUrlInput = found.baseUrl;
+          connectorState.remoteDetected = true;
+          connectorState.phase = 'remote_login';
+        } else {
+          connectorState.localHelperDetected = true;
+          connectorState.localHelperBaseUrl = found.baseUrl;
+          connectorState.phase = 'ready_to_pair';
+        }
         renderConnectorDialog();
         return;
       }
@@ -1605,16 +1639,29 @@ window.addEventListener('message', async event => {
     return;
   }
   if (!isHostedPages()) return;
-  if (event.origin !== connectorState.baseUrl) return;
+  const expectedOrigin = connectorState.localHelperBaseUrl || connectorState.baseUrl;
+  if (event.origin !== connectorState.baseUrl && event.origin !== expectedOrigin) return;
   if (!msg || msg.type !== 'spiceowl.connector.authorized' || typeof msg.token !== 'string' || !msg.token) return;
+  const bridgeOrigin = event.origin;
+  const bridgeCaps = msg.capabilities && typeof msg.capabilities === 'object' ? msg.capabilities : connectorState.capabilities;
+  saveLocalBridge(bridgeOrigin, msg.token, msg.version || connectorState.version, bridgeCaps);
+  if (connectorState.afterConnect === 'remote_connect') {
+    connectorState.afterConnect = '';
+    connectorState.phase = 'remote_login';
+    connectorState.serverError = '';
+    await loadRemoteConnectContext(true);
+    renderConnectorDialog();
+    const dlg = $('#connector-dialog');
+    if (dlg && !dlg.open) dlg.showModal();
+    toast('🟢 网页跳板机自动打洞已启用，已载入你的服务器配置！');
+    return;
+  }
   connectorState.connected = true;
   connectorState.mode = 'local';
+  connectorState.baseUrl = bridgeOrigin;
   connectorState.token = msg.token;
   connectorState.version = msg.version || connectorState.version;
-  if (msg.capabilities && typeof msg.capabilities === 'object') {
-    connectorState.capabilities = msg.capabilities;
-  }
-  saveLocalBridge(connectorState.baseUrl, connectorState.token, connectorState.version, connectorState.capabilities);
+  if (bridgeCaps) connectorState.capabilities = bridgeCaps;
   connectorState.phase = 'connected';
   try {
     sessionStorage.setItem(CONNECTOR_STORAGE_KEY, JSON.stringify({baseUrl: connectorState.baseUrl, token: connectorState.token, mode: 'local'}));
@@ -1716,7 +1763,7 @@ function publicDemoChrome() {
   if ($('#demo-storage-notice')) {
     $('#demo-storage-notice').textContent = (state.demo_storage || window.SpiceOwlDemo?.storage_mode) === 'memory'
       ? '仅存于内存 (memory; resets on refresh)'
-      : '连接本机后自动启用真实 SSH 与 Codex Agent';
+      : '使用服务器连接码或 Token 接入远程 EDA 算力';
   }
   const connMuted = $('#connection-dialog .muted');
   if (connMuted && preview) connMuted.textContent = '在浏览器内安全演练不同 AI 故障场景。不会连接任何外部 API，也无需填写密钥。';
@@ -8135,6 +8182,12 @@ document.addEventListener('click', async event => {
     return;
   }
   if (action === 'connector-authorize') {
+    openConnectorAuthorizationPopup();
+    return;
+  }
+  if (action === 'connector-authorize-tunnel') {
+    connectorState.afterConnect = 'remote_connect';
+    if (connectorState.localHelperBaseUrl) connectorState.baseUrl = connectorState.localHelperBaseUrl;
     openConnectorAuthorizationPopup();
     return;
   }
