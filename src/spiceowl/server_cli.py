@@ -115,6 +115,16 @@ def detect_lan_ipv4() -> list[str]:
     return candidates
 
 
+def _safe_print(text: str) -> None:
+    """Print text safely even under GBK / ASCII / C locales without UnicodeEncodeError."""
+    try:
+        print(text, flush=True)
+    except UnicodeEncodeError:
+        enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+        safe = text.encode(enc, errors="replace").decode(enc, errors="replace")
+        print(safe, flush=True)
+
+
 def format_startup_banner(
     *,
     port: int,
@@ -127,21 +137,21 @@ def format_startup_banner(
 ) -> str:
     lines = [
         "============================================================",
-        f"  SpiceOwl Server v{__version__} 已启动（远程服务模式 · 零客户端下载）",
+        f"  SpiceOwl Server v{__version__} 已启动 (远程服务模式 / 零客户端下载)",
         "============================================================",
     ]
     if lan_ips:
         for ip in lan_ips[:3]:
-            lines.append(f"  • 内网浏览器直连：http://{ip}:{port}")
-    lines.append(f"  • 本机地址：      http://127.0.0.1:{port}")
-    lines.append(f"  • SSH 隧道转发（若机房防火墙未放行 {port} 端口，在个人电脑终端运行）：")
+            lines.append(f"  - 内网浏览器直连：http://{ip}:{port}")
+    lines.append(f"  - 本机地址：      http://127.0.0.1:{port}")
+    lines.append(f"  - SSH 隧道转发（若机房防火墙未放行 {port} 端口，在个人电脑终端运行）：")
     lines.append(f"      ssh -N -L {port}:127.0.0.1:{port} {username}@{hostname}")
     lines.append(f"    隧道建立后浏览器打开：http://127.0.0.1:{port}")
     lines.append("    或从外部打开官方网页：https://spiceowl-dev.github.io/spiceowl/")
-    lines.append("  • 网页登录口令（已持久化保存，重启不变）：")
+    lines.append("  - 网页登录口令（已持久化保存，重启不变）：")
     lines.append(f"      {token}")
-    lines.append(f"  • 口令文件：{token_path}")
-    lines.append(f"  • 数据目录：{data_dir}")
+    lines.append(f"  - 口令文件：{token_path}")
+    lines.append(f"  - 数据目录：{data_dir}")
     lines.append("============================================================")
     return "\n".join(lines)
 
@@ -215,7 +225,7 @@ def run_server(
                 hostname=hostname,
                 username=username,
             )
-            print(banner, flush=True)
+            _safe_print(banner)
             try:
                 server.serve_forever()
             except KeyboardInterrupt:

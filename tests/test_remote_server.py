@@ -187,6 +187,16 @@ class TestRemoteSpiceOwlServer(unittest.TestCase):
         self.assertIn("http://10.0.1.5:8765", banner)
         self.assertIn("ssh -N -L 8765:127.0.0.1:8765 alice@eda-node-01", banner)
         self.assertIn("spw_sample_token_1234567890", banner)
+        # Must encode cleanly under GBK terminals (e.g. zh_CN.gbk Linux VNC sessions)
+        banner.encode("gbk")
+        # _safe_print must also survive strict ASCII / POSIX C locale stdout
+        import io
+        raw_buf = io.BytesIO()
+        ascii_out = io.TextIOWrapper(raw_buf, encoding="ascii")
+        with patch("sys.stdout", ascii_out):
+            server_cli._safe_print(banner)
+        ascii_out.flush()
+        self.assertIn(b"spw_sample_token_1234567890", raw_buf.getvalue())
 
 
 if __name__ == "__main__":
