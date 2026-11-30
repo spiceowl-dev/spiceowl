@@ -33,6 +33,8 @@ def parser():
     serve.add_argument("--demo", action="store_true", help="Idempotently add synthetic demo data.")
     serve.add_argument("--live-client-config", help="Private CircuitGit simulation client configuration; enables a separate real simulation panel.")
     serve.add_argument("--enable-direct-exec", action="store_true", help="Expose standalone SSH Direct / LSF / Slurm execution tools to the local Codex window (still requires human tool approval).")
+    serve.add_argument("--allowed-origin", action="append", default=None, help="Additional allowed web origin(s) for CORS/token requests (repeatable).")
+    serve.add_argument("--frame-ancestor", action="append", default=None, help="Explicit parent origin(s) permitted to embed the SpiceOwl UI in an iframe (repeatable).")
     serve.add_argument("--headless", action="store_true", help="Run silently as the local Connector for https://spiceowl-dev.github.io/spiceowl/ without promoting a second local web UI.")
     conn_cmd = commands.add_parser("connector", help="Install, wake, or check the headless local SpiceOwl Connector (spiceowl://) for the official github.io web app.")
     conn_sub = conn_cmd.add_subparsers(dest="conn_action", required=True)
@@ -823,11 +825,17 @@ def main(argv=None):
                     raise DomainError("Port must be between 0 and 65535.")
                 if args.demo:
                     app.seed_demo()
+                extra_origins = None
+                if args.allowed_origin:
+                    from spiceowl.web.server import DEFAULT_WEB_ORIGINS
+                    extra_origins = set(DEFAULT_WEB_ORIGINS) | set(args.allowed_origin)
                 with make_server(app, args.port, live_client_config=args.live_client_config,
                         codex_executable=args.codex_executable, codex_model=args.codex_model,
                         pdk_lut_path=args.pdk_lut, circuitgit_client_config=args.circuitgit_client_config,
                         circuitgit_sdk_path=args.circuitgit_sdk_path,
-                        enable_direct_exec=args.enable_direct_exec) as server:
+                        enable_direct_exec=args.enable_direct_exec,
+                        allowed_origins=extra_origins,
+                        frame_ancestors=args.frame_ancestor) as server:
                     simulation_mode = "configured real simulation client + separate synthetic demos" if args.live_client_config else "synthetic simulation runs"
                     print(f"SpiceOwl {__version__} · simulation engine · Agent mode: {args.agent_mode} · {simulation_mode}", flush=True)
                     print(f"http://127.0.0.1:{server.server_address[1]}", flush=True)

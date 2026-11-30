@@ -18,6 +18,38 @@
 body {
   margin:0
 }
+:root[data-embed="1"] .topbar-link,
+:root[data-embed="1"] .topbar-github,
+:root[data-embed="1"] #connector-trigger,
+:root[data-embed="1"] #public-demo-banner {
+  display:none !important;
+}
+:root[data-embed="1"] .sidebar {
+  width:206px;
+  padding:20px 14px;
+}
+:root[data-embed="1"] .topbar {
+  left:206px;
+  height:52px;
+  padding:0 20px;
+}
+:root[data-embed="1"] main {
+  margin-left:206px;
+  padding:72px 22px 32px;
+}
+@media (max-width: 730px) {
+  :root[data-embed="1"] .sidebar {
+    width:auto;
+    padding:12px 14px;
+  }
+  :root[data-embed="1"] .topbar {
+    left:0;
+  }
+  :root[data-embed="1"] main {
+    margin-left:0;
+    padding:16px 14px 28px;
+  }
+}
 [hidden] {
   display:none !important
 }

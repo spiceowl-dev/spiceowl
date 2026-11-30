@@ -47,7 +47,8 @@ def _live_request(body):
 
 
 DEFAULT_WEB_ORIGINS = frozenset({"https://spiceowl-dev.github.io", "https://circuitgit-dev.github.io"})
-CONNECTOR_CAPABILITIES = {"ssh_setup": True}
+CONNECTOR_CAPABILITIES = {"ssh_setup": True, "embed": True}
+_ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9._-]+(?::\d{1,5})?$")
 
 
 def _connect_page_html(target_origin: str, port: int, nonce: str) -> bytes:
@@ -126,9 +127,13 @@ document.getElementById('approve').onclick = async () => {{
 def make_server(controller, port=0, live_client_config=None, *, codex_executable=None,
                 codex_model=None, pdk_lut_path=None, circuitgit_client_config=None,
                 circuitgit_sdk_path=None, enable_direct_exec=False, allowed_origins=None,
-                ssh_dir=None):
+                frame_ancestors=None, ssh_dir=None):
     token = secrets.token_urlsafe(32)
     extra_origins = frozenset(allowed_origins) if allowed_origins is not None else DEFAULT_WEB_ORIGINS
+    extra_frame_ancestors = frozenset(
+        origin for origin in (frame_ancestors or ())
+        if isinstance(origin, str) and _ORIGIN_RE.fullmatch(origin)
+    )
     pairing_nonces: dict[str, tuple[str, float]] = {}
     ssh_setup_sessions: dict[str, tuple[str, str, float]] = {}
     circuitgit_entry_box: dict[str, object] = {"entry": None}
@@ -409,8 +414,15 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 return origin
             return None
 
+        def _default_csp(self):
+            ancestors = " ".join(["'self'", *sorted(extra_frame_ancestors)]) if extra_frame_ancestors else "'none'"
+            return (
+                "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; "
+                f"connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors {ancestors}; form-action 'self'"
+            )
+
         def _report_html_csp(self):
-            ancestors = " ".join(["'self'", *sorted(extra_origins)])
+            ancestors = " ".join(["'self'", *sorted(extra_origins | extra_frame_ancestors)])
             return (
                 "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
                 "img-src data:; font-src data:; connect-src 'none'; object-src 'none'; "
@@ -424,7 +436,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("Content-Security-Policy", csp or "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+            self.send_header("Content-Security-Policy", csp or self._default_csp())
             if isinstance(extra_headers, dict):
                 for hkey, hval in extra_headers.items():
                     self.send_header(hkey, hval)
@@ -1790,6 +1802,14 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
         do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = handle_request
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.spiceowl_token = token
+    server.controller = controller
+    server.direct_manager = direct_manager
+    server.batch_manager = batch_manager
+    server.handoff_manager = handoff_manager
+    server.direct_supervisor = direct_supervisor
+    server.circuitgit_entry_box = circuitgit_entry_box
+    server.workspace_source_box = workspace_source_box
     original_close = server.server_close
     def close_with_monitor():
         try:

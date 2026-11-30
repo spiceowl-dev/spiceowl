@@ -405,11 +405,54 @@ function applyCircuitGitEntry(entry, {silent = false} = {}) {
   return true;
 }
 
+function isTrustedCircuitGitOrigin(origin) {
+  const s = String(origin || '').trim();
+  if (!s) return false;
+  return s === window.location.origin
+    || s === 'https://circuitgit-dev.github.io'
+    || /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/i.test(s);
+}
+
+function isCircuitGitEmbedded() {
+  return Boolean(simSourceState.embedMode) || document.documentElement?.dataset?.embed === '1';
+}
+
+function notifyCircuitGitParent(type, payload = {}) {
+  if (!window.parent || window.parent === window) return false;
+  const target = isTrustedCircuitGitOrigin(simSourceState.parentOrigin)
+    ? simSourceState.parentOrigin
+    : (isTrustedCircuitGitOrigin(document.referrer ? new URL(document.referrer).origin : '') ? new URL(document.referrer).origin : '');
+  if (!target) return false;
+  try {
+    window.parent.postMessage({type, ...payload}, target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function readCircuitGitUrlHandoff() {
   if (simSourceState.urlHandoffChecked) return;
   simSourceState.urlHandoffChecked = true;
   try {
     const params = new URLSearchParams(location.search || '');
+    if (params.get('embed') === '1') {
+      simSourceState.embedMode = true;
+      document.documentElement.dataset.embed = '1';
+    }
+    const parentOrigin = params.get('parent_origin') || '';
+    if (isTrustedCircuitGitOrigin(parentOrigin)) {
+      simSourceState.parentOrigin = parentOrigin;
+    }
+    const tabParam = params.get('tab') || '';
+    if (tabParam === 'setup' || tabParam === 'recovery') {
+      directState.activeTab = tabParam;
+    }
+    const runParam = params.get('run_id') || '';
+    if (runParam) {
+      overviewState.selectedRunId = runParam;
+      directState.selectedId = runParam;
+    }
     if (params.get('source') !== 'circuitgit') return;
     simSourceState.origin = 'circuitgit';
     simSourceState.projectId = params.get('project') || params.get('project_id') || '';
@@ -422,8 +465,8 @@ function readCircuitGitUrlHandoff() {
     simSourceState.entryPath = params.get('entry') || params.get('entry_path') || simSourceState.fileName;
     const ret = params.get('return_url') || '';
     if (/^https?:\/\//i.test(ret)) simSourceState.returnUrl = ret;
-    if (!location.hash || location.hash === '#quickstart') {
-      directState.activeTab = 'setup';
+    if (!location.hash) {
+      directState.activeTab = tabParam === 'recovery' ? 'recovery' : 'setup';
       location.hash = '#direct';
     }
   } catch { /* ignore */ }
@@ -1482,7 +1525,16 @@ async function submitWatchScriptAiEdit() {
     }
     const handoff = res?.handoff || {};
     if (handoff.pushed === false) {
-      toast(handoff.note || '当前未检测到已连接的 Agent，请先在首页连接本机 Codex Agent 后重试。');
+      if (isCircuitGitEmbedded() && notifyCircuitGitParent('spiceowl.circuitgit.ask_agent', {
+        kind: 'watch_script',
+        prompt: `请按 SpiceOwl night_watch.py 规范修改夜间值守规则：${instruction}`,
+        run_id: watchScriptState.testRunId || null,
+      })) {
+        watchScriptState.aiPrompt = '';
+        toast('✨ 已将夜间值守规则修改请求交由 CircuitGit AI 助手处理。');
+      } else {
+        toast(handoff.note || '当前未检测到已连接的 Agent，请先在首页连接本机 Codex Agent 后重试。');
+      }
     } else {
       watchScriptState.aiPrompt = '';
       toast('✨ 已推送给 AI，正在按 spiceowl-night-watch 规范编辑并试运行 night_watch.py…');
@@ -2522,9 +2574,13 @@ function directAgentSetupPanel(hostsList) {
     </section>` : `
     <section class="sim-agent-card" data-sim-agent-mode="circuitgit">
       <div class="sim-card-head"><h2>✧ CircuitGit 协同 Agent</h2>${chip('已复用 CircuitGit 对话', 'green')}</div>
-      <p class="subtle-note">当前已由 CircuitGit 统一托管项目与 Codex Agent 对话，直接复用 CircuitGit 交互入口，不再重复建立连接。</p>
-      <div class="direct-actions">
-        <a class="button primary small" href="${escape(simSourceState.returnUrl || circuitGitEntry)}" target="_blank" rel="noopener noreferrer">回到 CircuitGit 对话 ↗</a>
+      <p class="subtle-note">当前已由 CircuitGit 统一托管项目与 AI 助手（Codex / ACP）对话，不再重复启动第二个 Agent。点击下方可携带当前仿真上下文直接回到 CircuitGit AI 面板。</p>
+      <div class="direct-actions" style="flex-wrap:wrap">
+        ${isCircuitGitEmbedded()
+          ? `<button type="button" class="button primary small" data-action="circuitgit-ask-agent" data-prompt="请结合当前 SpiceOwl 仿真上下文，帮我检查配置并准备提交仿真。">✧ 在 CircuitGit AI 中继续</button>
+             <button type="button" class="button secondary small" data-action="circuitgit-ask-agent" data-prompt="请读取 SpiceOwl 最新服务器池状态与最近仿真结果，帮我分析瓶颈或异常。">分析服务器与结果</button>
+             <button type="button" class="button secondary small" data-action="circuitgit-ask-agent" data-prompt="请帮我检查并优化 SpiceOwl 的 night_watch.py 夜间值守规则。">调整夜间值守</button>`
+          : `<a class="button primary small" href="${escape(simSourceState.returnUrl || circuitGitEntry)}" target="_blank" rel="noopener noreferrer">回到 CircuitGit 对话 ↗</a>`}
       </div>
     </section>`;
 
@@ -2560,7 +2616,12 @@ function directAgentSetupPanel(hostsList) {
           </div>
           <small>${escape(metaBits.join(' · '))}</small>
         </div>
-        <a class="button secondary small" href="${escape(simSourceState.returnUrl || circuitGitEntry)}" target="_blank" rel="noopener noreferrer">回 CircuitGit 切换电路 ↗</a>
+        <div class="direct-actions" style="flex:none">
+          <button type="button" class="button secondary small" data-action="lib-mgr-open" data-tab="${hostsList.length ? 'ssh' : 'local'}">远端 SSH / Virtuoso 导入</button>
+          ${isCircuitGitEmbedded()
+            ? `<button type="button" class="button secondary small" data-action="circuitgit-close-embed">← 返回原理图</button>`
+            : `<a class="button secondary small" href="${escape(simSourceState.returnUrl || circuitGitEntry)}" target="_blank" rel="noopener noreferrer">回 CircuitGit 切换电路 ↗</a>`}
+        </div>
       </div>`;
   } else {
     let srcBadge = '未选项目';
@@ -2605,6 +2666,7 @@ function directAgentSetupPanel(hostsList) {
           <small>${escape(srcSub)}</small>
         </div>
         <div class="direct-actions" style="flex:none">
+          ${isCircuitGitEmbedded() && directDraft.netlist_text ? `<button type="button" class="button secondary small" data-action="circuitgit-send-rnl">📐 发送到 CircuitGit 原理图</button>` : ''}
           <button type="button" class="button primary small" data-action="lib-mgr-open" data-tab="${hostsList.length ? 'ssh' : 'local'}">打开 Library Manager</button>
         </div>
       </div>`;
@@ -5031,6 +5093,18 @@ async function triggerReportModalGenerate() {
         else void refreshCodexStatus();
       }
       void refreshDirect();
+    } else if (isCircuitGitEmbedded() && notifyCircuitGitParent('spiceowl.circuitgit.ask_agent', {
+      kind: 'report',
+      mode,
+      scope: reportModalState.scope,
+      run_id: reportModalState.scope === 'run' ? reportModalState.runId : null,
+      project: reportModalState.project || null,
+      testbench: reportModalState.testbench || null,
+      prompt: reportModalState.scope === 'run'
+        ? `请使用 SpiceOwl ${mode === 'deep' ? '深度创作' : '快速'}模式为仿真 ${reportModalState.runId} 生成交互式 HTML 仿真报告${customPrompt ? '，补充要求：' + customPrompt : ''}。`
+        : `请为 ${reportModalState.project || ''}${reportModalState.testbench ? ' / ' + reportModalState.testbench : ''} 生成 ${mode === 'deep' ? '深度' : '快速'}综合仿真报告${customPrompt ? '，补充要求：' + customPrompt : ''}。`,
+    })) {
+      toast('✨ 已将报告生成请求转交 CircuitGit AI 助手处理。');
     } else {
       const msg = res?.handoff?.note || res?.note || '请先连接本机 Codex Agent 再生成仿真报告。';
       reportModalState.error = msg;
@@ -5186,6 +5260,7 @@ function renderOverviewRunDetailPanel(run) {
       <button type="button" class="button secondary small ov-report-btn ${hasAnyAiReport ? 'has-report' : ''}" data-action="overview-open-run-report" data-id="${escape(run.run_id)}">${hasAnyAiReport ? '<span class="ov-report-dot" aria-hidden="true"></span>' : ''}📊 查看仿真报告</button>
       ${!hasAiReportMarkdown && !hasAiReportHtml && canGenerateAiReport ? `<button type="button" class="button ${canCollect ? 'secondary' : 'primary'} small" data-action="overview-generate-ai-report" data-id="${escape(run.run_id)}" ${directState.busy ? 'disabled' : ''}>✨ 让 AI 生成仿真报告</button>` : ''}
       ${!hasAiReportMarkdown && !hasAiReportHtml && canGenerateAiReport ? `<button type="button" class="button secondary small" data-action="overview-instant-report" data-id="${escape(run.run_id)}" ${directState.busy ? 'disabled' : ''} title="无需等待 AI，立即生成带真实波形图的 HTML 初稿">📈 秒出波形初稿</button>` : ''}
+      ${isCircuitGitEmbedded() && run.collection_phase === 'complete' ? `<button type="button" class="button secondary small" data-action="circuitgit-open-waveforms" data-id="${escape(run.run_id)}">📐 在 CircuitGit 原理图探针</button>` : ''}
       <button type="button" class="button secondary small" data-action="overview-handoff-agent" data-id="${escape(run.run_id)}" ${directState.busy ? 'disabled' : ''}>✧ 载入工作台 / 交给 Agent</button>
       <button type="button" class="button secondary small ov-btn-danger" data-action="overview-delete-run" data-id="${escape(run.run_id)}" ${canDelete ? '' : 'disabled'} title="${canDelete ? '删除此本地归档记录' : '运行中或待对账任务请先取消/对账后再删除'}">🗑 删除记录</button>
     </div>
@@ -8639,22 +8714,80 @@ document.addEventListener('submit', event => {
   }
 });
 
-// Shared CircuitGit -> SpiceOwl postMessage handoff interface (spiceowl.circuitgit-entry.v1)
+// Shared CircuitGit <-> SpiceOwl postMessage bridge (entry handoff + embed navigation)
 window.addEventListener('message', event => {
   const origin = String(event.origin || '');
-  const trusted = origin === window.location.origin
-    || origin === 'https://circuitgit-dev.github.io'
-    || /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(origin);
-  if (!trusted) return;
+  if (!isTrustedCircuitGitOrigin(origin)) return;
   const data = event.data;
   if (!data || typeof data !== 'object') return;
+  if (data.type === 'circuitgit.spiceowl.navigate') {
+    simSourceState.parentOrigin = origin;
+    if (data.tab === 'setup' || data.tab === 'recovery') directState.activeTab = data.tab;
+    if (typeof data.run_id === 'string' && data.run_id) {
+      overviewState.selectedRunId = data.run_id;
+      directState.selectedId = data.run_id;
+    }
+    const targetHash = typeof data.hash === 'string' && /^#[a-z0-9/_-]+$/i.test(data.hash) ? data.hash : '';
+    if (targetHash && location.hash !== targetHash) location.hash = targetHash;
+    else render();
+    if (data.open_report && typeof data.run_id === 'string' && data.run_id) {
+      void openRunReportModal(data.run_id);
+    }
+    try { event.source?.postMessage({type: 'spiceowl.circuitgit.navigate.ack', ok: true, hash: location.hash}, origin); } catch { /* ignore */ }
+    return;
+  }
   if (data.type !== 'circuitgit.spiceowl.entry' && data.schema !== 'spiceowl.circuitgit-entry.v1') return;
+  simSourceState.parentOrigin = origin;
   const payload = data.entry && typeof data.entry === 'object' ? data.entry : data;
   if (applyCircuitGitEntry(payload)) {
     directState.activeTab = 'setup';
     if (location.hash !== '#direct') location.hash = '#direct';
     else render();
     try { event.source?.postMessage({type: 'spiceowl.circuitgit.entry.ack', ok: true}, origin); } catch { /* ignore */ }
+  }
+});
+
+document.addEventListener('click', event => {
+  const btn = event.target.closest('button[data-action^="circuitgit-"]');
+  if (!btn) return;
+  const action = btn.dataset.action;
+  if (action === 'circuitgit-close-embed') {
+    notifyCircuitGitParent('spiceowl.circuitgit.close', {});
+    return;
+  }
+  if (action === 'circuitgit-ask-agent') {
+    const prompt = btn.dataset.prompt || '请结合当前 SpiceOwl 仿真上下文协助我。';
+    notifyCircuitGitParent('spiceowl.circuitgit.ask_agent', {
+      kind: 'simulation',
+      prompt,
+      run_id: directState.selectedId || overviewState.selectedRunId || null,
+      host_id: directDraft.host_id || null,
+      project_name: simSourceState.projectName || null,
+      cell_name: simSourceState.cellName || null,
+    });
+    return;
+  }
+  if (action === 'circuitgit-open-waveforms') {
+    const runId = btn.dataset.id || overviewState.selectedRunId || directState.selectedId || '';
+    if (runId) notifyCircuitGitParent('spiceowl.circuitgit.open_waveforms', {run_id: runId});
+    return;
+  }
+  if (action === 'circuitgit-send-rnl') {
+    if (!directDraft.netlist_text) return;
+    notifyCircuitGitParent('spiceowl.circuitgit.import_rnl', {
+      fileName: simSourceState.fileName || `${simSourceState.cellName || 'schematic'}.scs`,
+      text: directDraft.netlist_text,
+      supportFiles: simSourceState.supportFiles || {},
+      projectName: simSourceState.projectName || simSourceState.libraryName || '',
+      cellName: simSourceState.cellName || '',
+      sshTarget: simSourceState.sshTarget || '',
+      remotePath: simSourceState.remotePath || '',
+      maestroApplied: Boolean(simSourceState.maestroApplied),
+      maestroConfig: simSourceState.maestroConfig || null,
+      rnlApplied: Boolean(simSourceState.rnlApplied),
+      rnlStats: simSourceState.rnlStats || null,
+    });
+    toast('已将当前电路与 RNL 几何发送至 CircuitGit 原理图画布。');
   }
 });
 
