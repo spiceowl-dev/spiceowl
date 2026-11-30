@@ -753,7 +753,7 @@ def main(argv=None):
             return 0
         if args.command == "connector":
             from spiceowl.connector import (
-                connector_health,
+                connector_status,
                 handle_connector_uri,
                 install_connector,
                 start_connector_background,
@@ -776,7 +776,7 @@ def main(argv=None):
                 output(stop_connector_background(port=args.port, data_dir=args.data_dir))
                 return 0
             if args.conn_action == "status":
-                res = connector_health(port=args.port)
+                res = connector_status(port=args.port, data_dir=args.data_dir)
                 output(res)
                 return 0 if res["running"] else 1
             if args.conn_action == "handle-uri":
@@ -820,6 +820,13 @@ def main(argv=None):
             return 0
         with Controller(args.data_dir, agent_mode=args.agent_mode if args.command == 'serve' else 'embedded_in_circuitgit') as app:
             if args.command == "serve":
+                from spiceowl.connector import (
+                    DEFAULT_CONNECTOR_PORT,
+                    candidate_connector_ports,
+                    cleanup_connector_runtime_files,
+                    is_port_bind_error,
+                    write_connector_runtime_files,
+                )
                 from spiceowl.web.server import make_server
                 if not 0 <= args.port <= 65535:
                     raise DomainError("Port must be between 0 and 65535.")
@@ -829,20 +836,57 @@ def main(argv=None):
                 if args.allowed_origin:
                     from spiceowl.web.server import DEFAULT_WEB_ORIGINS
                     extra_origins = set(DEFAULT_WEB_ORIGINS) | set(args.allowed_origin)
-                with make_server(app, args.port, live_client_config=args.live_client_config,
-                        codex_executable=args.codex_executable, codex_model=args.codex_model,
-                        pdk_lut_path=args.pdk_lut, circuitgit_client_config=args.circuitgit_client_config,
-                        circuitgit_sdk_path=args.circuitgit_sdk_path,
-                        enable_direct_exec=args.enable_direct_exec,
-                        allowed_origins=extra_origins,
-                        frame_ancestors=args.frame_ancestor) as server:
+                server_kwargs = dict(
+                    live_client_config=args.live_client_config,
+                    codex_executable=args.codex_executable,
+                    codex_model=args.codex_model,
+                    pdk_lut_path=args.pdk_lut,
+                    circuitgit_client_config=args.circuitgit_client_config,
+                    circuitgit_sdk_path=args.circuitgit_sdk_path,
+                    enable_direct_exec=args.enable_direct_exec,
+                    allowed_origins=extra_origins,
+                    frame_ancestors=args.frame_ancestor,
+                )
+                ports_to_try = (
+                    candidate_connector_ports(args.port)
+                    if (args.headless and args.port == DEFAULT_CONNECTOR_PORT)
+                    else (args.port,)
+                )
+                server = None
+                last_bind_exc = None
+                for idx, candidate_port in enumerate(ports_to_try):
+                    try:
+                        server = make_server(app, candidate_port, **server_kwargs)
+                        break
+                    except OSError as exc:
+                        if not is_port_bind_error(exc) or idx == len(ports_to_try) - 1:
+                            raise
+                        last_bind_exc = exc
+                        win_err = getattr(exc, "winerror", None)
+                        err_no = getattr(exc, "errno", None)
+                        detail = f"winerror={win_err}" if win_err is not None else f"errno={err_no}"
+                        print(
+                            f"[SpiceOwl Connector] Port {candidate_port} unavailable ({type(exc).__name__}, {detail}); "
+                            f"trying fallback port {ports_to_try[idx + 1]}...",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                if server is None and last_bind_exc is not None:
+                    raise last_bind_exc
+                with server:
+                    bound_port = int(server.server_address[1])
+                    if args.headless:
+                        write_connector_runtime_files(app.store.directory, bound_port)
                     simulation_mode = "configured real simulation client + separate synthetic demos" if args.live_client_config else "synthetic simulation runs"
                     print(f"SpiceOwl {__version__} · simulation engine · Agent mode: {args.agent_mode} · {simulation_mode}", flush=True)
-                    print(f"http://127.0.0.1:{server.server_address[1]}", flush=True)
+                    print(f"http://127.0.0.1:{bound_port}", flush=True)
                     try:
                         server.serve_forever()
                     except KeyboardInterrupt:
                         pass
+                    finally:
+                        if args.headless:
+                            cleanup_connector_runtime_files(app.store.directory, bound_port)
             elif args.command == "demo":
                 output(app.seed_demo())
             elif args.command == "connections":
@@ -866,9 +910,13 @@ def main(argv=None):
                 output(app.store.session(receipt["session_id"]))
         return 0
     except (DomainError, OSError) as exc:
-        code = exc.code if isinstance(exc, DomainError) else "local_io_error"
-        message = str(exc) if isinstance(exc, DomainError) else "Cannot access local state or bind the requested port. Check the directory and port."
-        print(json.dumps({"error": {"code": code, "message": message}}), file=sys.stderr)
+        if isinstance(exc, DomainError):
+            error_obj = {"code": exc.code, "message": str(exc)}
+        else:
+            from spiceowl.connector import describe_local_io_error
+            requested_port = getattr(args, "port", None) if getattr(args, "command", None) == "serve" else None
+            error_obj = describe_local_io_error(exc, port=requested_port)
+        print(json.dumps({"error": error_obj}), file=sys.stderr)
         return 1
 
 

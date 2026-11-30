@@ -2,22 +2,37 @@
 
 from __future__ import annotations
 
+import errno
 import http.client
+import io
 import json
+import os
 import plistlib
 import re
+import socket
+import subprocess
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from spiceowl import connector as connector_mod
+from spiceowl.cli import main as cli_main
 from spiceowl.connector import (
+    CONNECTOR_FALLBACK_PORTS,
+    cleanup_connector_runtime_files,
+    connector_status,
+    describe_local_io_error,
     install_connector,
     parse_connector_uri,
+    select_connector_port,
     uninstall_connector,
+    write_connector_runtime_files,
 )
 from spiceowl.domain.common import DomainError
 from spiceowl.service import Controller
+from spiceowl.web import server as web_server
 from spiceowl.web.server import make_server
 
 
@@ -179,6 +194,161 @@ class TestLocalConnectorAndPairing(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
                 ctrl.close()
+
+    def test_local_io_error_diagnostics_surface_windows_and_posix_causes(self) -> None:
+        win_10013 = PermissionError(errno.EACCES, "forbidden", None)
+        win_10013.winerror = 10013
+        desc_10013 = describe_local_io_error(win_10013, port=8765)
+        self.assertEqual(desc_10013["code"], "local_io_error")
+        self.assertEqual(desc_10013["winerror"], 10013)
+        self.assertEqual(desc_10013["port"], 8765)
+        self.assertIn("WinError 10013", desc_10013["message"])
+        self.assertIn("excludedportrange", desc_10013["message"])
+
+        win_10048 = OSError(errno.EADDRINUSE, "in use")
+        win_10048.winerror = 10048
+        desc_10048 = describe_local_io_error(win_10048, port=8765)
+        self.assertEqual(desc_10048["code"], "local_io_error")
+        self.assertEqual(desc_10048["winerror"], 10048)
+        self.assertIn("already in use", desc_10048["message"])
+
+        # CLI serve surfaces structured error details instead of hiding the OS cause
+        with tempfile.TemporaryDirectory(prefix="spiceowl-cli-err-") as tmp:
+            stderr_buf = io.StringIO()
+            with patch.object(web_server, "make_server", side_effect=win_10013), \
+                    patch("sys.stderr", stderr_buf):
+                rc = cli_main.main(["--data-dir", tmp, "serve", "--port", "9999"])
+            self.assertEqual(rc, 1)
+            payload = json.loads(stderr_buf.getvalue().strip())
+            self.assertEqual(payload["error"]["code"], "local_io_error")
+            self.assertEqual(payload["error"]["winerror"], 10013)
+            self.assertEqual(payload["error"]["port"], 9999)
+            self.assertNotIn(tmp, payload["error"]["message"])
+
+    def test_connector_fallback_port_selection_and_headless_retry(self) -> None:
+        win_10013 = PermissionError(errno.EACCES, "forbidden")
+        win_10013.winerror = 10013
+
+        def fake_probe(port: int):
+            if port == 8765:
+                return False, win_10013
+            return True, None
+
+        with patch.object(connector_mod, "probe_port_bindable", side_effect=fake_probe):
+            chosen, skipped = select_connector_port(8765, allow_fallback=True)
+            self.assertEqual(chosen, CONNECTOR_FALLBACK_PORTS[1])
+            self.assertEqual(len(skipped), 1)
+            self.assertEqual(skipped[0]["winerror"], 10013)
+
+            # Custom non-default ports never silently switch ports
+            chosen_custom, skipped_custom = select_connector_port(9123, allow_fallback=True)
+            self.assertEqual(chosen_custom, 9123)
+            self.assertEqual(skipped_custom, [])
+
+        # End-to-end CLI serve --headless retries on fallback port and manages PID/port files
+        with tempfile.TemporaryDirectory(prefix="spiceowl-headless-fb-") as tmp:
+            real_make_server = web_server.make_server
+            calls: list[int] = []
+
+            class DummyServer:
+                def __init__(self, port: int):
+                    self.server_address = ("127.0.0.1", port)
+                    self.closed = False
+                    self.observed_pid_file = None
+                    self.observed_port_file = None
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_):
+                    self.closed = True
+
+                def serve_forever(self):
+                    self.observed_pid_file = (Path(tmp) / "connector.pid").read_text(encoding="utf-8").strip()
+                    self.observed_port_file = (Path(tmp) / "connector.port").read_text(encoding="utf-8").strip()
+                    raise KeyboardInterrupt()
+
+            created: list[DummyServer] = []
+
+            def fake_make_server(app, port=0, **kwargs):
+                calls.append(port)
+                if port == 8765:
+                    raise win_10013
+                srv = DummyServer(port)
+                created.append(srv)
+                return srv
+
+            stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
+            with patch.object(web_server, "make_server", side_effect=fake_make_server), \
+                    patch("sys.stdout", stdout_buf), \
+                    patch("sys.stderr", stderr_buf):
+                rc = cli_main.main(["--data-dir", tmp, "serve", "--port", "8765", "--headless"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(calls, [8765, CONNECTOR_FALLBACK_PORTS[1]])
+            self.assertEqual(created[0].observed_pid_file, str(os.getpid()))
+            self.assertEqual(created[0].observed_port_file, str(CONNECTOR_FALLBACK_PORTS[1]))
+            self.assertIn(f"http://127.0.0.1:{CONNECTOR_FALLBACK_PORTS[1]}", stdout_buf.getvalue())
+            self.assertFalse((Path(tmp) / "connector.pid").exists())
+            self.assertFalse((Path(tmp) / "connector.port").exists())
+
+            # Real make_server cleans up CodexBridge lock if _LoopbackHTTPServer bind fails
+            with Controller(tmp, agent_mode="standalone") as ctrl:
+                with patch.object(web_server, "_LoopbackHTTPServer", side_effect=win_10013):
+                    with self.assertRaises(PermissionError):
+                        real_make_server(ctrl, port=8765)
+                self.assertIsNone(ctrl.codex)
+                # Subsequent bind on port 0 succeeds cleanly without codex_session_busy
+                with real_make_server(ctrl, port=0) as srv:
+                    self.assertEqual(srv.server_name, "127.0.0.1")
+                    self.assertGreater(srv.server_address[1], 0)
+
+    def test_connector_runtime_files_status_and_windows_process_discovery(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="spiceowl-conn-meta-") as tmp:
+            root = Path(tmp)
+            write_connector_runtime_files(root, 18765, pid=424242)
+            self.assertEqual((root / "connector.port").read_text(encoding="utf-8").strip(), "18765")
+            self.assertEqual((root / "connector.pid").read_text(encoding="utf-8").strip(), "424242")
+            # Cleanup with a different PID must NOT remove another process's markers
+            cleanup_connector_runtime_files(root, 18765, pid=111111)
+            self.assertTrue((root / "connector.port").is_file())
+            # Cleanup with matching PID removes markers
+            cleanup_connector_runtime_files(root, 18765, pid=424242)
+            self.assertFalse((root / "connector.pid").exists())
+            self.assertFalse((root / "connector.port").exists())
+
+            # connector_status finds a live connector on a fallback port
+            write_connector_runtime_files(root, 18765, pid=999)
+            def fake_health(port: int, *, timeout: float = 1.2):
+                if port == 18765:
+                    return {"running": True, "port": 18765, "url": "http://127.0.0.1:18765", "health": {"ok": True}}
+                return {"running": False, "port": port, "url": f"http://127.0.0.1:{port}", "health": None}
+
+            with patch.object(connector_mod, "connector_health", side_effect=fake_health):
+                st = connector_status(port=8765, data_dir=root)
+                self.assertTrue(st["running"])
+                self.assertEqual(st["port"], 18765)
+                self.assertEqual(st["url"], "http://127.0.0.1:18765")
+
+        # Windows CIM discovery strictly matches headless spiceowl serve on target ports
+        fake_ps = subprocess.CompletedProcess(
+            args=["powershell"],
+            returncode=0,
+            stdout=(
+                "1234 C:\\Users\\u\\AppData\\Local\\SpiceOwl\\venv\\Scripts\\pythonw.exe -m spiceowl serve --port 8765 --headless --enable-direct-exec\n"
+                "5678 C:\\Windows\\System32\\notepad.exe --port 8765\n"
+                "9012 C:\\Python312\\python.exe -m spiceowl serve --port 9999 --headless\n"
+            ),
+            stderr="",
+        )
+        with patch.object(connector_mod, "IS_WINDOWS", True), \
+                patch.object(connector_mod.subprocess, "run", return_value=fake_ps):
+            self.assertEqual(connector_mod._discover_headless_connector_pids((8765, 18765)), [1234])
+
+        # _LoopbackHTTPServer avoids socket.getfqdn DNS stalls on bind
+        with patch.object(socket, "getfqdn", side_effect=AssertionError("must not call getfqdn")):
+            with web_server._LoopbackHTTPServer(("127.0.0.1", 0), web_server.BaseHTTPRequestHandler) as srv:
+                self.assertEqual(srv.server_name, "127.0.0.1")
+                self.assertEqual(srv.allow_reuse_address, not web_server.IS_WINDOWS)
 
 
 if __name__ == "__main__":

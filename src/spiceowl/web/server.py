@@ -6,13 +6,32 @@ from importlib.resources import files
 import json
 import re
 import secrets
+import socketserver
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
 from spiceowl import __version__
+from spiceowl._platform import IS_WINDOWS
 from spiceowl.domain.common import DomainError, require_id
 from spiceowl.web.showcase_assets import SHOWCASE_ASSETS
+
+
+class _LoopbackHTTPServer(ThreadingHTTPServer):
+    """Loopback HTTP server avoiding Windows SO_REUSEADDR conflicts and DNS stalls."""
+
+    # On POSIX, SO_REUSEADDR allows clean restart across TIME_WAIT. On Windows,
+    # SO_REUSEADDR has different semantics and can trigger WinError 10013 against
+    # exclusive bindings or Hyper-V/WinNAT excluded ports.
+    allow_reuse_address = not IS_WINDOWS
+    daemon_threads = True
+
+    def server_bind(self):
+        # Skip HTTPServer's socket.getfqdn('127.0.0.1'), which can stall several
+        # seconds on Windows DNS before the local Connector accepts requests.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = "127.0.0.1"
+        self.server_port = self.server_address[1]
 
 
 def _unique(pairs):
@@ -1801,7 +1820,20 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
 
         do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = handle_request
 
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    try:
+        server = _LoopbackHTTPServer(("127.0.0.1", port), Handler)
+    except BaseException:
+        try:
+            direct_supervisor.stop(timeout=1)
+        except Exception:
+            pass
+        if controller.codex is not None:
+            try:
+                controller.codex.close()
+            except Exception:
+                pass
+            controller.codex = None
+        raise
     server.spiceowl_token = token
     server.controller = controller
     server.direct_manager = direct_manager

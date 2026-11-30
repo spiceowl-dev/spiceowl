@@ -146,11 +146,12 @@ if ! "$PERM_PY" -m spiceowl connector install --restart; then
 fi
 
 echo "[4/4] 核验本机连接器健康状态…"
-if "$PERM_PY" -m spiceowl connector status >/dev/null 2>&1; then
+CONN_URL="$("$PERM_PY" -c 'import json, subprocess, sys; r = subprocess.run([sys.executable, "-m", "spiceowl", "connector", "status"], capture_output=True, text=True); d = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else {}; print(d.get("url", "")) if d.get("running") else None' 2>/dev/null || true)"
+if [ -n "$CONN_URL" ]; then
   echo
   echo "============================================================"
   echo "✅ 安装并启动全部完成！(安装目录：${APP_HOME})"
-  echo "   • 后台连接器已就绪：http://127.0.0.1:8765/health"
+  echo "   • 后台连接器已就绪：${CONN_URL}/health"
   echo "   • spiceowl:// 唤醒协议与开机静默常驻已自动配置"
   echo "   • 本次下载的压缩包和解压目录现在可以安全删除"
   echo "============================================================"
@@ -159,8 +160,14 @@ if "$PERM_PY" -m spiceowl connector status >/dev/null 2>&1; then
     open "https://spiceowl-dev.github.io/spiceowl/?connect=1#quickstart" 2>/dev/null || true
   fi
 else
+  LOG_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/spiceowl/connector.log"
   echo
-  echo "⚠️  协议已注册，但后台服务尚未就绪。请查看日志：~/.local/state/spiceowl/connector.log"
+  echo "⚠️  协议已注册，但后台服务尚未就绪。请查看日志：${LOG_FILE}"
+  if [ -f "$LOG_FILE" ]; then
+    echo "---- 最近日志（connector.log）----"
+    tail -n 10 "$LOG_FILE"
+    echo "----------------------------------"
+  fi
 fi
 echo
 if [ -z "${SPICEOWL_NO_PAUSE:-}" ]; then

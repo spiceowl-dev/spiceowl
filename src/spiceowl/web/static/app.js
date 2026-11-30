@@ -487,6 +487,13 @@ const LIVE_COLLECT_PENDING = 'spiceowl.live-collect-pending';
 const livePendingKey = operation => operation === 'collect' ? LIVE_COLLECT_PENDING : LIVE_PENDING;
 const CONNECTOR_STORAGE_KEY = 'spiceowl.connector.session';
 const DEFAULT_CONNECTOR_BASE = 'http://127.0.0.1:8765';
+const CONNECTOR_CANDIDATE_BASES = [
+  'http://127.0.0.1:8765',
+  'http://127.0.0.1:18765',
+  'http://127.0.0.1:28765',
+  'http://127.0.0.1:38765',
+  'http://127.0.0.1:48765',
+];
 const connectorState = {
   connected: false,
   baseUrl: DEFAULT_CONNECTOR_BASE,
@@ -534,6 +541,18 @@ async function probeConnectorHealth(baseUrl = connectorState.baseUrl, timeoutMs 
   }
 }
 
+async function discoverConnectorHealth(preferredBase = connectorState.baseUrl, timeoutMs = 1200) {
+  const primary = CONNECTOR_CANDIDATE_BASES.includes(preferredBase) ? preferredBase : DEFAULT_CONNECTOR_BASE;
+  const first = await probeConnectorHealth(primary, timeoutMs);
+  if (first) return {baseUrl: primary, health: first};
+  const rest = CONNECTOR_CANDIDATE_BASES.filter(url => url !== primary);
+  const results = await Promise.all(rest.map(async baseUrl => ({
+    baseUrl,
+    health: await probeConnectorHealth(baseUrl, Math.min(timeoutMs, 800)),
+  })));
+  return results.find(item => item.health) || null;
+}
+
 function triggerConnectorUriScheme() {
   try {
     const iframe = document.createElement('iframe');
@@ -550,7 +569,7 @@ async function restoreConnectorSession() {
     const raw = sessionStorage.getItem(CONNECTOR_STORAGE_KEY);
     if (!raw) return false;
     const saved = JSON.parse(raw);
-    if (!saved?.baseUrl || !saved?.token) return false;
+    if (!saved?.baseUrl || !saved?.token || !CONNECTOR_CANDIDATE_BASES.includes(saved.baseUrl)) return false;
     const health = await probeConnectorHealth(saved.baseUrl, 1200);
     if (!health) {
       sessionStorage.removeItem(CONNECTOR_STORAGE_KEY);
@@ -630,25 +649,27 @@ async function startConnectorFlow({openModal = true} = {}) {
   connectorState.phase = 'probing';
   renderConnectorDialog();
   if (openModal && dlg && !dlg.open) dlg.showModal();
-  let health = await probeConnectorHealth(connectorState.baseUrl, 1200);
-  if (health) {
-    connectorState.version = health.version || '';
-    connectorState.capabilities = health.capabilities && typeof health.capabilities === 'object' ? health.capabilities : null;
+  let found = await discoverConnectorHealth(connectorState.baseUrl, 1200);
+  if (found) {
+    connectorState.baseUrl = found.baseUrl;
+    connectorState.version = found.health.version || '';
+    connectorState.capabilities = found.health.capabilities && typeof found.health.capabilities === 'object' ? found.health.capabilities : null;
     connectorState.phase = 'ready_to_pair';
     renderConnectorDialog();
     return;
   }
-  // Not running yet: try custom URI scheme wake (spiceowl://start) and poll up to 3.5s
+  // Not running yet: try custom URI scheme wake (spiceowl://start) and poll up to 4.5s
   connectorState.phase = 'waking';
   renderConnectorDialog();
   triggerConnectorUriScheme();
-  const deadline = Date.now() + 3500;
+  const deadline = Date.now() + 4500;
   while (Date.now() < deadline) {
     await new Promise(r => setTimeout(r, 500));
-    health = await probeConnectorHealth(connectorState.baseUrl, 800);
-    if (health) {
-      connectorState.version = health.version || '';
-      connectorState.capabilities = health.capabilities && typeof health.capabilities === 'object' ? health.capabilities : null;
+    found = await discoverConnectorHealth(connectorState.baseUrl, 800);
+    if (found) {
+      connectorState.baseUrl = found.baseUrl;
+      connectorState.version = found.health.version || '';
+      connectorState.capabilities = found.health.capabilities && typeof found.health.capabilities === 'object' ? found.health.capabilities : null;
       connectorState.phase = 'ready_to_pair';
       renderConnectorDialog();
       return;
