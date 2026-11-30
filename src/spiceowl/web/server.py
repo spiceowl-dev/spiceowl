@@ -199,9 +199,16 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 codex_model=None, pdk_lut_path=None, circuitgit_client_config=None,
                 circuitgit_sdk_path=None, enable_direct_exec=False, allowed_origins=None,
                 frame_ancestors=None, ssh_dir=None, bind_host="127.0.0.1",
-                auth_token=None, remote_server=False):
+                auth_token=None, remote_server=False, remote_registry_path=None):
     token = auth_token if (isinstance(auth_token, str) and auth_token) else secrets.token_urlsafe(32)
     is_remote_server = bool(remote_server)
+    remote_tunnel_manager = None
+    if not is_remote_server:
+        from pathlib import Path
+        from spiceowl.remote_client import RemoteTunnelManager
+        ssh_cfg = (Path(ssh_dir).expanduser() / "config") if ssh_dir is not None else None
+        reg_p = Path(remote_registry_path).expanduser() if remote_registry_path is not None else None
+        remote_tunnel_manager = RemoteTunnelManager(registry_path=reg_p, ssh_config_path=ssh_cfg)
     extra_origins = frozenset(allowed_origins) if allowed_origins is not None else DEFAULT_WEB_ORIGINS
     extra_frame_ancestors = frozenset(
         origin for origin in (frame_ancestors or ())
@@ -725,7 +732,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     "auth_required": is_remote_server,
                     "version": __version__,
                     "port": self.server.server_address[1],
-                    "capabilities": dict(CONNECTOR_CAPABILITIES),
+                    "capabilities": dict(CONNECTOR_CAPABILITIES) | {"remote_tunnel": not is_remote_server},
                 })
             if self.command == "POST" and path == "/api/auth/verify":
                 supplied = self._extract_token(path=path, allow_query=False)
@@ -848,6 +855,65 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
             if self.command == "GET" and path in _STATIC_ROUTES:
                 name, media = _STATIC_ROUTES[path]
                 return self.send_content(200, files("spiceowl.web").joinpath("static", name).read_bytes(), media)
+            if path.startswith("/api/remote-connect/"):
+                if is_remote_server or remote_tunnel_manager is None:
+                    raise DomainError("Remote tunnel management is only available on the local SpiceOwl Connector.", "not_found")
+                sub_action = path.removeprefix("/api/remote-connect/")
+                if self.command == "GET" and sub_action == "context":
+                    return self.reply(remote_tunnel_manager.context())
+                if self.command == "POST" and sub_action == "parse":
+                    from spiceowl.remote_client import _redact_profile, infer_connection_spec
+                    req = self.body(max_bytes=8192)
+                    allowed_keys = {"connect_code", "name", "url", "ssh_target", "jump_host", "tunnel_mode", "remote_port", "token", "legacy_rsa"}
+                    if set(req) - allowed_keys:
+                        raise DomainError("Unsupported fields for remote-connect parse.")
+                    spec = infer_connection_spec(
+                        connect_code=req.get("connect_code"),
+                        name=req.get("name"),
+                        url=req.get("url"),
+                        ssh_target=req.get("ssh_target"),
+                        jump_host=req.get("jump_host"),
+                        tunnel_mode=req.get("tunnel_mode"),
+                        remote_port=int(req["remote_port"]) if req.get("remote_port") not in (None, "") else None,
+                        token=req.get("token"),
+                        legacy_rsa=req.get("legacy_rsa") if "legacy_rsa" in req else None,
+                        registry_path=remote_tunnel_manager._reg_path(),
+                        ssh_config_path=remote_tunnel_manager._ssh_config_path,
+                    )
+                    return self.reply({"ok": True, "spec": _redact_profile(spec)})
+                if self.command == "POST" and sub_action == "connect":
+                    req = self.body(max_bytes=8192)
+                    allowed_keys = {
+                        "connect_code", "name", "url", "ssh_target", "jump_host", "tunnel_mode",
+                        "remote_port", "token", "legacy_rsa", "ssh_password", "deploy_key",
+                        "prefer_loopback", "remember",
+                    }
+                    if set(req) - allowed_keys:
+                        raise DomainError("Unsupported fields for remote-connect connect.")
+                    raw_port = req.get("remote_port")
+                    port_arg = int(raw_port) if raw_port not in (None, "") else None
+                    res = remote_tunnel_manager.connect(
+                        connect_code=req.get("connect_code"),
+                        name=req.get("name"),
+                        url=req.get("url"),
+                        ssh_target=req.get("ssh_target"),
+                        jump_host=req.get("jump_host"),
+                        tunnel_mode=req.get("tunnel_mode"),
+                        remote_port=port_arg,
+                        token=req.get("token"),
+                        legacy_rsa=req.get("legacy_rsa") if "legacy_rsa" in req else None,
+                        ssh_password=req.get("ssh_password"),
+                        deploy_key=bool(req.get("deploy_key", False)),
+                        prefer_loopback=bool(req.get("prefer_loopback", True)),
+                        remember=bool(req.get("remember", True)),
+                    )
+                    return self.reply(res)
+                if self.command == "POST" and sub_action == "disconnect":
+                    req = self.body(max_bytes=2048) if int(self.headers.get("Content-Length", "0") or "0") > 0 else {}
+                    if set(req) - {"name"}:
+                        raise DomainError("remote-connect disconnect accepts only optional name.")
+                    return self.reply(remote_tunnel_manager.disconnect(req.get("name")))
+                raise DomainError("Unknown remote-connect operation.", "not_found")
             if self.command == "GET" and path == "/api/state":
                 return self.reply(controller.state() | {"csrf_token": token, "server_mode": is_remote_server})
             if path.startswith('/api/codex/'):
@@ -1968,6 +2034,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
         raise
     server.spiceowl_token = token
     server.remote_server = is_remote_server
+    server.remote_tunnel_manager = remote_tunnel_manager
     server.controller = controller
     server.direct_manager = direct_manager
     server.batch_manager = batch_manager
@@ -1978,8 +2045,12 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
     original_close = server.server_close
     def close_with_monitor():
         try:
-            direct_supervisor.stop(timeout=1)
+            if remote_tunnel_manager is not None:
+                remote_tunnel_manager.close_all()
         finally:
-            original_close()
+            try:
+                direct_supervisor.stop(timeout=1)
+            finally:
+                original_close()
     server.server_close = close_with_monitor
     return server

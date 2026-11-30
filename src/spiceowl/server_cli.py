@@ -50,8 +50,38 @@ TOKEN_FILENAME = "server.token"
 PID_FILENAME = "server.pid"
 PORT_FILENAME = "server.port"
 LOG_FILENAME = "server.log"
+JUMP_FILENAME = "server.jump"
 MIN_TOKEN_LEN = 16
 MAX_TOKEN_LEN = 256
+
+
+def resolve_server_jump_host(data_dir: str | Path, *, explicit_jump: str | None = None) -> str | None:
+    """Resolve optional preset lab jump host from CLI flag, SPICEOWL_JUMP_HOST, or persisted server.jump."""
+    state_root = Path(data_dir).expanduser().resolve()
+    jump_path = state_root / JUMP_FILENAME
+    if explicit_jump is not None:
+        cleaned = str(explicit_jump).strip()
+        if not cleaned or cleaned.lower() in ("none", "off", "clear"):
+            try:
+                jump_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return None
+        state_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        jump_path.write_text(cleaned + "\n", encoding="utf-8")
+        chmod_private(jump_path, 0o600)
+        return cleaned
+    env_jump = (os.environ.get("SPICEOWL_JUMP_HOST") or "").strip()
+    if env_jump:
+        return env_jump
+    if jump_path.is_file():
+        try:
+            saved = jump_path.read_text(encoding="utf-8").strip()
+            if saved:
+                return saved
+        except OSError:
+            pass
+    return None
 
 
 def _validate_token_value(raw: str) -> str:
@@ -264,7 +294,25 @@ def format_startup_banner(
     hostname: str,
     username: str,
     local_host_id: str | None = None,
+    jump_host: str | None = None,
 ) -> str:
+    from spiceowl.remote_client import encode_connect_code
+
+    primary_host = lan_ips[0] if lan_ips else hostname
+    connect_code = ""
+    try:
+        connect_code = encode_connect_code(
+            name=hostname,
+            host=primary_host,
+            ips=lan_ips,
+            user=username,
+            port=port,
+            token=token,
+            jump_host=jump_host,
+        )
+    except Exception:
+        connect_code = ""
+
     lines = [
         "============================================================",
         f"  SpiceOwl Server v{__version__} 已启动 (远程服务模式 / 零客户端下载)",
@@ -272,16 +320,20 @@ def format_startup_banner(
     ]
     if local_host_id:
         lines.append(f"  - 本机 EDA 算力已自动纳管：{local_host_id} (零 SSH 直跑)")
+    if connect_code:
+        lines.append("  - 一键连接码（复制整行，网页端粘贴或执行 spiceowl open <连接码> 自动配置）：")
+        lines.append(f"      {connect_code}")
+    if jump_host:
+        lines.append(f"  - 预设跳板机：    {jump_host}（已写入连接码）")
     if lan_ips:
         for ip in lan_ips[:3]:
             lines.append(f"  - 内网浏览器直连：http://{ip}:{port}")
     lines.append(f"  - 本机地址：      http://127.0.0.1:{port}")
-    lines.append(f"  - SSH 隧道转发（若机房防火墙未放行 {port} 端口，在个人电脑终端运行）：")
+    lines.append(f"  - 端口号 / 口令（已记住主机时，网页端或 CLI 只需输入此两项）：")
+    lines.append(f"      端口: {port}   口令: {token}")
+    lines.append(f"  - SSH 隧道转发（若机房防火墙未放行 {port} 端口，也可手动在个人电脑运行）：")
     lines.append(f"      ssh -N -L {port}:127.0.0.1:{port} {username}@{hostname}")
-    lines.append(f"    隧道建立后浏览器打开：http://127.0.0.1:{port}")
-    lines.append("    或从外部打开官方网页：https://spiceowl-dev.github.io/spiceowl/")
-    lines.append("  - 网页登录口令（已持久化保存，重启不变）：")
-    lines.append(f"      {token}")
+    lines.append(f"    或从外部打开官方网页：https://spiceowl-dev.github.io/spiceowl/")
     lines.append(f"  - 口令文件：{token_path}")
     lines.append(f"  - 数据目录：{data_dir}")
     lines.append("============================================================")
@@ -395,13 +447,23 @@ def start_server_daemon(
     data_dir: str | Path | None = None,
     reset_token: bool = False,
     demo: bool = False,
+    jump_host: str | None = None,
 ) -> dict:
     state_dir = Path(data_dir).expanduser().resolve() if data_dir is not None else default_state_dir("spiceowl")
     state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    resolved_jump = resolve_server_jump_host(state_dir, explicit_jump=jump_host)
 
     current = server_status(data_dir=state_dir)
     if current["running"] and not reset_token:
-        return current | {"already_running": True, "started": False}
+        tok, tok_path, _ = ensure_server_token(state_dir, reset=False)
+        return current | {
+            "already_running": True,
+            "started": False,
+            "token": tok,
+            "token_path": str(tok_path),
+            "lan_ips": detect_lan_ipv4(),
+            "jump_host": resolved_jump,
+        }
     if current["running"] and reset_token:
         stop_server_daemon(data_dir=state_dir)
 
@@ -420,6 +482,8 @@ def start_server_daemon(
     ]
     if demo:
         cmd.append("--demo")
+    if resolved_jump:
+        cmd.extend(["--jump-host", resolved_jump])
 
     env = dict(os.environ)
     env["PYTHONUTF8"] = "1"
@@ -472,6 +536,7 @@ def start_server_daemon(
         "token_path": str(token_path),
         "log_path": str(log_path),
         "data_dir": str(state_dir),
+        "jump_host": resolved_jump,
     }
 
 
@@ -484,11 +549,13 @@ def run_server(
     bind_host: str = "0.0.0.0",
     auto_fallback: bool = True,
     register_local_host: bool = True,
+    jump_host: str | None = None,
 ) -> int:
     if not 0 <= int(port) <= 65535:
         raise DomainError("Port must be between 0 and 65535.")
     state_dir = Path(data_dir).expanduser().resolve() if data_dir is not None else default_state_dir("spiceowl")
     token, token_path, _ = ensure_server_token(state_dir, reset=reset_token)
+    resolved_jump = resolve_server_jump_host(state_dir, explicit_jump=jump_host)
 
     from spiceowl.web.server import make_server
 
@@ -539,6 +606,7 @@ def run_server(
                 hostname=hostname,
                 username=username,
                 local_host_id=local_host_id,
+                jump_host=resolved_jump,
             )
             _safe_print(banner)
             try:
@@ -562,6 +630,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=str(default_state_dir("spiceowl")),
         help="Persistent state directory for runs, hosts, and server.token.",
     )
+    p.add_argument("--jump-host", default=None, help="Optional lab jump host (e.g. 101.6.x.x) baked into connect codes.")
     p.add_argument("--reset-token", action="store_true", help="Generate a fresh persistent login token.")
     p.add_argument("--demo", action="store_true", help="Seed synthetic demo runs idempotently on startup.")
 
@@ -573,11 +642,14 @@ def build_parser() -> argparse.ArgumentParser:
         ("status", "Check whether SpiceOwl Server is running."),
         ("logs", "Show the recent tail of server.log."),
         ("token", "Print (or rotate with --reset) the persistent login token."),
+        ("code", "Print the copy-pasteable one-line connect code (spwlink1_...)."),
     ):
         sp = sub.add_parser(name, help=help_text)
         sp.add_argument("--data-dir", default=None, help="Override persistent state directory.")
-        if name in ("run", "start", "status"):
+        if name in ("run", "start", "status", "code"):
             sp.add_argument("--port", type=int, default=None, help="TCP port (default: 8765).")
+        if name in ("run", "start", "code"):
+            sp.add_argument("--jump-host", default=None, help="Optional lab jump host baked into connect codes (or 'none' to clear).")
         if name in ("run", "start"):
             sp.add_argument("--reset-token", action="store_true", help="Rotate login token before starting.")
             sp.add_argument("--demo", action="store_true", help="Seed synthetic demo runs.")
@@ -596,6 +668,7 @@ def main(argv: list[str] | None = None) -> int:
     effective_port = DEFAULT_CONNECTOR_PORT if port is None else int(port)
     reset_tok = bool(getattr(args, "reset_token", False) or getattr(args, "reset", False))
     demo = bool(getattr(args, "demo", False))
+    jump_host = getattr(args, "jump_host", None)
     try:
         if action == "run":
             return run_server(
@@ -603,6 +676,7 @@ def main(argv: list[str] | None = None) -> int:
                 data_dir=data_dir,
                 reset_token=reset_tok,
                 demo=demo,
+                jump_host=jump_host,
             )
         if action == "start":
             res = start_server_daemon(
@@ -610,6 +684,7 @@ def main(argv: list[str] | None = None) -> int:
                 data_dir=data_dir,
                 reset_token=reset_tok,
                 demo=demo,
+                jump_host=jump_host,
             )
             if res.get("running"):
                 hostname, username = _local_identity()
@@ -622,13 +697,35 @@ def main(argv: list[str] | None = None) -> int:
                         lan_ips=list(res.get("lan_ips") or detect_lan_ipv4()),
                         hostname=hostname,
                         username=username,
+                        jump_host=res.get("jump_host"),
                     ))
-                    _safe_print(f"  后台常驻已就绪 (PID {res['pid']})，日志：{res['log_path']}")
+                    status_note = "已在后台运行" if res.get("already_running") else "后台常驻已就绪"
+                    _safe_print(f"  {status_note} (PID {res['pid']})，日志：{res['log_path']}")
                 else:
                     _safe_print(f"SpiceOwl Server 已在后台运行：http://127.0.0.1:{res['port']} (PID {res['pid']})")
                 return 0
             _safe_print(json.dumps(res, indent=2, ensure_ascii=False))
             return 1
+        if action == "code":
+            from spiceowl.remote_client import encode_connect_code
+            state_root = Path(data_dir).expanduser().resolve()
+            tok, _, _ = ensure_server_token(state_root, reset=False)
+            _, rec_port = _read_server_markers(state_root)
+            code_port = int(port) if port is not None else (rec_port or DEFAULT_CONNECTOR_PORT)
+            resolved_jump = resolve_server_jump_host(state_root, explicit_jump=jump_host)
+            hostname, username = _local_identity()
+            lan_ips = detect_lan_ipv4()
+            code = encode_connect_code(
+                name=hostname,
+                host=lan_ips[0] if lan_ips else hostname,
+                ips=lan_ips,
+                user=username,
+                port=code_port,
+                token=tok,
+                jump_host=resolved_jump,
+            )
+            _safe_print(code)
+            return 0
         if action == "stop":
             res = stop_server_daemon(data_dir=data_dir)
             _safe_print(json.dumps(res, indent=2, ensure_ascii=False))

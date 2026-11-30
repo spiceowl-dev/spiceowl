@@ -56,7 +56,7 @@ export PYTHONIOENCODING=utf-8
 export PYTHONPATH="$DIR/src${PYTHONPATH:+:$PYTHONPATH}"
 
 case "${1:-}" in
-  start|stop|status|logs|token|run)
+  start|stop|status|logs|token|code|run)
     exec "$PY_BIN" -m spiceowl.server_cli "$@"
     ;;
   ""|--*)
@@ -79,20 +79,24 @@ README_SERVER = """SpiceOwl Server 轻便运行包（零安装 · 零第三方�
 
 2. 一键后台常驻启动（自动避让已占用端口，自动纳管本机 EDA 算力，退出 SSH 不中断）：
    ./start-server.sh start
+   # 若课题组统一走跳板机，可一次性预设进连接码：
+   ./start-server.sh start --jump-host 101.6.x.x
 
    常用运维命令：
    ./start-server.sh status        # 查看运行状态、端口与访问地址
+   ./start-server.sh code          # 打印一键连接码（spwlink1_...）
    ./start-server.sh token         # 查看持久化网页登录口令
    ./start-server.sh token --reset # 轮换新口令
    ./start-server.sh logs          # 查看最近日志
    ./start-server.sh stop          # 停止后台服务
    ./start-server.sh 18765         # 前台指定端口运行
 
-3. 个人电脑连接（零复杂配置）：
-   - 方式 A：使用轻量客户端一条命令自动建隧道并免密打开浏览器：
-       spiceowl remote add my-eda --target <user>@<server_ip> --jump <user>@<jump_ip> --port <port> --token <spw_...> --legacy-rsa
-       spiceowl open my-eda
-   - 方式 B：内网端口直通时直接浏览器打开 http://<server_ip>:<port> 输入口令登录。
+3. 个人电脑极简连接（网页端 & CLI 均支持全自动配置）：
+   - 网页端：打开 https://spiceowl-dev.github.io/spiceowl/ -> 点「连接服务器」-> 粘贴一行连接码（或只输端口+口令）即可。
+   - 终端 CLI：直接一条命令自动建隧道、自动兼容 ssh-rsa 并免密打开浏览器：
+       spiceowl open <spwlink1_连接码>
+       # 以后每天打开只需：
+       spiceowl open
 """
 
 

@@ -487,6 +487,7 @@ const LIVE_COLLECT_PENDING = 'spiceowl.live-collect-pending';
 const livePendingKey = operation => operation === 'collect' ? LIVE_COLLECT_PENDING : LIVE_PENDING;
 const CONNECTOR_STORAGE_KEY = 'spiceowl.connector.session';
 const CONNECTOR_REMEMBER_KEY = 'spiceowl.connector.remembered';
+const LOCAL_BRIDGE_STORAGE_KEY = 'spiceowl.local-bridge.session';
 const SERVER_TOKEN_KEY = 'spiceowl.server.token';
 const DEFAULT_CONNECTOR_BASE = 'http://127.0.0.1:8765';
 const CONNECTOR_CANDIDATE_BASES = [
@@ -504,6 +505,13 @@ const serverAuthState = {
   error: '',
   busy: false,
 };
+const localBridgeState = {
+  connected: false,
+  baseUrl: '',
+  token: '',
+  version: '',
+  capabilities: null,
+};
 const connectorState = {
   connected: false,
   mode: 'local', // 'local' | 'remote_server'
@@ -513,18 +521,259 @@ const connectorState = {
   capabilities: null,
   phase: 'idle', // idle | probing | waking | ready_to_pair | remote_login | not_installed | upgrade_required | connected
   note: '',
-  afterConnect: '', // '' | 'codex' | 'ssh' | 'ssh_setup'
+  afterConnect: '', // '' | 'codex' | 'ssh' | 'ssh_setup' | 'remote_connect'
   serverUrlInput: DEFAULT_CONNECTOR_BASE,
   serverTokenInput: '',
   serverRemember: true,
   serverError: '',
   serverBusy: false,
   directOpenHintUrl: '',
+  connectCodeInput: '',
+  parsedCodeNote: '',
+  remoteNameInput: '',
+  remoteHostInput: '',
+  remotePortInput: '8765',
+  remoteJumpInput: '',
+  remoteHasSavedToken: false,
+  remoteCtx: null,
+  remoteCtxLoaded: false,
+  remoteProfileName: '',
+  remoteAutoNotes: [],
+  sshPrompt: null, // {auth_target, message, legacy_rsa, tunnel_mode}
+  showRemoteSwitcher: false,
 };
+const hasLocalTunnelBridge = () => Boolean(
+  localBridgeState.connected && localBridgeState.baseUrl && localBridgeState.token && localBridgeState.capabilities?.remote_tunnel === true
+);
 const isHostedPages = () => window.SpiceOwlDemo !== undefined || document.documentElement?.dataset?.publicDemo === 'true';
 const isConnectorLive = () => Boolean(connectorState.connected && connectorState.baseUrl && connectorState.token);
 const isPublicDemo = () => isHostedPages() && !isConnectorLive();
 const isServerLoginPending = () => !isHostedPages() && serverAuthState.required && !serverAuthState.authenticated;
+
+function saveLocalBridge(baseUrl, token, version = '', capabilities = null) {
+  localBridgeState.connected = true;
+  localBridgeState.baseUrl = baseUrl;
+  localBridgeState.token = token;
+  localBridgeState.version = version || localBridgeState.version;
+  localBridgeState.capabilities = capabilities && typeof capabilities === 'object' ? capabilities : localBridgeState.capabilities;
+  try {
+    sessionStorage.setItem(LOCAL_BRIDGE_STORAGE_KEY, JSON.stringify({
+      baseUrl: localBridgeState.baseUrl,
+      token: localBridgeState.token,
+      version: localBridgeState.version,
+      capabilities: localBridgeState.capabilities,
+    }));
+  } catch { /* ignore */ }
+}
+
+function clearLocalBridge() {
+  localBridgeState.connected = false;
+  localBridgeState.baseUrl = '';
+  localBridgeState.token = '';
+  localBridgeState.version = '';
+  localBridgeState.capabilities = null;
+  connectorState.remoteCtx = null;
+  connectorState.remoteCtxLoaded = false;
+  try { sessionStorage.removeItem(LOCAL_BRIDGE_STORAGE_KEY); } catch { /* ignore */ }
+}
+
+async function restoreLocalBridge() {
+  if (!isHostedPages()) return false;
+  try {
+    const raw = sessionStorage.getItem(LOCAL_BRIDGE_STORAGE_KEY);
+    if (!raw) return false;
+    const saved = JSON.parse(raw);
+    if (!saved?.baseUrl || !saved?.token || !isValidStoredConnectorUrl(saved.baseUrl)) return false;
+    const health = await probeConnectorHealth(saved.baseUrl, 900);
+    if (!health || health.server_mode) {
+      sessionStorage.removeItem(LOCAL_BRIDGE_STORAGE_KEY);
+      return false;
+    }
+    saveLocalBridge(saved.baseUrl, saved.token, health.version || saved.version || '', health.capabilities || saved.capabilities || null);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function localBridgeApi(path, {method = 'GET', body = null} = {}) {
+  if (!localBridgeState.connected || !localBridgeState.baseUrl || !localBridgeState.token) {
+    throw new Error('本机 SpiceOwl Connector 尚未连接。');
+  }
+  const headers = {
+    'Authorization': `Bearer ${localBridgeState.token}`,
+    'X-SpiceOwl-Token': localBridgeState.token,
+  };
+  let payload = undefined;
+  if (method !== 'GET') {
+    headers['Content-Type'] = 'application/json';
+    payload = JSON.stringify(body === null ? {} : body);
+  }
+  const res = await fetch(`${localBridgeState.baseUrl}${path}`, {
+    method,
+    mode: 'cors',
+    credentials: 'omit',
+    headers,
+    ...(payload !== undefined ? {body: payload} : {}),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error?.message || `本机连接器请求失败（HTTP ${res.status}）`);
+  }
+  return data;
+}
+
+function parseConnectCodeClient(raw) {
+  const text = String(raw || '').trim().replace(/^['"]|['"]$/g, '');
+  if (!text) return null;
+  const m = text.match(/spwlink1_([A-Za-z0-9_-]{12,2048})/);
+  if (m && m[1]) {
+    try {
+      let b64 = m[1].replace(/-/g, '+').replace(/_/g, '/');
+      while (b64.length % 4) b64 += '=';
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      const parsed = JSON.parse(new TextDecoder('utf-8').decode(bytes));
+      if (!parsed || Number(parsed.v) !== 1 || !parsed.h || !parsed.p || !parsed.t) return null;
+      const host = String(parsed.h).trim();
+      const user = parsed.u ? String(parsed.u).trim() : '';
+      const port = Number(parsed.p);
+      if (!Number.isFinite(port) || port < 1 || port > 65535) return null;
+      const sshTarget = user && !host.includes('@') ? `${user}@${host}` : host;
+      return {
+        source: 'code',
+        code: m[0],
+        name: String(parsed.n || host).trim(),
+        host,
+        ips: Array.isArray(parsed.ips) ? parsed.ips.map(String) : [host],
+        user,
+        sshTarget,
+        port,
+        token: String(parsed.t).trim(),
+        jumpHost: parsed.j ? String(parsed.j).trim() : '',
+        directUrl: `http://${host}:${port}`,
+      };
+    } catch {
+      return null;
+    }
+  }
+  if (/^https?:\/\//i.test(text)) {
+    try {
+      const u = new URL(text);
+      if (!u.hostname) return null;
+      const port = u.port ? Number(u.port) : (u.protocol === 'https:' ? 443 : 80);
+      let tok = '';
+      if (u.hash) {
+        const hm = u.hash.match(/(?:^#|&)token=([^&]+)/);
+        if (hm && hm[1]) tok = decodeURIComponent(hm[1]).trim();
+      }
+      if (!tok && u.searchParams.get('token')) tok = u.searchParams.get('token').trim();
+      return {
+        source: 'url',
+        code: '',
+        name: u.hostname,
+        host: u.hostname,
+        ips: [u.hostname],
+        user: '',
+        sshTarget: u.hostname,
+        port,
+        token: tok,
+        jumpHost: '',
+        directUrl: `${u.protocol}//${u.host}`,
+      };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+async function loadRemoteConnectContext(force = false) {
+  if (!hasLocalTunnelBridge()) return null;
+  if (connectorState.remoteCtxLoaded && !force) return connectorState.remoteCtx;
+  try {
+    const ctx = await localBridgeApi('/api/remote-connect/context');
+    connectorState.remoteCtx = ctx;
+    connectorState.remoteCtxLoaded = true;
+    // Auto-prefill from remembered default server if user hasn't typed anything yet
+    const servers = Array.isArray(ctx?.servers) ? ctx.servers : [];
+    const def = servers.find(s => s.name === ctx.default) || servers[0] || null;
+    if (def && !connectorState.connectCodeInput) {
+      if (!connectorState.remoteNameInput) connectorState.remoteNameInput = def.name || '';
+      if (!connectorState.remoteHostInput) connectorState.remoteHostInput = def.ssh_target || def.url || '';
+      if (!connectorState.remotePortInput || connectorState.remotePortInput === '8765') {
+        connectorState.remotePortInput = String(def.remote_port || 8765);
+      }
+      if (!connectorState.remoteJumpInput && (def.jump_host || ctx.last_jump_host)) {
+        connectorState.remoteJumpInput = def.jump_host || ctx.last_jump_host || '';
+      }
+      connectorState.remoteHasSavedToken = Boolean(def.has_token);
+    } else if (!connectorState.remoteJumpInput && (ctx?.last_jump_host || ctx?.detected_jump_hosts?.[0])) {
+      connectorState.remoteJumpInput = ctx.last_jump_host || ctx.detected_jump_hosts[0] || '';
+    }
+    return ctx;
+  } catch {
+    return null;
+  }
+}
+
+function selectRemoteProfileInDialog(profileName) {
+  const servers = Array.isArray(connectorState.remoteCtx?.servers) ? connectorState.remoteCtx.servers : [];
+  const prof = servers.find(s => s.name === profileName);
+  if (!prof) return;
+  connectorState.connectCodeInput = '';
+  connectorState.parsedCodeNote = '';
+  connectorState.remoteNameInput = prof.name || '';
+  connectorState.remoteHostInput = prof.ssh_target || prof.url || '';
+  connectorState.remotePortInput = String(prof.remote_port || 8765);
+  connectorState.remoteJumpInput = prof.jump_host || connectorState.remoteCtx?.last_jump_host || '';
+  connectorState.remoteHasSavedToken = Boolean(prof.has_token);
+  connectorState.serverTokenInput = '';
+  connectorState.serverUrlInput = prof.url || (prof.ssh_target ? `http://${prof.ssh_target.split('@').pop()}:${prof.remote_port || 8765}` : DEFAULT_CONNECTOR_BASE);
+  connectorState.sshPrompt = null;
+  connectorState.serverError = '';
+  renderConnectorDialog();
+}
+
+async function applyConnectCodeInDialog(rawValue) {
+  connectorState.connectCodeInput = String(rawValue || '');
+  connectorState.sshPrompt = null;
+  connectorState.serverError = '';
+  const parsed = parseConnectCodeClient(rawValue);
+  if (!parsed) {
+    connectorState.parsedCodeNote = '';
+    return;
+  }
+  connectorState.remoteNameInput = parsed.name || connectorState.remoteNameInput;
+  connectorState.remoteHostInput = parsed.sshTarget || parsed.host || connectorState.remoteHostInput;
+  connectorState.remotePortInput = String(parsed.port || 8765);
+  if (parsed.token) {
+    connectorState.serverTokenInput = parsed.token;
+    connectorState.remoteHasSavedToken = false;
+  }
+  if (parsed.jumpHost) connectorState.remoteJumpInput = parsed.jumpHost;
+  connectorState.serverUrlInput = parsed.directUrl || `http://127.0.0.1:${parsed.port}`;
+  connectorState.parsedCodeNote = `✓ 已自动识别：${parsed.name} (${parsed.host}:${parsed.port}${parsed.jumpHost ? ` · 跳板机 ${parsed.jumpHost}` : ''})`;
+  if (hasLocalTunnelBridge()) {
+    try {
+      const info = await localBridgeApi('/api/remote-connect/parse', {
+        method: 'POST',
+        body: {connect_code: rawValue},
+      });
+      if (info?.spec) {
+        if (info.spec.jump_host && !connectorState.remoteJumpInput) {
+          connectorState.remoteJumpInput = info.spec.jump_host;
+        }
+        if (info.spec.ssh_target) connectorState.remoteHostInput = info.spec.ssh_target;
+        if (info.spec.name) connectorState.remoteNameInput = info.spec.name;
+        const jNote = info.spec.jump_host ? ` · 已自动配好跳板机 ${info.spec.jump_host}` : '';
+        connectorState.parsedCodeNote = `✓ 已自动识别：${info.spec.name} (:${info.spec.remote_port}${jNote})`;
+      }
+    } catch { /* keep client-parsed preview */ }
+  }
+  renderConnectorDialog();
+}
 
 function loadSavedServerToken() {
   // Support one-time `#token=spw_...` auto-login from `spiceowl open` and wipe hash immediately
@@ -582,8 +831,13 @@ function clearServerToken() {
 }
 
 function normalizeRemoteServerUrl(raw) {
-  const trimmed = String(raw || '').trim();
-  if (!trimmed) return {ok: false, error: '请输入服务器地址（例如 http://127.0.0.1:8765 或 https://eda.example.internal:8443）。'};
+  let trimmed = String(raw || '').trim();
+  if (!trimmed) return {ok: false, error: '请输入服务器地址或本机端口号（例如 18765 或 http://127.0.0.1:18765）。'};
+  if (/^\d{1,5}$/.test(trimmed)) {
+    const p = Number(trimmed);
+    if (p < 1 || p > 65535) return {ok: false, error: '端口号需在 1–65535 之间。'};
+    trimmed = `http://127.0.0.1:${p}`;
+  }
   const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
   let parsed;
   try {
@@ -678,6 +932,7 @@ function triggerConnectorUriScheme() {
 
 async function restoreConnectorSession() {
   if (!isHostedPages()) return false;
+  await restoreLocalBridge();
   try {
     const raw = sessionStorage.getItem(CONNECTOR_STORAGE_KEY) || localStorage.getItem(CONNECTOR_REMEMBER_KEY);
     if (!raw) return false;
@@ -709,18 +964,30 @@ async function restoreConnectorSession() {
     connectorState.token = saved.token;
     connectorState.version = health.version || '';
     connectorState.capabilities = health.capabilities && typeof health.capabilities === 'object' ? health.capabilities : null;
+    connectorState.remoteProfileName = saved.profileName || '';
     connectorState.phase = 'connected';
+    if (connectorState.mode === 'local' && !health.server_mode) {
+      saveLocalBridge(saved.baseUrl, saved.token, connectorState.version, connectorState.capabilities);
+    }
     return true;
   } catch {
     return false;
   }
 }
 
-function disconnectConnector() {
+function disconnectConnector({keepLocalBridge = false} = {}) {
+  const prevProfile = connectorState.remoteProfileName;
+  if (connectorState.mode === 'remote_server' && hasLocalTunnelBridge()) {
+    void localBridgeApi('/api/remote-connect/disconnect', {
+      method: 'POST',
+      body: prevProfile ? {name: prevProfile} : {},
+    }).catch(() => {});
+  }
   try {
     sessionStorage.removeItem(CONNECTOR_STORAGE_KEY);
     localStorage.removeItem(CONNECTOR_REMEMBER_KEY);
   } catch {}
+  if (!keepLocalBridge) clearLocalBridge();
   connectorState.connected = false;
   connectorState.mode = 'local';
   connectorState.token = '';
@@ -729,12 +996,115 @@ function disconnectConnector() {
   connectorState.note = '';
   connectorState.serverError = '';
   connectorState.directOpenHintUrl = '';
+  connectorState.sshPrompt = null;
+  connectorState.remoteProfileName = '';
+  connectorState.remoteAutoNotes = [];
+  connectorState.showRemoteSwitcher = false;
   directState.loaded = false;
   resetWatchScriptState();
   wizardState.loaded = false;
   live.loaded = false;
   codexPanelState.loaded = false;
   if (codexPanelState.stream) { try { codexPanelState.stream.close(); } catch {} codexPanelState.stream = null; }
+}
+
+async function connectRemoteViaBridge({
+  connectCode = '',
+  name = '',
+  sshTarget = '',
+  remotePort = '',
+  token = '',
+  jumpHost = '',
+  sshPassword = '',
+  deployKey = false,
+  remember = true,
+} = {}) {
+  connectorState.serverBusy = true;
+  connectorState.serverError = '';
+  connectorState.directOpenHintUrl = '';
+  connectorState.serverRemember = Boolean(remember);
+  renderConnectorDialog();
+  try {
+    const body = {
+      prefer_loopback: location.protocol === 'https:',
+      remember: Boolean(remember),
+    };
+    if (String(connectCode || '').trim()) body.connect_code = String(connectCode).trim();
+    if (String(name || '').trim()) body.name = String(name).trim();
+    if (String(sshTarget || '').trim()) {
+      const val = String(sshTarget).trim();
+      if (/^https?:\/\//i.test(val)) body.url = val;
+      else body.ssh_target = val;
+    }
+    if (String(remotePort || '').trim()) body.remote_port = Number(remotePort);
+    if (String(token || '').trim()) body.token = String(token).trim();
+    if (String(jumpHost || '').trim()) body.jump_host = String(jumpHost).trim();
+    if (connectorState.sshPrompt?.legacy_rsa) body.legacy_rsa = true;
+    if (String(sshPassword || '')) {
+      body.ssh_password = String(sshPassword);
+      body.deploy_key = Boolean(deployKey);
+    }
+
+    const res = await localBridgeApi('/api/remote-connect/connect', {method: 'POST', body});
+    if (res && res.needs_password) {
+      connectorState.serverBusy = false;
+      connectorState.sshPrompt = res;
+      connectorState.serverError = '';
+      renderConnectorDialog();
+      setTimeout(() => $('#remote-ssh-password')?.focus(), 40);
+      return;
+    }
+    if (!res || !res.ok || !res.base_url || !res.token) {
+      throw new Error(res?.message || '连接远程服务器失败，请核对端口号与口令。');
+    }
+
+    connectorState.connected = true;
+    connectorState.mode = 'remote_server';
+    connectorState.baseUrl = res.base_url;
+    connectorState.serverUrlInput = res.base_url;
+    connectorState.token = res.token;
+    connectorState.serverTokenInput = '';
+    connectorState.version = res.version || '';
+    connectorState.capabilities = res.capabilities && typeof res.capabilities === 'object' ? res.capabilities : null;
+    connectorState.remoteProfileName = res.profile?.name || name || '';
+    connectorState.remoteAutoNotes = Array.isArray(res.auto_notes) ? res.auto_notes : [];
+    connectorState.sshPrompt = null;
+    connectorState.showRemoteSwitcher = false;
+    connectorState.phase = 'connected';
+    connectorState.serverBusy = false;
+    connectorState.serverError = '';
+    connectorState.remoteCtxLoaded = false;
+
+    const record = JSON.stringify({
+      baseUrl: res.base_url,
+      token: res.token,
+      mode: 'remote_server',
+      profileName: connectorState.remoteProfileName,
+    });
+    try {
+      sessionStorage.setItem(CONNECTOR_STORAGE_KEY, record);
+      if (remember) localStorage.setItem(CONNECTOR_REMEMBER_KEY, record);
+      else localStorage.removeItem(CONNECTOR_REMEMBER_KEY);
+    } catch { /* ignore */ }
+
+    $('#connector-dialog')?.close();
+    directState.loaded = false;
+    resetWatchScriptState();
+    wizardState.loaded = false;
+    live.loaded = false;
+    codexPanelState.loaded = false;
+    await refresh();
+    if (!isPublicDemo()) {
+      await refreshWizard();
+    }
+    render();
+    const noteSuffix = connectorState.remoteAutoNotes.length ? `（${connectorState.remoteAutoNotes[0]}）` : '';
+    toast(`🟢 已自动连通 ${connectorState.remoteProfileName || res.base_url}${noteSuffix}`);
+  } catch (error) {
+    connectorState.serverBusy = false;
+    connectorState.serverError = error?.message || '连接失败，请检查服务器端口、口令或跳板机。';
+    renderConnectorDialog();
+  }
 }
 
 async function connectRemoteServerFromDialog(rawUrl, rawToken, remember = true) {
@@ -835,9 +1205,11 @@ function renderServerLoginScreen() {
 }
 
 async function submitSameOriginServerLogin(rawToken, remember = true) {
-  const tok = String(rawToken || '').trim();
+  let tok = String(rawToken || '').trim();
+  const parsedCode = parseConnectCodeClient(tok);
+  if (parsedCode?.token) tok = parsedCode.token;
   if (!tok) {
-    serverAuthState.error = '请输入登录口令。';
+    serverAuthState.error = '请输入登录口令（或粘贴服务端一键连接码 spwlink1_...）。';
     render();
     return;
   }
@@ -888,6 +1260,122 @@ function logoutSameOriginServer() {
   toast('已退出 SpiceOwl Server 登录。');
 }
 
+function renderRemoteConnectFormHtml({bridgeMode = false} = {}) {
+  const directHintBtn = connectorState.directOpenHintUrl
+    ? `<div style="margin:6px 0"><a class="button primary" href="${escapeAttr(connectorState.directOpenHintUrl)}" target="_blank" rel="noopener noreferrer">直接打开 ${escape(connectorState.directOpenHintUrl)} ↗</a></div>`
+    : '';
+  const errHtml = connectorState.serverError ? `<p class="error-text" role="alert">${escape(connectorState.serverError)}</p>${directHintBtn}` : '';
+  const parsedNoteHtml = connectorState.parsedCodeNote
+    ? `<div class="remote-autoconfig-pill">${escape(connectorState.parsedCodeNote)}</div>`
+    : '';
+
+  if (bridgeMode) {
+    const ctx = connectorState.remoteCtx || {};
+    const savedServers = Array.isArray(ctx.servers) ? ctx.servers : [];
+    const sshAliases = Array.isArray(ctx.ssh_aliases) ? ctx.ssh_aliases : [];
+    const jumpSuggestions = Array.isArray(ctx.detected_jump_hosts) ? ctx.detected_jump_hosts : [];
+    const savedPills = savedServers.length
+      ? `<div class="remote-profile-pills"><span class="subtle-note">已记住的服务器：</span>${savedServers.map(s => {
+          const active = s.name === connectorState.remoteNameInput;
+          return `<button type="button" class="remote-pill-btn ${active ? 'is-active' : ''}" data-action="remote-select-profile" data-id="${escapeAttr(s.name)}">${escape(s.name)} · :${escape(String(s.remote_port || 8765))}</button>`;
+        }).join('')}</div>`
+      : '';
+    const hostReady = Boolean(connectorState.remoteHostInput);
+    const jumpLabel = connectorState.remoteJumpInput ? ` · 跳板机 ${connectorState.remoteJumpInput}` : ' · 自动判断直连/SSH';
+    const hostSummary = hostReady
+      ? `✓ 已自动配置：${connectorState.remoteHostInput}${jumpLabel}（点此修改）`
+      : '填写服务器主机与跳板机（首次填一次，后续自动记住）';
+    const promptBox = connectorState.sshPrompt?.needs_password
+      ? `<div class="remote-ssh-pass-box">
+          <div class="remote-ssh-pass-title">🔐 ${escape(connectorState.sshPrompt.auth_target || '跳板机')} 需要 SSH 密码认证</div>
+          <p class="subtle-note" style="margin:4px 0 8px">${escape(connectorState.sshPrompt.message || '密码仅经本机 127.0.0.1 临时传给 OpenSSH，不落盘、不上云。')}</p>
+          <input id="remote-ssh-password" name="ssh_password" type="password" required placeholder="输入跳板机 / SSH 登录密码" autocomplete="current-password" ${connectorState.serverBusy ? 'disabled' : ''}>
+          <label class="server-login-check" style="margin-top:6px"><input id="remote-deploy-key" type="checkbox" checked> 顺便为该跳板机配置免密公钥（下次零密码秒进）</label>
+        </div>`
+      : '';
+    const tokenPlaceholder = connectorState.remoteHasSavedToken && !connectorState.serverTokenInput
+      ? '已保存口令（留空沿用，或粘贴新 spw_...）'
+      : '粘贴 spw_... 口令';
+    const hostOptions = sshAliases.map(a => `<option value="${escapeAttr(a.alias)}">${escape(a.alias)}${a.hostname ? ` (${escape(a.hostname)})` : ''}</option>`).join('');
+    const jumpOptions = jumpSuggestions.map(j => `<option value="${escapeAttr(j)}"></option>`).join('');
+
+    return `
+      <div class="remote-connect-card">
+        <h3>⚡ 连接远程 EDA 服务器（全自动配置 · 免敲命令）</h3>
+        <p class="subtle-note">粘贴服务端打印的一行<strong>一键连接码</strong>，或直接输入<strong>端口号 + 口令</strong>（本机连接器将自动测直连、自动穿透跳板机并自动兼容旧版 <code>ssh-rsa</code>）。</p>
+        ${savedPills}
+        <form id="remote-connect-form" data-bridge="1" class="server-login-form" autocomplete="off">
+          <label for="remote-connect-code">一键连接码（推荐 · 粘贴即自动填好全部参数）</label>
+          <input id="remote-connect-code" name="connect_code" type="text" value="${escapeAttr(connectorState.connectCodeInput || '')}" placeholder="粘贴服务端打印的 spwlink1_... 连接码（可选）" ${connectorState.serverBusy ? 'disabled' : ''}>
+          ${parsedNoteHtml}
+          <div class="remote-two-col">
+            <div>
+              <label for="remote-server-port">端口号</label>
+              <input id="remote-server-port" name="port" type="number" min="1" max="65535" required value="${escapeAttr(connectorState.remotePortInput || '8765')}" placeholder="18765" ${connectorState.serverBusy ? 'disabled' : ''}>
+            </div>
+            <div>
+              <label for="remote-server-token">登录口令（Token）</label>
+              <input id="remote-server-token" name="token" type="password" ${connectorState.remoteHasSavedToken ? '' : 'required'} value="${escapeAttr(connectorState.serverTokenInput || '')}" placeholder="${escapeAttr(tokenPlaceholder)}" ${connectorState.serverBusy ? 'disabled' : ''}>
+            </div>
+          </div>
+          <details class="remote-autoconfig-details" ${hostReady ? '' : 'open'}>
+            <summary>${escape(hostSummary)}</summary>
+            <div class="remote-autoconfig-body">
+              <label for="remote-server-host">服务器地址 / SSH 别名</label>
+              <input id="remote-server-host" name="host" type="text" list="remote-ssh-alias-list" value="${escapeAttr(connectorState.remoteHostInput || '')}" placeholder="例如 user@10.0.0.10 或 ~/.ssh/config 别名" ${connectorState.serverBusy ? 'disabled' : ''}>
+              <datalist id="remote-ssh-alias-list">${hostOptions}</datalist>
+              <label for="remote-server-jump">跳板机（可选 · 自动记住并复用 ~/.ssh/config）</label>
+              <input id="remote-server-jump" name="jump" type="text" list="remote-jump-list" value="${escapeAttr(connectorState.remoteJumpInput || '')}" placeholder="直连可留空；需要跳板机填 user@jump.example.internal" ${connectorState.serverBusy ? 'disabled' : ''}>
+              <datalist id="remote-jump-list">${jumpOptions}</datalist>
+            </div>
+          </details>
+          ${promptBox}
+          <label class="server-login-check"><input id="remote-server-remember" type="checkbox" ${connectorState.serverRemember ? 'checked' : ''}> 记住此服务器与跳板机配置（下次只需输端口和口令）</label>
+          ${errHtml}
+          <div class="dialog-actions">
+            <button type="button" class="button secondary" data-action="connector-close">取消</button>
+            <button type="submit" class="button primary" ${connectorState.serverBusy ? 'disabled' : ''}>${connectorState.serverBusy ? '正在自动探测并打通连接…' : (connectorState.sshPrompt?.needs_password ? '确认密码并打通隧道' : '一键自动连接')}</button>
+          </div>
+        </form>
+      </div>`;
+  }
+
+  // Zero-install direct browser connect form (also supports pasting spwlink1_... connect code!)
+  const detectedBanner = connectorState.phase === 'remote_login'
+    ? `<div class="direct-rec-integrity" style="margin-bottom:10px"><strong>✓ 已检测到远程 SpiceOwl Server 在线</strong><span>·</span><code>${escape(connectorState.serverUrlInput || connectorState.baseUrl)}</code></div>`
+    : '';
+  return `
+    ${detectedBanner}
+    <div class="remote-connect-card">
+      <h3>连接服务器上的 SpiceOwl Server（个人电脑零下载）</h3>
+      <p class="subtle-note">粘贴服务端打印的一键连接码 <code>spwlink1_...</code>，或直接填写服务器地址（或隧道端口）与登录口令：</p>
+      <form id="remote-connect-form" data-bridge="0" class="server-login-form" autocomplete="off">
+        <label for="remote-connect-code">一键连接码（可选 · 粘贴自动回填地址与口令）</label>
+        <input id="remote-connect-code" name="connect_code" type="text" value="${escapeAttr(connectorState.connectCodeInput || '')}" placeholder="粘贴服务端打印的 spwlink1_... 连接码" ${connectorState.serverBusy ? 'disabled' : ''}>
+        ${parsedNoteHtml}
+        <label for="remote-server-url">服务器地址（或本机端口号）</label>
+        <input id="remote-server-url" name="url" type="text" required value="${escapeAttr(connectorState.serverUrlInput || DEFAULT_CONNECTOR_BASE)}" placeholder="http://127.0.0.1:18765 或直接填端口号如 18765" ${connectorState.serverBusy ? 'disabled' : ''}>
+        <label for="remote-server-token">登录口令（Token）</label>
+        <input id="remote-server-token" name="token" type="password" required value="${escapeAttr(connectorState.serverTokenInput || '')}" placeholder="粘贴服务器打印的 spw_... 口令" ${connectorState.serverBusy ? 'disabled' : ''}>
+        <label class="server-login-check"><input id="remote-server-remember" type="checkbox" ${connectorState.serverRemember ? 'checked' : ''}> 在此浏览器记住服务器地址与口令</label>
+        ${errHtml}
+        <div class="dialog-actions">
+          <button type="button" class="button secondary" data-action="connector-close">取消</button>
+          <button type="submit" class="button primary" ${connectorState.serverBusy ? 'disabled' : ''}>${connectorState.serverBusy ? '正在验证连接…' : '连接服务器'}</button>
+        </div>
+      </form>
+      <p class="subtle-note" style="margin-top:8px">💡 若机房有防火墙/跳板机，点下方启用<strong>本机轻量连接器</strong>即可在网页内自动打洞（免手敲 SSH）；也可在终端运行 <code>spiceowl open &lt;连接码&gt;</code>。</p>
+    </div>
+    <details class="remote-connect-legacy">
+      <summary>需要自动穿透机房跳板机？启用本机 SpiceOwl Connector（装一次，以后全在网页里点）</summary>
+      <p class="subtle-note" style="margin-top:8px">启用后，本网页可自动读取 <code>~/.ssh/config</code>、自动检测 <code>ssh-rsa</code> 跳板机并自动管理加密隧道，你只需在网页里粘连接码或填端口+口令。</p>
+      <div class="dialog-actions">
+        <a class="button secondary" href="${demoRepository}/archive/refs/heads/${escape(demoSource().branch)}.zip" target="_blank" rel="noopener noreferrer">下载安装包 (.zip)</a>
+        <button type="button" class="button primary" data-action="connector-wake-legacy">检测 / 唤起本机 Connector</button>
+      </div>
+    </details>`;
+}
+
 function renderConnectorDialog() {
   const box = $('#connector-dialog-content');
   if (!box) return;
@@ -898,64 +1386,52 @@ function renderConnectorDialog() {
   }
   if (connectorState.connected) {
     const isRemote = connectorState.mode === 'remote_server';
-    const label = isRemote ? '🟢 远程 SpiceOwl Server 已连接' : '🟢 本机 SpiceOwl Connector 已连接';
+    const label = isRemote
+      ? `🟢 远程 SpiceOwl Server 已连接${connectorState.remoteProfileName ? ` (${connectorState.remoteProfileName})` : ''}`
+      : '🟢 本机 SpiceOwl Connector 已连接';
     const desc = isRemote
-      ? '当前网页已直接连上你的远程 SpiceOwl Server（个人电脑零安装）：可直接在网页管理算力服务器、提交 SSH/LSF/Slurm 仿真、查看波形切片与夜间值守记录。'
-      : '当前网页已直连您的本机无界面连接器：可直接探测 ~/.ssh/config、提交真实 SSH/LSF/Slurm 仿真、原位流式读取远端大波形并唤醒本机 Codex Agent。';
-    box.innerHTML = `<div class="direct-rec-integrity"><strong>${label}</strong><span>·</span><code>${escape(connectorState.baseUrl)}</code>${connectorState.version ? `<span>· v${escape(connectorState.version)}</span>` : ''}</div><p class="subtle-note">${escape(desc)}</p><div class="dialog-actions"><button type="button" class="button secondary" data-action="connector-disconnect">断开连接（切回网页预览）</button><button type="button" class="button primary" data-action="connector-close">返回工作台</button></div>`;
+      ? '当前网页已连上你的远程 SpiceOwl Server：可直接在网页管理本机与内网算力、提交 SSH/LSF/Slurm 仿真、查看波形切片与 24h 夜间值守记录。'
+      : '本机连接器已在线：可直接使用本机直连工作台，或在下方一键自动穿透跳板机连入远程 EDA 服务器。';
+    const notesHtml = isRemote && connectorState.remoteAutoNotes?.length
+      ? `<div class="remote-autoconfig-pill" style="margin-bottom:10px">${escape(connectorState.remoteAutoNotes.join(' · '))}</div>`
+      : '';
+    const switcherHtml = (!isRemote && hasLocalTunnelBridge()) || (isRemote && hasLocalTunnelBridge() && connectorState.showRemoteSwitcher)
+      ? `<div style="margin-top:12px">${renderRemoteConnectFormHtml({bridgeMode: true})}</div>`
+      : '';
+    const switchBtn = isRemote && hasLocalTunnelBridge() && !connectorState.showRemoteSwitcher
+      ? `<button type="button" class="button secondary" data-action="remote-switch-open">切换 / 连接其他服务器</button>`
+      : '';
+    box.innerHTML = `<div class="direct-rec-integrity"><strong>${escape(label)}</strong><span>·</span><code>${escape(connectorState.baseUrl)}</code>${connectorState.version ? `<span>· v${escape(connectorState.version)}</span>` : ''}</div><p class="subtle-note">${escape(desc)}</p>${notesHtml}<div class="dialog-actions">${switchBtn}<button type="button" class="button secondary" data-action="connector-disconnect">断开连接（切回网页预览）</button><button type="button" class="button primary" data-action="connector-close">返回工作台</button></div>${switcherHtml}`;
     return;
   }
   if (connectorState.phase === 'probing' || connectorState.phase === 'waking') {
     const msg = connectorState.phase === 'probing'
       ? `正在探测服务器 (${connectorState.baseUrl}/health)…`
-      : '正在通过 spiceowl://start 唤起旧版本机连接器（等待最多 4 秒）…';
+      : '正在通过 spiceowl://start 唤起本机连接器（等待最多 4 秒）…';
     box.innerHTML = `<p class="subtle-note">${escape(msg)}</p><div class="dialog-actions"><button type="button" class="button secondary" data-action="connector-close">取消</button></div>`;
     return;
   }
   if (connectorState.phase === 'ready_to_pair') {
-    box.innerHTML = `<div class="direct-rec-integrity"><strong>✓ 已检测到本机 SpiceOwl Connector 在线！</strong><span>·</span><code>${escape(connectorState.baseUrl)}</code></div><p class="subtle-note">点击下方按钮完成一次性网页授权（确认后弹窗自动关闭，您始终留在当前网页工作台）。</p><div class="dialog-actions"><button type="button" class="button secondary" data-action="connector-close">稍后再连</button><button type="button" class="button primary" data-action="connector-authorize">确认授权连接</button></div>`;
+    box.innerHTML = `<div class="direct-rec-integrity"><strong>✓ 已检测到本机 SpiceOwl Connector 在线！</strong><span>·</span><code>${escape(connectorState.baseUrl)}</code></div><p class="subtle-note">点击下方按钮完成一次性网页授权后，即可在本网页内全自动配置并穿透跳板机连接任意远程 EDA 服务器。</p><div class="dialog-actions"><button type="button" class="button secondary" data-action="connector-close">稍后再连</button><button type="button" class="button primary" data-action="connector-authorize">确认授权连接</button></div>`;
     return;
   }
-  const directHintBtn = connectorState.directOpenHintUrl
-    ? `<div style="margin:6px 0"><a class="button primary" href="${escapeAttr(connectorState.directOpenHintUrl)}" target="_blank" rel="noopener noreferrer">直接打开 ${escape(connectorState.directOpenHintUrl)} ↗</a></div>`
-    : '';
-  const errHtml = connectorState.serverError ? `<p class="error-text" role="alert">${escape(connectorState.serverError)}</p>${directHintBtn}` : '';
-  const detectedBanner = connectorState.phase === 'remote_login'
-    ? `<div class="direct-rec-integrity" style="margin-bottom:10px"><strong>✓ 已检测到远程 SpiceOwl Server 在线</strong><span>·</span><code>${escape(connectorState.serverUrlInput || connectorState.baseUrl)}</code></div>`
-    : '';
-  box.innerHTML = `
-    ${detectedBanner}
-    <div class="remote-connect-card">
-      <h3>连接服务器上的 SpiceOwl Server（推荐 · 个人电脑零下载）</h3>
-      <p class="subtle-note">在 Linux 算力服务器运行 <code>spiceowl-server --port 8765</code> 后，把地址和登录口令填在下方即可连接：</p>
-      <form id="remote-connect-form" class="server-login-form" autocomplete="off">
-        <label for="remote-server-url">服务器地址</label>
-        <input id="remote-server-url" name="url" type="text" required value="${escapeAttr(connectorState.serverUrlInput || DEFAULT_CONNECTOR_BASE)}" placeholder="http://127.0.0.1:8765 或 https://eda.example.internal:8443" ${connectorState.serverBusy ? 'disabled' : ''}>
-        <label for="remote-server-token">登录口令（Token）</label>
-        <input id="remote-server-token" name="token" type="password" required value="${escapeAttr(connectorState.serverTokenInput || '')}" placeholder="粘贴服务器打印的 spw_... 口令" ${connectorState.serverBusy ? 'disabled' : ''}>
-        <label class="server-login-check"><input id="remote-server-remember" type="checkbox" ${connectorState.serverRemember ? 'checked' : ''}> 在此浏览器记住服务器地址与口令</label>
-        ${errHtml}
-        <div class="dialog-actions">
-          <button type="button" class="button secondary" data-action="connector-close">取消</button>
-          <button type="submit" class="button primary" ${connectorState.serverBusy ? 'disabled' : ''}>${connectorState.serverBusy ? '正在验证连接…' : '连接服务器'}</button>
-        </div>
-      </form>
-      <p class="subtle-note" style="margin-top:8px">💡 <strong>两种免下载连接方式：</strong><br>1. 内网端口直通时，可直接在浏览器地址栏访问 <code>http://&lt;服务器IP&gt;:8765</code>；<br>2. 防火墙只开 SSH 时，在本机终端运行 <code>ssh -N -L 8765:127.0.0.1:8765 user@eda-server</code>，然后上方地址填 <code>http://127.0.0.1:8765</code>。</p>
-    </div>
-    <details class="remote-connect-legacy">
-      <summary>或者：使用旧版本机 SpiceOwl Connector（Windows / macOS 安装脚本）</summary>
-      <p class="subtle-note" style="margin-top:8px">如果希望在个人笔记本后台运行本机连接器，可下载安装包解压运行，或点击下方按钮检测本机已安装的连接器。</p>
-      <div class="dialog-actions">
-        <a class="button secondary" href="${demoRepository}/archive/refs/heads/${escape(demoSource().branch)}.zip" target="_blank" rel="noopener noreferrer">下载安装包 (.zip)</a>
-        <button type="button" class="button secondary" data-action="connector-wake-legacy">检测/唤起本机 Connector</button>
-      </div>
-    </details>`;
+  box.innerHTML = renderRemoteConnectFormHtml({bridgeMode: hasLocalTunnelBridge()});
 }
 
 async function startConnectorFlow({openModal = true, wakeLegacy = false} = {}) {
   const dlg = $('#connector-dialog');
   if (connectorState.connected) {
     connectorState.phase = 'connected';
+    if (hasLocalTunnelBridge()) {
+      await loadRemoteConnectContext(false);
+    }
+    renderConnectorDialog();
+    if (openModal && dlg && !dlg.open) dlg.showModal();
+    return;
+  }
+  if (hasLocalTunnelBridge() && !wakeLegacy) {
+    await loadRemoteConnectContext(true);
+    connectorState.phase = 'remote_login';
     renderConnectorDialog();
     if (openModal && dlg && !dlg.open) dlg.showModal();
     return;
@@ -1126,14 +1602,16 @@ window.addEventListener('message', async event => {
   if (event.origin !== connectorState.baseUrl) return;
   if (!msg || msg.type !== 'spiceowl.connector.authorized' || typeof msg.token !== 'string' || !msg.token) return;
   connectorState.connected = true;
+  connectorState.mode = 'local';
   connectorState.token = msg.token;
   connectorState.version = msg.version || connectorState.version;
   if (msg.capabilities && typeof msg.capabilities === 'object') {
     connectorState.capabilities = msg.capabilities;
   }
+  saveLocalBridge(connectorState.baseUrl, connectorState.token, connectorState.version, connectorState.capabilities);
   connectorState.phase = 'connected';
   try {
-    sessionStorage.setItem(CONNECTOR_STORAGE_KEY, JSON.stringify({baseUrl: connectorState.baseUrl, token: connectorState.token}));
+    sessionStorage.setItem(CONNECTOR_STORAGE_KEY, JSON.stringify({baseUrl: connectorState.baseUrl, token: connectorState.token, mode: 'local'}));
   } catch {}
   const dlg = $('#connector-dialog');
   if (dlg?.open) dlg.close();
@@ -7632,6 +8110,16 @@ document.addEventListener('click', async event => {
     await startConnectorFlow({openModal: true, wakeLegacy: true});
     return;
   }
+  if (action === 'remote-select-profile') {
+    selectRemoteProfileInDialog(button.dataset.id || '');
+    return;
+  }
+  if (action === 'remote-switch-open') {
+    connectorState.showRemoteSwitcher = true;
+    await loadRemoteConnectContext(true);
+    renderConnectorDialog();
+    return;
+  }
   if (action === 'server-logout') {
     logoutSameOriginServer();
     return;
@@ -9250,6 +9738,16 @@ document.addEventListener('click', event => {
   }
 });
 
+document.addEventListener('input', event => {
+  if (event.target?.id === 'remote-connect-code') {
+    const val = event.target.value || '';
+    connectorState.connectCodeInput = val;
+    if (val.includes('spwlink1_') || /^https?:\/\//i.test(val.trim())) {
+      void applyConnectCodeInDialog(val);
+    }
+  }
+});
+
 document.addEventListener('submit', async event => {
   if (event.target.id === 'server-login-form') {
     event.preventDefault();
@@ -9260,10 +9758,42 @@ document.addEventListener('submit', async event => {
   }
   if (event.target.id === 'remote-connect-form') {
     event.preventDefault();
-    const urlInput = $('#remote-server-url')?.value || '';
+    const isBridge = event.target.dataset.bridge === '1' && hasLocalTunnelBridge();
+    const codeInput = $('#remote-connect-code')?.value || '';
     const tokenInput = $('#remote-server-token')?.value || '';
     const remember = Boolean($('#remote-server-remember')?.checked);
-    await connectRemoteServerFromDialog(urlInput, tokenInput, remember);
+    if (isBridge) {
+      const portInput = $('#remote-server-port')?.value || '';
+      const hostInput = $('#remote-server-host')?.value || connectorState.remoteHostInput || '';
+      const jumpInput = $('#remote-server-jump')?.value ?? connectorState.remoteJumpInput ?? '';
+      const sshPassword = $('#remote-ssh-password')?.value || '';
+      const deployKey = Boolean($('#remote-deploy-key')?.checked);
+      connectorState.remotePortInput = String(portInput || '8765');
+      connectorState.remoteHostInput = String(hostInput || '');
+      connectorState.remoteJumpInput = String(jumpInput || '');
+      connectorState.serverTokenInput = String(tokenInput || '');
+      await connectRemoteViaBridge({
+        connectCode: codeInput,
+        name: connectorState.remoteNameInput,
+        sshTarget: hostInput,
+        remotePort: portInput,
+        token: tokenInput,
+        jumpHost: jumpInput,
+        sshPassword,
+        deployKey,
+        remember,
+      });
+      return;
+    }
+    const urlInput = $('#remote-server-url')?.value || '';
+    let effectiveUrl = urlInput;
+    let effectiveTok = tokenInput;
+    const parsedCode = parseConnectCodeClient(codeInput) || parseConnectCodeClient(tokenInput);
+    if (parsedCode) {
+      if (!effectiveUrl.trim() && parsedCode.directUrl) effectiveUrl = parsedCode.directUrl;
+      if (!effectiveTok.trim() && parsedCode.token) effectiveTok = parsedCode.token;
+    }
+    await connectRemoteServerFromDialog(effectiveUrl, effectiveTok, remember);
     return;
   }
   if (event.target.id !== 'diagnose-form') return;

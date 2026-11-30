@@ -329,6 +329,220 @@ class TestRemoteSpiceOwlServer(unittest.TestCase):
             self.assertIn("spiceowl-server-lite/src/spiceowl/server_cli.py", names)
             self.assertFalse(any("__pycache__" in n or "demo-poster-" in n for n in names))
 
+    def test_connect_code_auto_inference_and_ssh_stderr_classification(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="spiceowl-autoconf-") as tmp:
+            root = Path(tmp)
+            reg_path = root / "servers.json"
+            ssh_cfg = root / "ssh_config"
+            ssh_cfg.write_text(
+                "Host lab-eda\n"
+                "  HostName 10.20.30.40\n"
+                "  User alice\n"
+                "  ProxyJump alice@10.0.0.1\n",
+                encoding="utf-8",
+            )
+            tok = "spw_autoconf_token_1234567890"
+            code = remote_client.encode_connect_code(
+                name="lab-eda",
+                host="10.20.30.40",
+                ips=["10.20.30.40", "192.168.10.40"],
+                user="alice",
+                port=18765,
+                token=tok,
+            )
+            self.assertTrue(code.startswith(remote_client.CONNECT_CODE_PREFIX))
+            self.assertTrue(remote_client.looks_like_connect_code(code))
+
+            # Connect code auto-inherits ProxyJump from ~/.ssh/config
+            spec = remote_client.infer_connection_spec(
+                connect_code=code,
+                registry_path=reg_path,
+                ssh_config_path=ssh_cfg,
+            )
+            self.assertEqual(spec["name"], "lab-eda")
+            self.assertEqual(spec["remote_port"], 18765)
+            self.assertEqual(spec["token"], tok)
+            self.assertEqual(spec["jump_host"], "alice@10.0.0.1")
+            self.assertEqual(spec["jump_source"], "ssh_config")
+
+            # Save once -> later user only enters port + token!
+            remote_client.add_server_profile(
+                connect_code=code,
+                registry_path=reg_path,
+                ssh_config_path=ssh_cfg,
+            )
+            spec_port_only = remote_client.infer_connection_spec(
+                remote_port=28765,
+                token="spw_rotated_token_9876543210",
+                registry_path=reg_path,
+                ssh_config_path=ssh_cfg,
+            )
+            self.assertEqual(spec_port_only["name"], "lab-eda")
+            self.assertEqual(spec_port_only["ssh_target"], "alice@10.20.30.40")
+            self.assertEqual(spec_port_only["jump_host"], "alice@10.0.0.1")
+            self.assertEqual(spec_port_only["remote_port"], 28765)
+            self.assertEqual(spec_port_only["token"], "spw_rotated_token_9876543210")
+
+            # New server in the same lab auto-inherits last_jump_host even without ~/.ssh/config entry
+            code2 = remote_client.encode_connect_code(
+                name="lab-gpu2",
+                host="10.20.30.55",
+                user="alice",
+                port=18765,
+                token=tok,
+            )
+            spec2 = remote_client.infer_connection_spec(
+                connect_code=code2,
+                registry_path=reg_path,
+                ssh_config_path=root / "missing_ssh_config",
+            )
+            self.assertEqual(spec2["jump_host"], "alice@10.0.0.1")
+            self.assertEqual(spec2["jump_source"], "last_jump_host")
+
+            # Server banner & jump_host persistence include the connect code
+            data_dir = root / "srv_state"
+            saved_jump = server_cli.resolve_server_jump_host(data_dir, explicit_jump="10.0.0.1")
+            self.assertEqual(saved_jump, "10.0.0.1")
+            self.assertEqual(server_cli.resolve_server_jump_host(data_dir), "10.0.0.1")
+            banner = server_cli.format_startup_banner(
+                port=18765,
+                token=tok,
+                token_path=data_dir / "server.token",
+                data_dir=data_dir,
+                lan_ips=["10.20.30.40"],
+                hostname="lab-eda",
+                username="alice",
+                jump_host=saved_jump,
+            )
+            self.assertIn("spwlink1_", banner)
+            self.assertIn("10.0.0.1", banner)
+
+            # SSH stderr classifier catches legacy ssh-rsa, password prompt, and route errors
+            c_rsa = remote_client.classify_ssh_stderr(
+                "Unable to negotiate with 10.0.0.1 port 22: no matching host key type found. Their offer: ssh-rsa,ssh-dss"
+            )
+            self.assertTrue(c_rsa["needs_legacy_rsa"])
+            c_pw = remote_client.classify_ssh_stderr("alice@10.0.0.1: Permission denied (publickey,password).")
+            self.assertTrue(c_pw["needs_password"])
+            c_route = remote_client.classify_ssh_stderr("channel 0: open failed: connect failed: No route to host")
+            self.assertTrue(c_route["route_failed"])
+
+    def test_connector_remote_connect_api_autoconfig_and_rsa_password_flow(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="spiceowl-web-remote-") as tmp:
+            root = Path(tmp)
+            remote_tok = "spw_remote_api_token_1234567890"
+            reg_path = root / "servers.json"
+            ssh_dir = root / "ssh"
+            ssh_dir.mkdir(mode=0o700)
+            (ssh_dir / "config").write_text(
+                "Host eda-box\n  HostName 10.99.0.10\n  User bob\n  ProxyJump bob@10.99.0.1\n",
+                encoding="utf-8",
+            )
+
+            # 1. Start a real remote SpiceOwl Server + a real local Connector
+            ctrl_remote = Controller(root / "remote_state", agent_mode="standalone")
+            srv_remote = make_server(ctrl_remote, port=0, bind_host="127.0.0.1", auth_token=remote_tok, remote_server=True)
+            t_rem = threading.Thread(target=srv_remote.serve_forever, daemon=True)
+            t_rem.start()
+
+            ctrl_local = Controller(root / "local_state", agent_mode="standalone")
+            srv_local = make_server(
+                ctrl_local,
+                port=0,
+                bind_host="127.0.0.1",
+                ssh_dir=ssh_dir,
+                remote_registry_path=reg_path,
+            )
+            t_loc = threading.Thread(target=srv_local.serve_forever, daemon=True)
+            t_loc.start()
+
+            try:
+                rem_port = srv_remote.server_address[1]
+                loc_port = srv_local.server_address[1]
+                loc_tok = srv_local.spiceowl_token
+
+                # Capabilities check: local Connector exposes remote_tunnel=True; remote server exposes False
+                loc_health = remote_client.probe_remote_health(f"http://127.0.0.1:{loc_port}")
+                rem_health = remote_client.probe_remote_health(f"http://127.0.0.1:{rem_port}")
+                self.assertTrue(loc_health["capabilities"]["remote_tunnel"])
+                self.assertFalse(rem_health["capabilities"]["remote_tunnel"])
+
+                # Context endpoint returns ~/.ssh/config aliases
+                ctx = remote_client.call_remote_api(
+                    f"http://127.0.0.1:{loc_port}", "GET", "/api/remote-connect/context", token=loc_tok
+                )
+                self.assertTrue(any(a["alias"] == "eda-box" for a in ctx["ssh_aliases"]))
+
+                # Connect via connect code pointing to our real local test remote server -> direct reachability auto-detected
+                code_live = remote_client.encode_connect_code(
+                    name="local-test-eda",
+                    host="127.0.0.1",
+                    user="bob",
+                    port=rem_port,
+                    token=remote_tok,
+                )
+                conn_res = remote_client.call_remote_api(
+                    f"http://127.0.0.1:{loc_port}",
+                    "POST",
+                    "/api/remote-connect/connect",
+                    token=loc_tok,
+                    body={"connect_code": code_live, "remember": True},
+                )
+                self.assertTrue(conn_res["ok"])
+                self.assertEqual(conn_res["mode"], "direct")
+                self.assertEqual(conn_res["token"], remote_tok)
+
+                # Subsequent connect with ONLY remote_port + token reuses remembered host automatically!
+                conn_res2 = remote_client.call_remote_api(
+                    f"http://127.0.0.1:{loc_port}",
+                    "POST",
+                    "/api/remote-connect/connect",
+                    token=loc_tok,
+                    body={"remote_port": rem_port, "token": remote_tok},
+                )
+                self.assertTrue(conn_res2["ok"])
+                self.assertEqual(conn_res2["profile"]["name"], "local-test-eda")
+
+                # Simulate an SSH-only jump host requiring legacy ssh-rsa + password:
+                # 1st attempt reports no matching host key type (ssh-rsa); 2nd reports Permission denied -> needs_password!
+                call_log: list[bool] = []
+
+                def fake_ssh_attempt(prof, **kwargs):
+                    call_log.append(bool(prof.get("legacy_rsa")))
+                    if not prof.get("legacy_rsa"):
+                        err = "Unable to negotiate with 10.99.0.1 port 22: no matching host key type found. Their offer: ssh-rsa"
+                        return {"ok": False, "stderr": err, "classified": remote_client.classify_ssh_stderr(err)}
+                    err = "bob@10.99.0.1: Permission denied (publickey,password)."
+                    return {"ok": False, "stderr": err, "classified": remote_client.classify_ssh_stderr(err)}
+
+                with patch.object(remote_client, "_find_direct_reachable_url", return_value=None), \
+                        patch.object(remote_client, "_start_ssh_tunnel_attempt", side_effect=fake_ssh_attempt):
+                    pw_res = remote_client.call_remote_api(
+                        f"http://127.0.0.1:{loc_port}",
+                        "POST",
+                        "/api/remote-connect/connect",
+                        token=loc_tok,
+                        body={"ssh_target": "eda-box", "remote_port": 18765, "token": remote_tok},
+                    )
+                self.assertEqual(call_log, [False, True])
+                self.assertFalse(pw_res["ok"])
+                self.assertTrue(pw_res["needs_password"])
+                self.assertTrue(pw_res["legacy_rsa"])
+                self.assertEqual(pw_res["auth_target"], "bob@10.99.0.1")
+
+                # Disconnect endpoint cleanly closes tunnels
+                disc_res = remote_client.call_remote_api(
+                    f"http://127.0.0.1:{loc_port}", "POST", "/api/remote-connect/disconnect", token=loc_tok, body={}
+                )
+                self.assertIn("closed", disc_res)
+            finally:
+                srv_local.shutdown()
+                srv_local.server_close()
+                ctrl_local.close()
+                srv_remote.shutdown()
+                srv_remote.server_close()
+                ctrl_remote.close()
+
 
 if __name__ == "__main__":
     unittest.main()

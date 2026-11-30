@@ -38,25 +38,36 @@ def parser():
     serve.add_argument("--headless", action="store_true", help="Run silently as the local Connector for https://spiceowl-dev.github.io/spiceowl/ without promoting a second local web UI.")
     srv_cmd = commands.add_parser("server", help="Run or manage the persistent, authenticated SpiceOwl remote server (equivalent to spiceowl-server).")
     srv_cmd.add_argument("server_args", nargs=argparse.REMAINDER, help="Arguments passed to spiceowl-server (e.g. start, stop, status, logs, token, --port 8765).")
-    open_cmd = commands.add_parser("open", help="One-command thin client: open an auto-port SSH tunnel and auto-login Web UI for a configured remote SpiceOwl Server.")
-    open_cmd.add_argument("name", nargs="?", default=None, help="Saved remote server profile name (defaults to the default profile).")
+    open_cmd = commands.add_parser("open", help="One-command thin client: pass a server connect code (spwlink1_...), profile name, or just --port + --token.")
+    open_cmd.add_argument("name", nargs="?", default=None, help="Connect code (spwlink1_...), URL, or saved profile name (optional; defaults to remembered server).")
+    open_cmd.add_argument("--port", type=int, default=None, help="Remote spiceowl-server port (auto-updates remembered server).")
+    open_cmd.add_argument("--token", default=None, help="Persistent spw_... login token (auto-updates remembered server).")
+    open_cmd.add_argument("--target", default=None, help="Optional SSH target user@host (auto-inferred from connect code or ~/.ssh/config).")
+    open_cmd.add_argument("--jump", default=None, help="Optional jump host user@jump_ip (remembered automatically for future servers; 'none' for direct).")
+    open_cmd.add_argument("--legacy-rsa", action="store_true", default=None, help="Force ssh-rsa compatibility (normally auto-detected automatically).")
     open_cmd.add_argument("--no-browser", action="store_true", help="Keep tunnel open without launching a browser window.")
     rem_cmd = commands.add_parser("remote", help="Lightweight thin CLI client: manage remote SpiceOwl Server profiles, cache /api/v1/discovery, and call standard APIs.")
     rem_sub = rem_cmd.add_subparsers(dest="rem_action", required=True)
-    r_add = rem_sub.add_parser("add", help="Save a remote SpiceOwl Server profile (direct URL or SSH jump tunnel).")
-    r_add.add_argument("name", help="Short profile name (e.g. thu-sui).")
+    r_add = rem_sub.add_parser("add", help="Save a remote SpiceOwl Server profile (accepts a spwlink1_... connect code, or --port + --token, or --target).")
+    r_add.add_argument("name", nargs="?", default=None, help="Profile name OR a spwlink1_... connect code (name auto-inferred when omitted).")
+    r_add.add_argument("--code", default=None, help="One-line server connect code (spwlink1_...) printed by spiceowl-server.")
     r_add.add_argument("--url", default=None, help="Direct http(s):// URL if reachable without SSH.")
-    r_add.add_argument("--target", default=None, help="SSH target user@host (e.g. user@166.111.x.x).")
-    r_add.add_argument("--jump", default=None, help="Optional SSH jump host (e.g. user@101.6.x.x).")
+    r_add.add_argument("--target", default=None, help="SSH target user@host (optional when using --code or updating an existing profile).")
+    r_add.add_argument("--jump", default=None, help="Optional SSH jump host (e.g. user@101.6.x.x); remembered automatically for next time.")
     r_add.add_argument("--tunnel-mode", choices=("jump_direct", "proxy_jump", "direct_ssh"), default=None)
-    r_add.add_argument("--port", type=int, default=8765, help="Remote spiceowl-server port.")
+    r_add.add_argument("--port", type=int, default=None, help="Remote spiceowl-server port.")
     r_add.add_argument("--token", default=None, help="Persistent spw_... login token.")
-    r_add.add_argument("--legacy-rsa", action="store_true", help="Enable HostKeyAlgorithms=+ssh-rsa for older campus/EDA jump hosts.")
+    r_add.add_argument("--legacy-rsa", action="store_true", default=None, help="Optional: enable HostKeyAlgorithms=+ssh-rsa (also auto-detected on open).")
     rem_sub.add_parser("list", help="List saved remote server profiles and cached API counts.")
     r_rm = rem_sub.add_parser("remove", help="Remove a saved remote server profile.")
     r_rm.add_argument("name")
-    r_open = rem_sub.add_parser("open", help="Open SSH tunnel + auto-login browser for a saved remote server.")
+    r_open = rem_sub.add_parser("open", help="Open SSH tunnel + auto-login browser for a saved remote server or connect code.")
     r_open.add_argument("name", nargs="?", default=None)
+    r_open.add_argument("--port", type=int, default=None)
+    r_open.add_argument("--token", default=None)
+    r_open.add_argument("--target", default=None)
+    r_open.add_argument("--jump", default=None)
+    r_open.add_argument("--legacy-rsa", action="store_true", default=None)
     r_open.add_argument("--no-browser", action="store_true")
     r_disc = rem_sub.add_parser("discovery", help="Fetch and cache /api/v1/discovery API list from a connected remote server.")
     r_disc.add_argument("name", nargs="?", default=None)
@@ -402,7 +413,15 @@ def main(argv=None):
             return server_main(forwarded)
         if args.command == "open":
             from spiceowl.remote_client import open_remote_server
-            return open_remote_server(args.name, no_browser=bool(args.no_browser))
+            return open_remote_server(
+                args.name,
+                port=args.port,
+                token=args.token,
+                ssh_target=args.target,
+                jump_host=args.jump,
+                legacy_rsa=args.legacy_rsa,
+                no_browser=bool(args.no_browser),
+            )
         if args.command == "remote":
             from spiceowl.remote_client import (
                 add_server_profile,
@@ -417,13 +436,14 @@ def main(argv=None):
             if args.rem_action == "add":
                 output(add_server_profile(
                     args.name,
+                    connect_code=args.code,
                     url=args.url,
                     ssh_target=args.target,
                     jump_host=args.jump,
                     tunnel_mode=args.tunnel_mode,
                     remote_port=args.port,
                     token=args.token,
-                    legacy_rsa=bool(args.legacy_rsa),
+                    legacy_rsa=args.legacy_rsa,
                 ))
                 return 0
             if args.rem_action == "list":
@@ -433,7 +453,15 @@ def main(argv=None):
                 output(remove_server_profile(args.name))
                 return 0
             if args.rem_action == "open":
-                return open_remote_server(args.name, no_browser=bool(args.no_browser))
+                return open_remote_server(
+                    args.name,
+                    port=args.port,
+                    token=args.token,
+                    ssh_target=args.target,
+                    jump_host=args.jump,
+                    legacy_rsa=args.legacy_rsa,
+                    no_browser=bool(args.no_browser),
+                )
             if args.rem_action == "discovery":
                 output(sync_discovery(args.name))
                 return 0

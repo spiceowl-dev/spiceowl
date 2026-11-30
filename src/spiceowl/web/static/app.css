@@ -3783,6 +3783,69 @@ dialog .muted {
   font-size:14px;
   color:var(--ink);
 }
+.remote-two-col {
+  display:grid;
+  grid-template-columns:130px 1fr;
+  gap:10px;
+}
+.remote-autoconfig-pill {
+  padding:6px 10px;
+  border-radius:7px;
+  background:#e6f4ec;
+  border:1px solid #b9dec8;
+  color:#14533c;
+  font-size:12px;
+  font-weight:500;
+}
+.remote-profile-pills {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:6px;
+  margin:8px 0 10px;
+}
+.remote-pill-btn {
+  border:1px solid #c5dbd0;
+  background:#fff;
+  color:var(--ink);
+  border-radius:999px;
+  padding:4px 10px;
+  font-size:12px;
+  cursor:pointer;
+}
+.remote-pill-btn.is-active {
+  background:#1f6f54;
+  border-color:#1f6f54;
+  color:#fff;
+}
+.remote-autoconfig-details {
+  border:1px dashed #c4d8cd;
+  border-radius:8px;
+  padding:8px 10px;
+  background:#fff;
+}
+.remote-autoconfig-details summary {
+  cursor:pointer;
+  font-size:12.5px;
+  font-weight:600;
+  color:#1f5d47;
+}
+.remote-autoconfig-body {
+  display:grid;
+  gap:6px;
+  margin-top:8px;
+}
+.remote-ssh-pass-box {
+  padding:10px 12px;
+  border:1px solid #e5c68a;
+  border-radius:8px;
+  background:#fffaf0;
+}
+.remote-ssh-pass-title {
+  font-size:13px;
+  font-weight:700;
+  color:#7a4b00;
+}
 .remote-connect-legacy {
   margin-top:10px;
   border:1px solid var(--line);
