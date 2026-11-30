@@ -30,7 +30,7 @@ class _LoopbackHTTPServer(ThreadingHTTPServer):
         # Skip HTTPServer's socket.getfqdn('127.0.0.1'), which can stall several
         # seconds on Windows DNS before the local Connector accepts requests.
         socketserver.TCPServer.server_bind(self)
-        self.server_name = "127.0.0.1"
+        self.server_name = str(self.server_address[0])
         self.server_port = self.server_address[1]
 
 
@@ -68,6 +68,58 @@ def _live_request(body):
 DEFAULT_WEB_ORIGINS = frozenset({"https://spiceowl-dev.github.io", "https://circuitgit-dev.github.io"})
 CONNECTOR_CAPABILITIES = {"ssh_setup": True, "embed": True}
 _ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9._-]+(?::\d{1,5})?$")
+_HOST_HEADER_RE = re.compile(r"^(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9._-]+)(?::\d{1,5})?$")
+
+
+def _build_static_routes() -> dict[str, tuple[str, str]]:
+    routes: dict[str, tuple[str, str]] = {
+        "/": ("index.html", "text/html; charset=utf-8"),
+        "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+        "/app.css": ("app.css", "text/css; charset=utf-8"),
+        "/owl.svg": ("owl.svg", "image/svg+xml"),
+        "/workflow.html": ("workflow.html", "text/html; charset=utf-8"),
+        "/workflow.js": ("workflow.js", "text/javascript; charset=utf-8"),
+        "/workflow.css": ("workflow.css", "text/css; charset=utf-8"),
+    }
+    for filename in (
+        "bootstrap-dut.publication.scs",
+        "bootstrap-tb.publication.scs",
+        "inverter-dut.publication.scs",
+        "bootstrap-evidence.publication.json",
+        "source-manifest.json",
+    ):
+        routes["/" + filename] = (
+            filename,
+            "application/json; charset=utf-8" if filename.endswith(".json") else "text/plain; charset=utf-8",
+        )
+    media_types = {
+        ".js": "text/javascript; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".json": "application/json; charset=utf-8",
+        ".svg": "image/svg+xml",
+        ".webp": "image/webp",
+    }
+    for filename in SHOWCASE_ASSETS:
+        routes["/" + filename] = (filename, media_types["." + filename.rsplit(".", 1)[1]])
+    return routes
+
+
+_STATIC_ROUTES = _build_static_routes()
+_DISCOVERY_ENDPOINTS = {
+    "health": "GET /health",
+    "auth.verify": "POST /api/auth/verify",
+    "state": "GET /api/state",
+    "hosts.list": "GET /api/hosts",
+    "hosts.register": "POST /api/hosts",
+    "hosts.probe": "POST /api/hosts/{host_id}/probe",
+    "direct.runs.list": "GET /api/direct/runs",
+    "direct.runs.submit": "POST /api/direct/submit",
+    "direct.runs.inspect": "GET /api/direct/runs/{run_id}",
+    "direct.runs.waveforms": "GET /api/direct/runs/{run_id}/waveforms",
+    "direct.batches.list": "GET /api/direct/batches",
+    "watch.events": "GET /api/direct/watch-events",
+    "watch.policy": "GET /api/direct/watch-policy",
+}
 
 
 def _connect_page_html(target_origin: str, port: int, nonce: str) -> bytes:
@@ -146,8 +198,10 @@ document.getElementById('approve').onclick = async () => {{
 def make_server(controller, port=0, live_client_config=None, *, codex_executable=None,
                 codex_model=None, pdk_lut_path=None, circuitgit_client_config=None,
                 circuitgit_sdk_path=None, enable_direct_exec=False, allowed_origins=None,
-                frame_ancestors=None, ssh_dir=None):
-    token = secrets.token_urlsafe(32)
+                frame_ancestors=None, ssh_dir=None, bind_host="127.0.0.1",
+                auth_token=None, remote_server=False):
+    token = auth_token if (isinstance(auth_token, str) and auth_token) else secrets.token_urlsafe(32)
+    is_remote_server = bool(remote_server)
     extra_origins = frozenset(allowed_origins) if allowed_origins is not None else DEFAULT_WEB_ORIGINS
     extra_frame_ancestors = frozenset(
         origin for origin in (frame_ancestors or ())
@@ -423,13 +477,44 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
             # Do not log user questions, bodies, tokens, or URLs.
             pass
 
+        def _request_host(self):
+            hosts = self.headers.get_all("Host", [])
+            if len(hosts) != 1:
+                return None
+            return hosts[0]
+
+        def _same_host_origins(self):
+            host_val = self._request_host()
+            if not host_val or not _HOST_HEADER_RE.fullmatch(host_val):
+                return set()
+            return {f"http://{host_val}", f"https://{host_val}"}
+
+        def _extract_token(self, *, path: str = "", allow_query: bool = False) -> str:
+            auth_hdr = self.headers.get("Authorization", "")
+            if isinstance(auth_hdr, str) and auth_hdr.lower().startswith("bearer "):
+                candidate = auth_hdr[7:].strip()
+                if candidate:
+                    return candidate
+            supplied = self.headers.get("X-SpiceOwl-Token", "")
+            if supplied:
+                return supplied
+            if allow_query and self.command == "GET" and (
+                path in ("/api/codex/events", "/api/direct/scope-reports/html", "/ssh/setup")
+                or path.endswith("/ai-report.html")
+            ):
+                q = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                return (q.get("token") or [""])[0]
+            return ""
+
         def _cors_origin(self):
             origin = self.headers.get("Origin")
             if origin is None:
                 return None
             actual_port = self.server.server_address[1]
-            loopback = {f"http://127.0.0.1:{actual_port}", f"http://localhost:{actual_port}"}
-            if origin in loopback or origin in extra_origins:
+            allowed = {f"http://127.0.0.1:{actual_port}", f"http://localhost:{actual_port}"} | set(extra_origins)
+            if is_remote_server:
+                allowed |= self._same_host_origins()
+            if origin in allowed:
                 return origin
             return None
 
@@ -476,12 +561,31 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
 
         def check_origin(self, *, path: str = ""):
             actual_port = self.server.server_address[1]
-            authorities = {f"127.0.0.1:{actual_port}", f"localhost:{actual_port}"}
-            hosts = self.headers.get_all("Host", [])
-            if len(hosts) != 1 or hosts[0] not in authorities:
-                raise DomainError("This server accepts only its loopback origin.", "forbidden")
+            host_val = self._request_host()
             origin = self.headers.get("Origin")
-            loopback_origins = {f"http://{host}" for host in authorities}
+            loopback_origins = {f"http://127.0.0.1:{actual_port}", f"http://localhost:{actual_port}"}
+
+            if is_remote_server:
+                if not host_val or not _HOST_HEADER_RE.fullmatch(host_val):
+                    raise DomainError("Invalid Host header.", "forbidden")
+                same_host_origins = {f"http://{host_val}", f"https://{host_val}"}
+                allowed_origins = same_host_origins | loopback_origins | set(extra_origins)
+                if origin is not None and origin not in allowed_origins:
+                    raise DomainError("Cross-origin access is not permitted.", "forbidden")
+                if self.command == "OPTIONS":
+                    return
+                if self.command == "GET" and (path == "/health" or path in _STATIC_ROUTES):
+                    return
+                if self.command == "POST" and path in ("/api/auth/verify", "/ssh/setup/action"):
+                    return
+                supplied = self._extract_token(path=path, allow_query=True)
+                if not supplied or not secrets.compare_digest(supplied, token):
+                    raise DomainError("请先输入 SpiceOwl Server 登录口令完成身份验证。", "auth_required")
+                return
+
+            authorities = {f"127.0.0.1:{actual_port}", f"localhost:{actual_port}"}
+            if host_val not in authorities:
+                raise DomainError("This server accepts only its loopback origin.", "forbidden")
             is_web_origin = origin is not None and origin in extra_origins
             if origin is not None and origin not in loopback_origins and not is_web_origin:
                 raise DomainError("Cross-origin access is not permitted.", "forbidden")
@@ -489,26 +593,21 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 return
             if path == "/health" and self.command == "GET":
                 return
+            if path == "/api/auth/verify" and self.command == "POST":
+                return
             if path in ("/connect", "/connect/approve", "/ssh/setup", "/ssh/setup/action"):
                 if is_web_origin:
                     raise DomainError("Local confirmation or SSH setup must occur inside the loopback popup.", "forbidden")
                 return
             # Cross-origin web app MUST present the paired session token for EVERY API call (including GET & SSE).
             if is_web_origin:
-                supplied = self.headers.get("X-SpiceOwl-Token", "")
-                if not supplied and self.command == "GET" and (
-                    path == "/api/codex/events"
-                    or path.endswith("/ai-report.html")
-                    or path == "/api/direct/scope-reports/html"
-                ):
-                    q = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
-                    supplied = (q.get("token") or [""])[0]
-                if not secrets.compare_digest(supplied, token):
+                supplied = self._extract_token(path=path, allow_query=True)
+                if not supplied or not secrets.compare_digest(supplied, token):
                     raise DomainError("Pair this web tab with your local SpiceOwl Connector first.", "forbidden")
                 return
             if self.command != "GET":
-                supplied = self.headers.get("X-SpiceOwl-Token", "")
-                if not secrets.compare_digest(supplied, token):
+                supplied = self._extract_token(path=path, allow_query=False)
+                if not supplied or not secrets.compare_digest(supplied, token):
                     raise DomainError("Refresh the console before making changes.", "forbidden")
 
         def body(self, max_bytes=16384):
@@ -610,7 +709,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 self.send_header("Access-Control-Allow-Origin", cors_origin)
                 self.send_header("Access-Control-Allow-Private-Network", "true")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-                self.send_header("Access-Control-Allow-Headers", "Content-Type, X-SpiceOwl-Token")
+                self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-SpiceOwl-Token")
                 self.send_header("Access-Control-Max-Age", "600")
                 self.send_header("Vary", "Origin, Access-Control-Request-Private-Network")
                 self.send_header("Content-Length", "0")
@@ -622,9 +721,40 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     "ok": True,
                     "product": "spiceowl",
                     "connector": True,
+                    "server_mode": is_remote_server,
+                    "auth_required": is_remote_server,
                     "version": __version__,
                     "port": self.server.server_address[1],
                     "capabilities": dict(CONNECTOR_CAPABILITIES),
+                })
+            if self.command == "POST" and path == "/api/auth/verify":
+                supplied = self._extract_token(path=path, allow_query=False)
+                if not supplied and self.headers.get("Content-Length", "0").isdigit() and int(self.headers.get("Content-Length", "0")) > 0:
+                    req = self.body(max_bytes=2048)
+                    raw_tok = req.get("token")
+                    if isinstance(raw_tok, str):
+                        supplied = raw_tok.strip()
+                if not supplied or not secrets.compare_digest(supplied, token):
+                    raise DomainError("登录口令无效，请核对服务器终端打印的口令。", "auth_required")
+                return self.reply({
+                    "ok": True,
+                    "authenticated": True,
+                    "server_mode": is_remote_server,
+                    "version": __version__,
+                    "capabilities": dict(CONNECTOR_CAPABILITIES),
+                })
+            if self.command == "GET" and path == "/api/v1/discovery":
+                return self.reply({
+                    "ok": True,
+                    "data": {
+                        "product": "spiceowl",
+                        "api_version": "1.0",
+                        "version": __version__,
+                        "server_mode": is_remote_server,
+                        "auth_required": is_remote_server,
+                        "capabilities": dict(CONNECTOR_CAPABILITIES),
+                        "endpoints": dict(_DISCOVERY_ENDPOINTS),
+                    },
                 })
             if self.command == "GET" and path == "/connect":
                 query = parse_qs(url.query, keep_blank_values=True)
@@ -656,8 +786,12 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 query = parse_qs(url.query, keep_blank_values=True)
                 actual_port = self.server.server_address[1]
                 loopback_origins = {f"http://127.0.0.1:{actual_port}", f"http://localhost:{actual_port}"}
-                target = (query.get("origin") or [f"http://127.0.0.1:{actual_port}"])[0]
-                if target not in extra_origins and target not in loopback_origins:
+                allowed_targets = set(extra_origins) | loopback_origins
+                if is_remote_server:
+                    allowed_targets |= self._same_host_origins()
+                default_target = next(iter(self._same_host_origins()), f"http://127.0.0.1:{actual_port}") if is_remote_server else f"http://127.0.0.1:{actual_port}"
+                target = (query.get("origin") or [default_target])[0]
+                if target not in allowed_targets:
                     raise DomainError("This origin is not permitted to open the local SSH setup wizard.", "forbidden")
                 now_mono = time.monotonic()
                 for stale in [k for k, (_, _, exp) in ssh_setup_sessions.items() if exp < now_mono]:
@@ -711,21 +845,11 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                         except Exception:
                             result["auto_connected"] = False
                 return self.reply(result)
-            static = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/app.css": ("app.css", "text/css; charset=utf-8"), "/owl.svg": ("owl.svg", "image/svg+xml")}
-            static.update({'/workflow.html': ('workflow.html', 'text/html; charset=utf-8'),
-                '/workflow.js': ('workflow.js', 'text/javascript; charset=utf-8'),
-                '/workflow.css': ('workflow.css', 'text/css; charset=utf-8')})
-            for filename in ('bootstrap-dut.publication.scs', 'bootstrap-tb.publication.scs',
-                             'inverter-dut.publication.scs', 'bootstrap-evidence.publication.json', 'source-manifest.json'):
-                static['/' + filename] = (filename, 'application/json; charset=utf-8' if filename.endswith('.json') else 'text/plain; charset=utf-8')
-            types = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json; charset=utf-8", ".svg": "image/svg+xml", ".webp": "image/webp"}
-            for filename in SHOWCASE_ASSETS:
-                static["/" + filename] = (filename, types["." + filename.rsplit(".", 1)[1]])
-            if self.command == "GET" and path in static:
-                name, media = static[path]
+            if self.command == "GET" and path in _STATIC_ROUTES:
+                name, media = _STATIC_ROUTES[path]
                 return self.send_content(200, files("spiceowl.web").joinpath("static", name).read_bytes(), media)
             if self.command == "GET" and path == "/api/state":
-                return self.reply(controller.state() | {"csrf_token": token})
+                return self.reply(controller.state() | {"csrf_token": token, "server_mode": is_remote_server})
             if path.startswith('/api/codex/'):
                 action = path.removeprefix('/api/codex/')
                 if self.command == 'GET' and action == 'events':
@@ -1811,7 +1935,15 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
             try:
                 self.dispatch()
             except DomainError as exc:
-                status = {"not_found": 404, "conflict": 409, "unresolved_turn": 409, "busy": 429, "forbidden": 403, "too_large": 413}.get(exc.code, 400)
+                status = {
+                    "auth_required": 401,
+                    "not_found": 404,
+                    "conflict": 409,
+                    "unresolved_turn": 409,
+                    "busy": 429,
+                    "forbidden": 403,
+                    "too_large": 413,
+                }.get(exc.code, 400)
                 self.reply({"error": {"code": exc.code, "message": str(exc)}}, status)
             except (TimeoutError, ConnectionError):
                 self.close_connection = True
@@ -1821,7 +1953,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
         do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = handle_request
 
     try:
-        server = _LoopbackHTTPServer(("127.0.0.1", port), Handler)
+        server = _LoopbackHTTPServer((bind_host, port), Handler)
     except BaseException:
         try:
             direct_supervisor.stop(timeout=1)
@@ -1835,6 +1967,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
             controller.codex = None
         raise
     server.spiceowl_token = token
+    server.remote_server = is_remote_server
     server.controller = controller
     server.direct_manager = direct_manager
     server.batch_manager = batch_manager

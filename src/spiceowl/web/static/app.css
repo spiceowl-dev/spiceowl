@@ -3689,3 +3689,110 @@ dialog .muted {
   .watch-history-summary { padding:12px 14px; }
   .watch-history-body { padding:12px 14px 14px; }
 }
+
+/* Remote SpiceOwl Server login card & connection form */
+.server-login-wrap {
+  max-width:520px;
+  margin:44px auto;
+  padding:28px 28px 24px;
+  background:#fff;
+  border:1px solid var(--line);
+  border-radius:14px;
+  box-shadow:0 12px 32px rgba(23,46,53,.07);
+}
+.server-login-eyebrow {
+  font-size:11px;
+  font-weight:700;
+  letter-spacing:.08em;
+  text-transform:uppercase;
+  color:var(--green);
+  margin-bottom:6px;
+}
+.server-login-wrap h1 {
+  margin:0 0 8px;
+  font-size:22px;
+  color:var(--ink);
+}
+.server-login-origin {
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  padding:4px 10px;
+  margin:2px 0 14px;
+  border-radius:999px;
+  background:#eff6f2;
+  border:1px solid #cce3d6;
+  font:600 12px/1.3 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  color:#175a41;
+}
+.server-login-form {
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+}
+.server-login-form label {
+  font-size:12.5px;
+  font-weight:600;
+  color:var(--ink);
+}
+.server-login-form input[type="text"],
+.server-login-form input[type="url"],
+.server-login-form input[type="password"] {
+  width:100%;
+  padding:10px 12px;
+  border:1px solid var(--line);
+  border-radius:8px;
+  font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  background:#fbfdfb;
+  color:var(--ink);
+}
+.server-login-form input:focus {
+  outline:2px solid rgba(31,111,84,.22);
+  border-color:var(--green);
+}
+.server-login-check {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  font-size:12.5px;
+  color:var(--muted);
+  cursor:pointer;
+}
+.server-login-check input[type="checkbox"] {
+  width:auto !important;
+  margin:0;
+  accent-color:var(--green);
+}
+.server-login-hint {
+  margin-top:14px;
+  padding-top:12px;
+  border-top:1px solid var(--line);
+  font-size:12px;
+  color:var(--muted);
+  line-height:1.6;
+}
+.remote-connect-card {
+  padding:14px 16px;
+  border:1px solid #cce3d6;
+  border-radius:10px;
+  background:#f5faf7;
+  margin-bottom:12px;
+}
+.remote-connect-card h3 {
+  margin:0 0 6px;
+  font-size:14px;
+  color:var(--ink);
+}
+.remote-connect-legacy {
+  margin-top:10px;
+  border:1px solid var(--line);
+  border-radius:9px;
+  padding:10px 12px;
+  background:#fafbfa;
+}
+.remote-connect-legacy summary {
+  cursor:pointer;
+  font-size:12.5px;
+  font-weight:600;
+  color:var(--muted);
+}

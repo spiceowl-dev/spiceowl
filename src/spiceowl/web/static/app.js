@@ -486,6 +486,8 @@ const LIVE_PENDING = 'spiceowl.live-pending';
 const LIVE_COLLECT_PENDING = 'spiceowl.live-collect-pending';
 const livePendingKey = operation => operation === 'collect' ? LIVE_COLLECT_PENDING : LIVE_PENDING;
 const CONNECTOR_STORAGE_KEY = 'spiceowl.connector.session';
+const CONNECTOR_REMEMBER_KEY = 'spiceowl.connector.remembered';
+const SERVER_TOKEN_KEY = 'spiceowl.server.token';
 const DEFAULT_CONNECTOR_BASE = 'http://127.0.0.1:8765';
 const CONNECTOR_CANDIDATE_BASES = [
   'http://127.0.0.1:8765',
@@ -494,19 +496,113 @@ const CONNECTOR_CANDIDATE_BASES = [
   'http://127.0.0.1:38765',
   'http://127.0.0.1:48765',
 ];
+const serverAuthState = {
+  required: false,
+  authenticated: false,
+  token: '',
+  remembered: false,
+  error: '',
+  busy: false,
+};
 const connectorState = {
   connected: false,
+  mode: 'local', // 'local' | 'remote_server'
   baseUrl: DEFAULT_CONNECTOR_BASE,
   token: '',
   version: '',
   capabilities: null,
-  phase: 'idle', // idle | probing | waking | ready_to_pair | not_installed | upgrade_required | connected
+  phase: 'idle', // idle | probing | waking | ready_to_pair | remote_login | not_installed | upgrade_required | connected
   note: '',
   afterConnect: '', // '' | 'codex' | 'ssh' | 'ssh_setup'
+  serverUrlInput: DEFAULT_CONNECTOR_BASE,
+  serverTokenInput: '',
+  serverRemember: true,
+  serverError: '',
+  serverBusy: false,
+  directOpenHintUrl: '',
 };
 const isHostedPages = () => window.SpiceOwlDemo !== undefined || document.documentElement?.dataset?.publicDemo === 'true';
 const isConnectorLive = () => Boolean(connectorState.connected && connectorState.baseUrl && connectorState.token);
 const isPublicDemo = () => isHostedPages() && !isConnectorLive();
+const isServerLoginPending = () => !isHostedPages() && serverAuthState.required && !serverAuthState.authenticated;
+
+function loadSavedServerToken() {
+  try {
+    const sess = sessionStorage.getItem(SERVER_TOKEN_KEY);
+    if (sess) {
+      serverAuthState.token = sess;
+      serverAuthState.remembered = false;
+      return sess;
+    }
+    const perm = localStorage.getItem(SERVER_TOKEN_KEY);
+    if (perm) {
+      serverAuthState.token = perm;
+      serverAuthState.remembered = true;
+      return perm;
+    }
+  } catch { /* ignore storage restrictions */ }
+  return '';
+}
+
+function saveServerToken(tokenValue, remember = false) {
+  serverAuthState.token = tokenValue;
+  serverAuthState.remembered = Boolean(remember);
+  try {
+    sessionStorage.setItem(SERVER_TOKEN_KEY, tokenValue);
+    if (remember) localStorage.setItem(SERVER_TOKEN_KEY, tokenValue);
+    else localStorage.removeItem(SERVER_TOKEN_KEY);
+  } catch { /* ignore */ }
+}
+
+function clearServerToken() {
+  serverAuthState.token = '';
+  serverAuthState.authenticated = false;
+  serverAuthState.remembered = false;
+  try {
+    sessionStorage.removeItem(SERVER_TOKEN_KEY);
+    localStorage.removeItem(SERVER_TOKEN_KEY);
+  } catch { /* ignore */ }
+}
+
+function normalizeRemoteServerUrl(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return {ok: false, error: '请输入服务器地址（例如 http://127.0.0.1:8765 或 https://eda.example.internal:8443）。'};
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+  let parsed;
+  try {
+    parsed = new URL(withScheme);
+  } catch {
+    return {ok: false, error: '服务器地址格式不正确，请输入完整的 http:// 或 https:// 地址。'};
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname) {
+    return {ok: false, error: '仅支持 http:// 或 https:// 服务器地址。'};
+  }
+  if (parsed.username || parsed.password) {
+    return {ok: false, error: '不要把账号密码写在 URL 里，请在下方口令框填写登录口令。'};
+  }
+  const baseUrl = `${parsed.protocol}//${parsed.host}`;
+  const isLoopback = ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname.toLowerCase());
+  if (location.protocol === 'https:' && parsed.protocol === 'http:' && !isLoopback) {
+    return {
+      ok: false,
+      mixedContent: true,
+      directUrl: baseUrl,
+      error: `当前网页是 HTTPS，浏览器会拦截对明文内网地址 ${baseUrl} 的直接请求。你可以直接在新标签页打开 ${baseUrl}（免装客户端），或在本机运行 ssh -N -L 8765:127.0.0.1:8765 user@server 后填 http://127.0.0.1:8765。`,
+    };
+  }
+  return {ok: true, baseUrl, isLoopback};
+}
+
+function isValidStoredConnectorUrl(raw) {
+  try {
+    const u = new URL(String(raw || ''));
+    if (u.protocol === 'https:') return Boolean(u.hostname);
+    if (u.protocol === 'http:') return ['127.0.0.1', 'localhost'].includes(u.hostname.toLowerCase()) || location.protocol === 'http:';
+    return false;
+  } catch {
+    return false;
+  }
+}
 const demoRepository = 'https://github.com/spiceowl-dev/spiceowl';
 const circuitGitEntry = 'https://circuitgit-dev.github.io/CircuitGit/';
 function demoSource() {
@@ -566,11 +662,11 @@ function triggerConnectorUriScheme() {
 async function restoreConnectorSession() {
   if (!isHostedPages()) return false;
   try {
-    const raw = sessionStorage.getItem(CONNECTOR_STORAGE_KEY);
+    const raw = sessionStorage.getItem(CONNECTOR_STORAGE_KEY) || localStorage.getItem(CONNECTOR_REMEMBER_KEY);
     if (!raw) return false;
     const saved = JSON.parse(raw);
-    if (!saved?.baseUrl || !saved?.token || !CONNECTOR_CANDIDATE_BASES.includes(saved.baseUrl)) return false;
-    const health = await probeConnectorHealth(saved.baseUrl, 1200);
+    if (!saved?.baseUrl || !saved?.token || !isValidStoredConnectorUrl(saved.baseUrl)) return false;
+    const health = await probeConnectorHealth(saved.baseUrl, 1500);
     if (!health) {
       sessionStorage.removeItem(CONNECTOR_STORAGE_KEY);
       return false;
@@ -579,14 +675,20 @@ async function restoreConnectorSession() {
       method: 'GET',
       mode: 'cors',
       credentials: 'omit',
-      headers: {'X-SpiceOwl-Token': saved.token},
+      headers: {
+        'Authorization': `Bearer ${saved.token}`,
+        'X-SpiceOwl-Token': saved.token,
+      },
     });
     if (!res.ok) {
       sessionStorage.removeItem(CONNECTOR_STORAGE_KEY);
+      localStorage.removeItem(CONNECTOR_REMEMBER_KEY);
       return false;
     }
     connectorState.connected = true;
+    connectorState.mode = saved.mode || (health.server_mode ? 'remote_server' : 'local');
     connectorState.baseUrl = saved.baseUrl;
+    connectorState.serverUrlInput = saved.baseUrl;
     connectorState.token = saved.token;
     connectorState.version = health.version || '';
     connectorState.capabilities = health.capabilities && typeof health.capabilities === 'object' ? health.capabilities : null;
@@ -598,12 +700,18 @@ async function restoreConnectorSession() {
 }
 
 function disconnectConnector() {
-  try { sessionStorage.removeItem(CONNECTOR_STORAGE_KEY); } catch {}
+  try {
+    sessionStorage.removeItem(CONNECTOR_STORAGE_KEY);
+    localStorage.removeItem(CONNECTOR_REMEMBER_KEY);
+  } catch {}
   connectorState.connected = false;
+  connectorState.mode = 'local';
   connectorState.token = '';
   connectorState.capabilities = null;
   connectorState.phase = 'idle';
   connectorState.note = '';
+  connectorState.serverError = '';
+  connectorState.directOpenHintUrl = '';
   directState.loaded = false;
   resetWatchScriptState();
   wizardState.loaded = false;
@@ -612,33 +720,222 @@ function disconnectConnector() {
   if (codexPanelState.stream) { try { codexPanelState.stream.close(); } catch {} codexPanelState.stream = null; }
 }
 
+async function connectRemoteServerFromDialog(rawUrl, rawToken, remember = true) {
+  const urlCheck = normalizeRemoteServerUrl(rawUrl);
+  connectorState.serverUrlInput = String(rawUrl || '').trim();
+  connectorState.serverRemember = Boolean(remember);
+  connectorState.directOpenHintUrl = '';
+  if (!urlCheck.ok) {
+    connectorState.serverError = urlCheck.error;
+    if (urlCheck.directUrl) connectorState.directOpenHintUrl = urlCheck.directUrl;
+    renderConnectorDialog();
+    return;
+  }
+  const tok = String(rawToken || '').trim();
+  if (!tok) {
+    connectorState.serverError = '请输入服务器启动时打印的登录口令（Token）。';
+    renderConnectorDialog();
+    return;
+  }
+  connectorState.serverBusy = true;
+  connectorState.serverError = '';
+  renderConnectorDialog();
+  try {
+    const res = await fetch(`${urlCheck.baseUrl}/api/auth/verify`, {
+      method: 'POST',
+      mode: 'cors',
+      credentials: 'omit',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${tok}`,
+        'X-SpiceOwl-Token': tok,
+      },
+      body: JSON.stringify({}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error?.message || `验证失败（HTTP ${res.status}），请核对服务器登录口令。`);
+    }
+    connectorState.connected = true;
+    connectorState.mode = 'remote_server';
+    connectorState.baseUrl = urlCheck.baseUrl;
+    connectorState.serverUrlInput = urlCheck.baseUrl;
+    connectorState.token = tok;
+    connectorState.serverTokenInput = '';
+    connectorState.version = data.version || '';
+    connectorState.capabilities = data.capabilities && typeof data.capabilities === 'object' ? data.capabilities : null;
+    connectorState.phase = 'connected';
+    connectorState.serverBusy = false;
+    connectorState.serverError = '';
+    const record = JSON.stringify({baseUrl: urlCheck.baseUrl, token: tok, mode: 'remote_server'});
+    try {
+      sessionStorage.setItem(CONNECTOR_STORAGE_KEY, record);
+      if (remember) localStorage.setItem(CONNECTOR_REMEMBER_KEY, record);
+      else localStorage.removeItem(CONNECTOR_REMEMBER_KEY);
+    } catch { /* ignore */ }
+    $('#connector-dialog')?.close();
+    directState.loaded = false;
+    resetWatchScriptState();
+    wizardState.loaded = false;
+    live.loaded = false;
+    codexPanelState.loaded = false;
+    await refresh();
+    if (!isPublicDemo()) {
+      await refreshWizard();
+    }
+    render();
+    toast(`🟢 已连接到 SpiceOwl Server（${urlCheck.baseUrl}）！`);
+  } catch (error) {
+    connectorState.serverBusy = false;
+    connectorState.serverError = error?.message === 'Failed to fetch'
+      ? `无法连接到 ${urlCheck.baseUrl}：请确认服务器已运行 spiceowl-server，且网络直通或已运行 ssh -N -L 端口转发。`
+      : (error?.message || '连接失败，请核对地址和登录口令。');
+    renderConnectorDialog();
+  }
+}
+
+function renderServerLoginScreen() {
+  const originLabel = location.origin || 'SpiceOwl Server';
+  const errHtml = serverAuthState.error ? `<p class="error-text" role="alert">${escape(serverAuthState.error)}</p>` : '';
+  return `<section class="server-login-wrap" aria-label="登录 SpiceOwl Server">
+    <div class="server-login-eyebrow">SPICEOWL SERVER · 身份验证</div>
+    <h1>登录你的仿真服务器</h1>
+    <div class="server-login-origin">${escape(originLabel)}</div>
+    <p class="subtle-note">请输入在服务器终端运行 <code>spiceowl-server --port 8765</code> 时打印的登录口令（保存在服务器 <code>server.token</code>，重启不变）。</p>
+    <form id="server-login-form" class="server-login-form" autocomplete="off">
+      <label for="server-login-token">服务器登录口令（Token）</label>
+      <input id="server-login-token" name="token" type="password" required placeholder="粘贴 spw_... 登录口令" autocomplete="current-password" ${serverAuthState.busy ? 'disabled' : ''}>
+      <label class="server-login-check"><input id="server-login-remember" type="checkbox" checked> 在此浏览器记住登录口令（下次打开免重复输入）</label>
+      ${errHtml}
+      <div class="dialog-actions">
+        <button type="submit" class="button primary" ${serverAuthState.busy ? 'disabled' : ''}>${serverAuthState.busy ? '正在验证口令…' : '登录进入工作台'}</button>
+      </div>
+    </form>
+    <div class="server-login-hint">
+      <strong>提示：</strong>本页面由服务器直接提供，无需在个人电脑安装任何客户端软件。查看口令可在服务器终端运行 <code>cat ~/.local/state/spiceowl/server.token</code>。
+    </div>
+  </section>`;
+}
+
+async function submitSameOriginServerLogin(rawToken, remember = true) {
+  const tok = String(rawToken || '').trim();
+  if (!tok) {
+    serverAuthState.error = '请输入登录口令。';
+    render();
+    return;
+  }
+  serverAuthState.busy = true;
+  serverAuthState.error = '';
+  render();
+  try {
+    const res = await fetch('/api/auth/verify', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${tok}`,
+        'X-SpiceOwl-Token': tok,
+      },
+      body: JSON.stringify({}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error?.message || '登录口令无效，请核对服务器终端打印的口令。');
+    }
+    saveServerToken(tok, remember);
+    serverAuthState.required = true;
+    serverAuthState.authenticated = true;
+    serverAuthState.busy = false;
+    serverAuthState.error = '';
+    directState.loaded = false;
+    wizardState.loaded = false;
+    await refresh();
+    render();
+    toast('🟢 已登录 SpiceOwl Server！');
+  } catch (error) {
+    serverAuthState.busy = false;
+    serverAuthState.error = error?.message || '登录失败，请稍后重试。';
+    render();
+  }
+}
+
+function logoutSameOriginServer() {
+  clearServerToken();
+  serverAuthState.required = true;
+  serverAuthState.authenticated = false;
+  serverAuthState.error = '';
+  directState.loaded = false;
+  wizardState.loaded = false;
+  closeCodexEvents();
+  publicDemoChrome();
+  render();
+  toast('已退出 SpiceOwl Server 登录。');
+}
+
 function renderConnectorDialog() {
   const box = $('#connector-dialog-content');
   if (!box) return;
   if (connectorState.phase === 'upgrade_required') {
     const zipUrl = `${demoRepository}/archive/refs/heads/${escape(demoSource().branch)}.zip`;
-    box.innerHTML = `<div class="direct-rec-integrity"><strong>⚠️ 本机 SpiceOwl Connector 版本较旧</strong><span>·</span><code>${escape(connectorState.baseUrl)}</code></div><p class="subtle-note">${escape(connectorState.note || '当前后台运行的本机连接器缺少「SSH 图形化配置向导（/ssh/setup）」接口。')}</p><p class="subtle-note">请下载最新安装包并<strong>确保解压后双击新目录中的</strong> <code>Install SpiceOwl Connector.command</code>（macOS）或 <code>Install SpiceOwl Connector.bat</code>（Windows）；切勿继续运行以前旧版解压文件夹中的安装脚本。安装器会自动覆盖升级并重启后台连接器。</p><div class="dialog-actions"><a class="button secondary" href="${zipUrl}" target="_blank" rel="noopener noreferrer">下载最新版安装包 (.zip)</a><button type="button" class="button secondary" data-action="connector-close">稍后再说</button><button type="button" class="button primary" data-action="connector-upgrade-retry">我已升级，重新连接</button></div>`;
+    box.innerHTML = `<div class="direct-rec-integrity"><strong>⚠️ 本机 SpiceOwl Connector 版本较旧</strong><span>·</span><code>${escape(connectorState.baseUrl)}</code></div><p class="subtle-note">${escape(connectorState.note || '当前后台运行的本机连接器缺少「SSH 图形化配置向导（/ssh/setup）」接口。')}</p><p class="subtle-note">请下载最新安装包并<strong>确保解压后双击新目录中的</strong> <code>Install SpiceOwl Connector.command</code>（macOS）或 <code>Install SpiceOwl Connector.bat</code>（Windows）。</p><div class="dialog-actions"><a class="button secondary" href="${zipUrl}" target="_blank" rel="noopener noreferrer">下载最新版安装包 (.zip)</a><button type="button" class="button secondary" data-action="connector-close">稍后再说</button><button type="button" class="button primary" data-action="connector-upgrade-retry">我已升级，重新连接</button></div>`;
     return;
   }
   if (connectorState.connected) {
-    box.innerHTML = `<div class="direct-rec-integrity"><strong>🟢 本机 SpiceOwl Connector 已连接</strong><span>·</span><code>${escape(connectorState.baseUrl)}</code>${connectorState.version ? `<span>· v${escape(connectorState.version)}</span>` : ''}</div><p class="subtle-note">当前网页已直连您的本机无界面连接器：可直接探测 <code>~/.ssh/config</code>、提交真实 SSH/LSF/Slurm 仿真、原位流式读取远端大波形并唤醒本机 Codex Agent。同标签页刷新会自动续连，关闭标签页自动吊销授权。</p><div class="dialog-actions"><button type="button" class="button secondary" data-action="connector-disconnect">断开本机连接（切回网页预览）</button><button type="button" class="button primary" data-action="connector-close">返回工作台</button></div>`;
+    const isRemote = connectorState.mode === 'remote_server';
+    const label = isRemote ? '🟢 远程 SpiceOwl Server 已连接' : '🟢 本机 SpiceOwl Connector 已连接';
+    const desc = isRemote
+      ? '当前网页已直接连上你的远程 SpiceOwl Server（个人电脑零安装）：可直接在网页管理算力服务器、提交 SSH/LSF/Slurm 仿真、查看波形切片与夜间值守记录。'
+      : '当前网页已直连您的本机无界面连接器：可直接探测 ~/.ssh/config、提交真实 SSH/LSF/Slurm 仿真、原位流式读取远端大波形并唤醒本机 Codex Agent。';
+    box.innerHTML = `<div class="direct-rec-integrity"><strong>${label}</strong><span>·</span><code>${escape(connectorState.baseUrl)}</code>${connectorState.version ? `<span>· v${escape(connectorState.version)}</span>` : ''}</div><p class="subtle-note">${escape(desc)}</p><div class="dialog-actions"><button type="button" class="button secondary" data-action="connector-disconnect">断开连接（切回网页预览）</button><button type="button" class="button primary" data-action="connector-close">返回工作台</button></div>`;
     return;
   }
   if (connectorState.phase === 'probing' || connectorState.phase === 'waking') {
     const msg = connectorState.phase === 'probing'
-      ? `正在探测本机连接器 (${connectorState.baseUrl}/health)…`
-      : '未检测到运行中的连接器，正在通过 spiceowl://start 静默唤起本机连接器（等待最多 3.5 秒）…';
-    box.innerHTML = `<p class="subtle-note">${escape(msg)}</p><p class="subtle-note">若浏览器弹出“是否打开 SpiceOwl Connector？”，勾选“始终允许”后以后将无感直连。</p><div class="dialog-actions"><button type="button" class="button secondary" data-action="connector-close">取消</button></div>`;
+      ? `正在探测服务器 (${connectorState.baseUrl}/health)…`
+      : '正在通过 spiceowl://start 唤起旧版本机连接器（等待最多 4 秒）…';
+    box.innerHTML = `<p class="subtle-note">${escape(msg)}</p><div class="dialog-actions"><button type="button" class="button secondary" data-action="connector-close">取消</button></div>`;
     return;
   }
   if (connectorState.phase === 'ready_to_pair') {
     box.innerHTML = `<div class="direct-rec-integrity"><strong>✓ 已检测到本机 SpiceOwl Connector 在线！</strong><span>·</span><code>${escape(connectorState.baseUrl)}</code></div><p class="subtle-note">点击下方按钮完成一次性网页授权（确认后弹窗自动关闭，您始终留在当前网页工作台）。</p><div class="dialog-actions"><button type="button" class="button secondary" data-action="connector-close">稍后再连</button><button type="button" class="button primary" data-action="connector-authorize">确认授权连接</button></div>`;
     return;
   }
-  box.innerHTML = `<p class="muted"><strong>继续此功能需要安装一次本机 SpiceOwl Connector（零环境配置 · 免装 Python · 免管理员权限）。</strong></p><p class="subtle-note">下载解压后双击一次即可自动装好独立运行环境、注册 <code>spiceowl://</code> 协议并在后台静默启动（安装完可直接删除压缩包和解压文件夹）。</p><div class="public-feature-grid"><article><h3>Windows（双击即完成）</h3><p>解压后双击 <code>Install SpiceOwl Connector.bat</code>，自动准备独立 Python 3.12 环境、注册 <code>HKCU</code> 协议并无黑框后台常驻。</p></article><article><h3>macOS（双击即完成）</h3><p>解压后双击 <code>Install SpiceOwl Connector.command</code>，自动准备独立 Python 3.12 环境、生成 <code>SpiceOwl Connector.app</code> 并后台常驻。</p></article></div><p class="subtle-note">若刚刚已安装成功但仍提示未检测到，请确认浏览器未拒绝「访问本地网络」权限，或点右侧「直接打开授权窗」完成授权。</p><div class="dialog-actions"><a class="button secondary" href="${demoRepository}/archive/refs/heads/${escape(demoSource().branch)}.zip" target="_blank" rel="noopener noreferrer">下载全自动安装包 (.zip)</a><button type="button" class="button secondary" data-action="connector-authorize">已运行？直接授权</button><button type="button" class="button primary" data-action="connector-retry">我已安装，重新检测</button></div>`;
+  const directHintBtn = connectorState.directOpenHintUrl
+    ? `<div style="margin:6px 0"><a class="button primary" href="${escapeAttr(connectorState.directOpenHintUrl)}" target="_blank" rel="noopener noreferrer">直接打开 ${escape(connectorState.directOpenHintUrl)} ↗</a></div>`
+    : '';
+  const errHtml = connectorState.serverError ? `<p class="error-text" role="alert">${escape(connectorState.serverError)}</p>${directHintBtn}` : '';
+  const detectedBanner = connectorState.phase === 'remote_login'
+    ? `<div class="direct-rec-integrity" style="margin-bottom:10px"><strong>✓ 已检测到远程 SpiceOwl Server 在线</strong><span>·</span><code>${escape(connectorState.serverUrlInput || connectorState.baseUrl)}</code></div>`
+    : '';
+  box.innerHTML = `
+    ${detectedBanner}
+    <div class="remote-connect-card">
+      <h3>连接服务器上的 SpiceOwl Server（推荐 · 个人电脑零下载）</h3>
+      <p class="subtle-note">在 Linux 算力服务器运行 <code>spiceowl-server --port 8765</code> 后，把地址和登录口令填在下方即可连接：</p>
+      <form id="remote-connect-form" class="server-login-form" autocomplete="off">
+        <label for="remote-server-url">服务器地址</label>
+        <input id="remote-server-url" name="url" type="text" required value="${escapeAttr(connectorState.serverUrlInput || DEFAULT_CONNECTOR_BASE)}" placeholder="http://127.0.0.1:8765 或 https://eda.example.internal:8443" ${connectorState.serverBusy ? 'disabled' : ''}>
+        <label for="remote-server-token">登录口令（Token）</label>
+        <input id="remote-server-token" name="token" type="password" required value="${escapeAttr(connectorState.serverTokenInput || '')}" placeholder="粘贴服务器打印的 spw_... 口令" ${connectorState.serverBusy ? 'disabled' : ''}>
+        <label class="server-login-check"><input id="remote-server-remember" type="checkbox" ${connectorState.serverRemember ? 'checked' : ''}> 在此浏览器记住服务器地址与口令</label>
+        ${errHtml}
+        <div class="dialog-actions">
+          <button type="button" class="button secondary" data-action="connector-close">取消</button>
+          <button type="submit" class="button primary" ${connectorState.serverBusy ? 'disabled' : ''}>${connectorState.serverBusy ? '正在验证连接…' : '连接服务器'}</button>
+        </div>
+      </form>
+      <p class="subtle-note" style="margin-top:8px">💡 <strong>两种免下载连接方式：</strong><br>1. 内网端口直通时，可直接在浏览器地址栏访问 <code>http://&lt;服务器IP&gt;:8765</code>；<br>2. 防火墙只开 SSH 时，在本机终端运行 <code>ssh -N -L 8765:127.0.0.1:8765 user@eda-server</code>，然后上方地址填 <code>http://127.0.0.1:8765</code>。</p>
+    </div>
+    <details class="remote-connect-legacy">
+      <summary>或者：使用旧版本机 SpiceOwl Connector（Windows / macOS 安装脚本）</summary>
+      <p class="subtle-note" style="margin-top:8px">如果希望在个人笔记本后台运行本机连接器，可下载安装包解压运行，或点击下方按钮检测本机已安装的连接器。</p>
+      <div class="dialog-actions">
+        <a class="button secondary" href="${demoRepository}/archive/refs/heads/${escape(demoSource().branch)}.zip" target="_blank" rel="noopener noreferrer">下载安装包 (.zip)</a>
+        <button type="button" class="button secondary" data-action="connector-wake-legacy">检测/唤起本机 Connector</button>
+      </div>
+    </details>`;
 }
 
-async function startConnectorFlow({openModal = true} = {}) {
+async function startConnectorFlow({openModal = true, wakeLegacy = false} = {}) {
   const dlg = $('#connector-dialog');
   if (connectorState.connected) {
     connectorState.phase = 'connected';
@@ -646,33 +943,38 @@ async function startConnectorFlow({openModal = true} = {}) {
     if (openModal && dlg && !dlg.open) dlg.showModal();
     return;
   }
+  connectorState.serverError = '';
+  connectorState.directOpenHintUrl = '';
   connectorState.phase = 'probing';
   renderConnectorDialog();
   if (openModal && dlg && !dlg.open) dlg.showModal();
-  let found = await discoverConnectorHealth(connectorState.baseUrl, 1200);
+  let found = await discoverConnectorHealth(connectorState.baseUrl, 900);
   if (found) {
     connectorState.baseUrl = found.baseUrl;
+    connectorState.serverUrlInput = found.baseUrl;
     connectorState.version = found.health.version || '';
     connectorState.capabilities = found.health.capabilities && typeof found.health.capabilities === 'object' ? found.health.capabilities : null;
-    connectorState.phase = 'ready_to_pair';
+    connectorState.phase = found.health.auth_required ? 'remote_login' : 'ready_to_pair';
     renderConnectorDialog();
     return;
   }
-  // Not running yet: try custom URI scheme wake (spiceowl://start) and poll up to 4.5s
-  connectorState.phase = 'waking';
-  renderConnectorDialog();
-  triggerConnectorUriScheme();
-  const deadline = Date.now() + 4500;
-  while (Date.now() < deadline) {
-    await new Promise(r => setTimeout(r, 500));
-    found = await discoverConnectorHealth(connectorState.baseUrl, 800);
-    if (found) {
-      connectorState.baseUrl = found.baseUrl;
-      connectorState.version = found.health.version || '';
-      connectorState.capabilities = found.health.capabilities && typeof found.health.capabilities === 'object' ? found.health.capabilities : null;
-      connectorState.phase = 'ready_to_pair';
-      renderConnectorDialog();
-      return;
+  if (wakeLegacy) {
+    connectorState.phase = 'waking';
+    renderConnectorDialog();
+    triggerConnectorUriScheme();
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 500));
+      found = await discoverConnectorHealth(connectorState.baseUrl, 800);
+      if (found) {
+        connectorState.baseUrl = found.baseUrl;
+        connectorState.serverUrlInput = found.baseUrl;
+        connectorState.version = found.health.version || '';
+        connectorState.capabilities = found.health.capabilities && typeof found.health.capabilities === 'object' ? found.health.capabilities : null;
+        connectorState.phase = found.health.auth_required ? 'remote_login' : 'ready_to_pair';
+        renderConnectorDialog();
+        return;
+      }
     }
   }
   connectorState.phase = 'not_installed';
@@ -698,6 +1000,10 @@ function showConnectorUpgradeDialog(note = '') {
 function openSshSetupWizard(alias = '') {
   const liveConnector = isConnectorLive();
   const base = liveConnector ? connectorState.baseUrl : '';
+  const authTok = (liveConnector && connectorState.mode === 'remote_server')
+    ? connectorState.token
+    : (serverAuthState.required ? serverAuthState.token : '');
+  const tokenParam = authTok ? `&token=${encodeURIComponent(authTok)}` : '';
   if (liveConnector && connectorState.capabilities?.ssh_setup !== true) {
     void (async () => {
       const health = await probeConnectorHealth(connectorState.baseUrl, 1200);
@@ -705,7 +1011,7 @@ function openSshSetupWizard(alias = '') {
         connectorState.version = health.version || connectorState.version;
         connectorState.capabilities = health.capabilities;
         const extra = alias ? `&alias=${encodeURIComponent(alias)}` : '';
-        const url = `${base}/ssh/setup?origin=${encodeURIComponent(location.origin)}${extra}`;
+        const url = `${base}/ssh/setup?origin=${encodeURIComponent(location.origin)}${extra}${tokenParam}`;
         const popup = window.open(url, 'spiceowl_ssh_setup', 'width=940,height=740,resizable=yes,scrollbars=yes');
         if (!popup) toast('浏览器拦截了 SSH 配置向导窗口，请允许弹出窗口后重试。');
         return;
@@ -715,7 +1021,7 @@ function openSshSetupWizard(alias = '') {
     return;
   }
   const extra = alias ? `&alias=${encodeURIComponent(alias)}` : '';
-  const url = `${base}/ssh/setup?origin=${encodeURIComponent(location.origin)}${extra}`;
+  const url = `${base}/ssh/setup?origin=${encodeURIComponent(location.origin)}${extra}${tokenParam}`;
   const popup = window.open(url, 'spiceowl_ssh_setup', 'width=940,height=740,resizable=yes,scrollbars=yes');
   if (!popup) {
     toast('浏览器拦截了 SSH 配置向导窗口，请允许弹出窗口后重试。');
@@ -860,23 +1166,47 @@ function publicDemoChrome() {
   const hosted = isHostedPages();
   const liveConn = isConnectorLive();
   const preview = isPublicDemo();
+  const remoteLoggedIn = !hosted && serverAuthState.required && serverAuthState.authenticated;
   document.body.classList.toggle('public-demo', preview);
   document.title = 'SpiceOwl · Simulation workspace';
   if ($('#public-demo-banner')) $('#public-demo-banner').hidden = !preview;
   if ($('#public-github-link')) $('#public-github-link').hidden = !hosted;
   const connBtn = $('#connector-trigger');
   if (connBtn) {
-    connBtn.hidden = !hosted;
-    connBtn.classList.toggle('is-live', liveConn);
-    connBtn.innerHTML = `<i class="conn-dot" aria-hidden="true"></i><span>${liveConn ? '本机已连接' : '连接本机'}</span>`;
+    if (hosted) {
+      connBtn.hidden = false;
+      connBtn.dataset.action = 'connector-open';
+      connBtn.classList.toggle('is-live', liveConn);
+      const liveText = connectorState.mode === 'remote_server' ? '服务器已连接' : '本机已连接';
+      connBtn.innerHTML = `<i class="conn-dot" aria-hidden="true"></i><span>${liveConn ? liveText : '连接服务器'}</span>`;
+    } else if (remoteLoggedIn) {
+      connBtn.hidden = false;
+      connBtn.dataset.action = 'server-logout';
+      connBtn.classList.add('is-live');
+      connBtn.innerHTML = '<i class="conn-dot" aria-hidden="true"></i><span>已登录 · 退出</span>';
+    } else {
+      connBtn.hidden = true;
+      connBtn.dataset.action = 'connector-open';
+      connBtn.classList.remove('is-live');
+    }
   }
-  if (!hosted) return;
+  if (!hosted) {
+    if (serverAuthState.required) {
+      if ($('#workspace-scope')) $('#workspace-scope').textContent = serverAuthState.authenticated ? 'SpiceOwl Server · Live' : 'SpiceOwl Server · 未登录';
+      if ($('.local-tag')) $('.local-tag').textContent = serverAuthState.authenticated ? 'SERVER' : 'LOCKED';
+    }
+    return;
+  }
   const wsLabel = $('.workspace-label');
   if (wsLabel) wsLabel.classList.toggle('is-offline', !liveConn);
-  $('#workspace-scope').textContent = liveConn ? 'Local Connector · Live' : 'Local Connector · 未连接';
+  $('#workspace-scope').textContent = liveConn
+    ? (connectorState.mode === 'remote_server' ? 'SpiceOwl Server · Live' : 'Local Connector · Live')
+    : 'SpiceOwl Web · 未连接';
   $('.local-tag').textContent = liveConn ? 'LIVE' : 'OFFLINE';
   $('.breadcrumb').textContent = 'SpiceOwl';
-  $('.page-footer span').textContent = liveConn ? 'Connected to local SpiceOwl Connector · Explicit SSH checks' : 'SpiceOwl Web · Connect local Connector for live SSH & Codex';
+  $('.page-footer span').textContent = liveConn
+    ? (connectorState.mode === 'remote_server' ? 'Connected to SpiceOwl Server · Remote execution' : 'Connected to local SpiceOwl Connector · Explicit SSH checks')
+    : 'SpiceOwl Web · Connect SpiceOwl Server for live simulations';
   const metadata = window.SpiceOwlDemo?.metadata || {};
   const commit = /^[a-f0-9]{7,40}$/i.test(metadata.commit || '') ? metadata.commit.slice(0, 8) : 'unversioned';
   const date = typeof metadata.build_date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(metadata.build_date) ? metadata.build_date.slice(0, 10) : 'date unavailable';
@@ -4407,9 +4737,13 @@ async function api(path, options = {}) {
   }
   const method = options.method || 'GET';
   const targetUrl = isConnectorLive() ? `${connectorState.baseUrl}${path}` : path;
-  const authToken = isConnectorLive() ? connectorState.token : csrf;
+  const hasServerToken = !isHostedPages() && Boolean(serverAuthState.token);
+  const authToken = isConnectorLive() ? connectorState.token : (hasServerToken ? serverAuthState.token : csrf);
   const headers = {'Content-Type': 'application/json'};
-  if (isConnectorLive() || method !== 'GET') {
+  if (isConnectorLive() || hasServerToken) {
+    headers['Authorization'] = `Bearer ${authToken}`;
+    headers['X-SpiceOwl-Token'] = authToken;
+  } else if (method !== 'GET') {
     headers['X-SpiceOwl-Token'] = authToken;
   }
   const response = await fetch(targetUrl, {
@@ -4420,10 +4754,29 @@ async function api(path, options = {}) {
   });
   const data = await response.json();
   if (!response.ok) {
+    if (response.status === 401 || data.error?.code === 'auth_required') {
+      if (isConnectorLive()) {
+        disconnectConnector();
+        render();
+        const staleErr = new Error('服务器登录口令已变更或失效，请点击右上角「连接服务器」重新输入口令。');
+        staleErr.code = 'auth_required';
+        staleErr.status = 401;
+        staleErr.definitive = true;
+        throw staleErr;
+      }
+      clearServerToken();
+      serverAuthState.required = true;
+      serverAuthState.authenticated = false;
+      const authErr = new Error(data.error?.message || '请先输入 SpiceOwl Server 登录口令。');
+      authErr.code = 'auth_required';
+      authErr.status = 401;
+      authErr.definitive = true;
+      throw authErr;
+    }
     if (isConnectorLive() && response.status === 403 && /Pair this web tab/i.test(data.error?.message || '')) {
       disconnectConnector();
       render();
-      const staleErr = new Error('本机连接器刚刚重启，请点右上角「连接本机」重新授权 1 秒续连。');
+      const staleErr = new Error('本机连接器刚刚重启，请点右上角「连接服务器」重新授权 1 秒续连。');
       staleErr.code = 'connector_session_expired';
       staleErr.status = response.status;
       staleErr.definitive = true;
@@ -4463,6 +4816,9 @@ async function refresh() {
   readCircuitGitUrlHandoff();
   if (!connectorSessionChecked) {
     connectorSessionChecked = true;
+    if (!isHostedPages()) {
+      loadSavedServerToken();
+    }
     await restoreConnectorSession();
     try {
       const params = new URLSearchParams(location.search || '');
@@ -4475,7 +4831,21 @@ async function refresh() {
     } catch { /* ignore */ }
   }
   publicDemoChrome();
-  state = await api('/api/state');
+  try {
+    state = await api('/api/state');
+  } catch (error) {
+    if (error.status === 401 || error.code === 'auth_required') {
+      serverAuthState.required = true;
+      serverAuthState.authenticated = false;
+      publicDemoChrome();
+      return;
+    }
+    throw error;
+  }
+  if (!isHostedPages() && state?.server_mode === true) {
+    serverAuthState.required = true;
+    serverAuthState.authenticated = true;
+  }
   publicDemoChrome();
   csrf = state.csrf_token;
   if ($('#version')) $('#version').textContent = state.version;
@@ -4489,7 +4859,7 @@ async function refresh() {
 
 function currentRun() {
   const hash = location.hash.replace(/^#/, '');
-  return hash.startsWith('run/') ? state.runs.find(run => run.run_id === hash.slice(4)) : null;
+  return state && hash.startsWith('run/') ? state.runs.find(run => run.run_id === hash.slice(4)) : null;
 }
 
 function chip(text, color = '') {
@@ -6166,7 +6536,8 @@ function openCodexEvents() {
       || (!codexPanelState.status?.connected && (!codexPanelState.status?.cursor
         || codexPanelState.cursor >= codexPanelState.status.cursor))) return;
   const sseBase = isConnectorLive() ? connectorState.baseUrl : '';
-  const sseToken = isConnectorLive() ? `&token=${encodeURIComponent(connectorState.token)}` : '';
+  const activeSseToken = isConnectorLive() ? connectorState.token : (serverAuthState.required ? serverAuthState.token : '');
+  const sseToken = activeSseToken ? `&token=${encodeURIComponent(activeSseToken)}` : '';
   const stream = new EventSource(`${sseBase}/api/codex/events?after=${codexPanelState.cursor}${sseToken}`);
   codexPanelState.stream = stream;
   codexPanelState.streamState = 'connecting';
@@ -7022,6 +7393,13 @@ function runDetail(run) {
 function render() {
   routeEpoch++;
   sessionView = null;
+  if (isServerLoginPending()) {
+    closeCodexEvents();
+    if ($('#location')) $('#location').textContent = '服务器登录';
+    $('#main').innerHTML = renderServerLoginScreen();
+    publicDemoChrome();
+    return;
+  }
   const page = location.hash.slice(1) || 'quickstart';
   if (!['agents', 'direct', 'overview'].includes(page) || !isStandaloneAgent()) closeCodexEvents();
   const run = currentRun();
@@ -7196,6 +7574,14 @@ document.addEventListener('click', async event => {
   }
   if (action === 'connector-open' || action === 'connector-retry') {
     await startConnectorFlow({openModal: true});
+    return;
+  }
+  if (action === 'connector-wake-legacy') {
+    await startConnectorFlow({openModal: true, wakeLegacy: true});
+    return;
+  }
+  if (action === 'server-logout') {
+    logoutSameOriginServer();
     return;
   }
   if (action === 'connector-close') {
@@ -8813,6 +9199,21 @@ document.addEventListener('click', event => {
 });
 
 document.addEventListener('submit', async event => {
+  if (event.target.id === 'server-login-form') {
+    event.preventDefault();
+    const tokenInput = $('#server-login-token')?.value || '';
+    const remember = Boolean($('#server-login-remember')?.checked);
+    await submitSameOriginServerLogin(tokenInput, remember);
+    return;
+  }
+  if (event.target.id === 'remote-connect-form') {
+    event.preventDefault();
+    const urlInput = $('#remote-server-url')?.value || '';
+    const tokenInput = $('#remote-server-token')?.value || '';
+    const remember = Boolean($('#remote-server-remember')?.checked);
+    await connectRemoteServerFromDialog(urlInput, tokenInput, remember);
+    return;
+  }
   if (event.target.id !== 'diagnose-form') return;
   event.preventDefault();
   if (submitting) return;
@@ -8843,11 +9244,13 @@ document.addEventListener('submit', async event => {
 
 window.addEventListener('hashchange', async () => {
   selectedSession = null;
+  if (isServerLoginPending()) { render(); return; }
   try { await refresh(); render(); } catch (error) { toast(error.message); }
 });
-setInterval(() => { if (currentRun() && selectedSession && !document.hidden) pollSession(); }, 900);
+setInterval(() => { if (!isServerLoginPending() && currentRun() && selectedSession && !document.hidden) pollSession(); }, 900);
 // Only cached CircuitGit snapshots or local RuntimeMonitor state refresh; no SSH is implicit.
 setInterval(() => {
+  if (isServerLoginPending()) return;
   if (!isPublicDemo() && location.hash === '#live' && live.enabled && !live.busy && !live.loading && !document.hidden
       && !document.activeElement?.closest('.live-input-grid')) refreshLive();
   if (!isPublicDemo() && location.hash === '#direct' && !directState.busy && !directState.loading && !document.hidden
@@ -8858,7 +9261,7 @@ setInterval(() => {
 }, 3000);
 // Update the age label locally; this does not request another remote sample.
 setInterval(() => {
-  if (isPublicDemo() || location.hash !== '#hosts' || document.hidden) return;
+  if (isServerLoginPending() || isPublicDemo() || !state || location.hash !== '#hosts' || document.hidden) return;
   document.querySelectorAll('[data-resource-status]').forEach(cell => {
     const host = state.hosts.find(item => item.host_id === cell.dataset.resourceStatus);
     const status = resourceStatus(host?.last_resources), badge = cell.querySelector('.chip');

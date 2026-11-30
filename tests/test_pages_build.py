@@ -91,6 +91,7 @@ class PagesBuildTests(unittest.TestCase):
         self.assertIn("connect-src http://127.0.0.1:8765", index)
         for fallback_port in (18765, 28765, 38765, 48765):
             self.assertIn(f"http://127.0.0.1:{fallback_port}", index)
+        self.assertIn(" https:;", index)
         self.assertNotIn("http://127.0.0.1:*", index)
         self.assertIn("frame-src spiceowl:", index)
         metadata = json.loads((self.output / "build.json").read_text())

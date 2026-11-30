@@ -25,6 +25,7 @@ adctools = ["numpy>=1.26,<3", "scipy>=1.11,<2", "adctoolbox==0.9.3"]
 
 [project.scripts]
 spiceowl = "spiceowl.cli.main:main"
+spiceowl-server = "spiceowl.server_cli:main"
 spiceowl-adctools = "spiceowl.adctools.__main__:main"
 
 [project.urls]

@@ -36,6 +36,10 @@ def parser():
     serve.add_argument("--allowed-origin", action="append", default=None, help="Additional allowed web origin(s) for CORS/token requests (repeatable).")
     serve.add_argument("--frame-ancestor", action="append", default=None, help="Explicit parent origin(s) permitted to embed the SpiceOwl UI in an iframe (repeatable).")
     serve.add_argument("--headless", action="store_true", help="Run silently as the local Connector for https://spiceowl-dev.github.io/spiceowl/ without promoting a second local web UI.")
+    srv_cmd = commands.add_parser("server", help="Run the persistent, authenticated SpiceOwl remote server (equivalent to spiceowl-server).")
+    srv_cmd.add_argument("--port", type=int, default=8765)
+    srv_cmd.add_argument("--reset-token", action="store_true", help="Generate a fresh persistent login token before starting.")
+    srv_cmd.add_argument("--demo", action="store_true", help="Seed synthetic demo runs idempotently on startup.")
     conn_cmd = commands.add_parser("connector", help="Install, wake, or check the headless local SpiceOwl Connector (spiceowl://) for the official github.io web app.")
     conn_sub = conn_cmd.add_subparsers(dest="conn_action", required=True)
     c_inst = conn_sub.add_parser("install", help="One-time user-level registration of spiceowl:// protocol and optional background autostart (no admin needed).")
@@ -365,6 +369,14 @@ def output(value):
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
+        if args.command == "server":
+            from spiceowl.server_cli import run_server
+            return run_server(
+                port=args.port,
+                data_dir=args.data_dir,
+                reset_token=bool(args.reset_token),
+                demo=bool(args.demo),
+            )
         if args.command == "next-action":
             from spiceowl.orchestrator import evaluate_next_action
             state = json.loads(Path(args.state_json).expanduser().read_text(encoding="utf-8"))
