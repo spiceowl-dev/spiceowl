@@ -28,6 +28,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -663,7 +664,7 @@ def start_server_daemon(
         )
 
     ready_port = None
-    deadline = time.monotonic() + 8.0
+    deadline = time.monotonic() + 15.0
     while time.monotonic() < deadline:
         rec_pid, rec_port = _read_server_markers(state_dir)
         if rec_pid == proc.pid and rec_port and rec_port > 0:
@@ -674,6 +675,13 @@ def start_server_daemon(
         if proc.poll() is not None:
             break
         time.sleep(0.2)
+
+    log_tail = None
+    if ready_port is None and log_path.is_file():
+        try:
+            log_tail = "\n".join(log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-20:])
+        except OSError:
+            pass
 
     return {
         "started": True,
@@ -686,6 +694,7 @@ def start_server_daemon(
         "token": token,
         "token_path": str(token_path),
         "log_path": str(log_path),
+        "log_tail": log_tail,
         "data_dir": str(state_dir),
         "jump_host": resolved_jump,
     }
@@ -715,7 +724,9 @@ def run_server(
             app.seed_demo()
         local_host_id = None
         if register_local_host:
-            rec = register_local_eda_host(app.hosts, probe=True)
+            # Register profile instantly before socket bind so HTTP /health comes up in <0.5s;
+            # run live probe/resources asynchronously after binding to avoid blocking startup.
+            rec = register_local_eda_host(app.hosts, probe=False)
             if isinstance(rec, dict):
                 local_host_id = rec.get("host_id")
 
@@ -750,6 +761,23 @@ def run_server(
         with server:
             bound_port = int(server.server_address[1])
             _write_server_markers(app.store.directory, pid=os.getpid(), port=bound_port)
+            stop_probe_evt = threading.Event()
+            if local_host_id:
+                def _bg_probe_local(hid: str) -> None:
+                    if stop_probe_evt.is_set() or getattr(app, "_closing", None) and app._closing.is_set():
+                        return
+                    try:
+                        app.hosts.probe(hid)
+                    except Exception:
+                        pass
+                    if stop_probe_evt.is_set() or getattr(app, "_closing", None) and app._closing.is_set():
+                        return
+                    try:
+                        app.hosts.resources(hid)
+                    except Exception:
+                        pass
+
+                threading.Thread(target=_bg_probe_local, args=(local_host_id,), daemon=True).start()
             hostname, username = _local_identity()
             lan_ips = detect_lan_ipv4()
             try:
@@ -787,6 +815,7 @@ def run_server(
             except KeyboardInterrupt:
                 pass
             finally:
+                stop_probe_evt.set()
                 _cleanup_server_markers(app.store.directory, pid=os.getpid())
     return 0
 

@@ -306,7 +306,7 @@ class TestRemoteSpiceOwlServer(unittest.TestCase):
             data_dir = Path(tmp) / "state"
             started = server_cli.start_server_daemon(port=0, data_dir=data_dir)
             try:
-                self.assertTrue(started["running"])
+                self.assertTrue(started["running"], msg=started)
                 self.assertGreater(int(started["port"]), 0)
                 st = server_cli.server_status(data_dir=data_dir)
                 self.assertTrue(st["running"])
@@ -568,11 +568,11 @@ class TestRemoteSpiceOwlServer(unittest.TestCase):
             started_a = server_cli.start_server_daemon(port=0, data_dir=user_a)
             started_b = None
             try:
-                self.assertTrue(started_a["running"])
+                self.assertTrue(started_a["running"], msg=started_a)
                 # Before user B starts, user B status MUST be False (never confuses A's daemon for B)
                 self.assertFalse(server_cli.server_status(data_dir=user_b)["running"])
                 started_b = server_cli.start_server_daemon(port=0, data_dir=user_b)
-                self.assertTrue(started_b["running"])
+                self.assertTrue(started_b["running"], msg=started_b)
                 self.assertNotEqual(started_a["port"], started_b["port"])
                 self.assertNotEqual(started_a["token"], started_b["token"])
                 self.assertNotEqual(started_a["pid"], started_b["pid"])
