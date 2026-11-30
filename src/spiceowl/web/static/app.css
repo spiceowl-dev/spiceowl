@@ -3796,3 +3796,6 @@ dialog .muted {
   font-weight:600;
   color:var(--muted);
 }
+a.home-alias-btn {
+  text-decoration:none;
+}

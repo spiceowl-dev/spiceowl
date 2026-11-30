@@ -21,6 +21,7 @@ import time
 
 from spiceowl._platform import (
     BoundedIOError,
+    IS_WINDOWS,
     communicate_bounded,
     popen_isolation_kwargs,
     resolve_ssh_executable,
@@ -30,6 +31,14 @@ from spiceowl._platform import (
 from spiceowl.domain.common import DomainError, utcnow
 from spiceowl.adapters.simulators.probes import parse_version, version_arguments
 from spiceowl.adapters.resources import empty_resources, parse_resource_sample
+
+
+LOCAL_SSH_TARGET = "spiceowl-local"
+
+
+def is_local_ssh_target(target: object) -> bool:
+    """Return True when ``target`` designates direct zero-SSH execution on this POSIX host."""
+    return not IS_WINDOWS and isinstance(target, str) and target == LOCAL_SSH_TARGET
 
 
 PROBE_TIMEOUT_SECONDS = 30.0
@@ -154,6 +163,8 @@ def _tool_script(nonce, profile, tool):
 
 
 def _ssh_argv(target, script, *, ssh_hostname=None):
+    if is_local_ssh_target(target) and ssh_hostname is None:
+        return ["/bin/sh", "-c", script]
     # The server's default shell may be csh. It receives one quoted, single-line
     # command; all assignments/control flow are interpreted by /bin/sh instead.
     remote = "exec /bin/sh -c " + shlex.quote(script)

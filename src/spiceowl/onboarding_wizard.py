@@ -21,6 +21,7 @@ import sys
 from pathlib import Path
 
 from spiceowl._platform import IS_WINDOWS, resolve_codex_executable, resolve_ssh_executable
+from spiceowl.adapters.executors.ssh import LOCAL_SSH_TARGET
 from spiceowl.agent_eval import compare_baselines
 from spiceowl.batch import DirectBatchManager
 from spiceowl.direct import DirectExecutionManager
@@ -283,7 +284,7 @@ def diagnose_local_environment(
     verified_hosts = [
         record for record in raw_hosts
         if (record.get("last_probe") or {}).get("identity", {}).get("verified")
-        and record.get("ssh_target") in alias_set
+        and (record.get("ssh_target") in alias_set or record.get("ssh_target") == LOCAL_SSH_TARGET)
     ]
     run_rows = dm.list()
     batch_rows = bm.list()
@@ -357,6 +358,7 @@ def diagnose_local_environment(
         "workspace": {
             "host_count": len(host_rows),
             "verified_host_count": len(verified_hosts),
+            "local_host_ids": [r["host_id"] for r in raw_hosts if r.get("ssh_target") == LOCAL_SSH_TARGET],
             "direct_run_count": len(run_rows),
             "batch_count": len(batch_rows),
             "has_demo_waveform": any(r.get("run_id") == "demo-psfbin-500c" for r in run_rows),

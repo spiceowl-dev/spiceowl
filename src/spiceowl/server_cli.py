@@ -1,14 +1,17 @@
-"""Zero-config remote SpiceOwl Server entry point (`spiceowl-server --port 8765`).
+"""Zero-config remote SpiceOwl Server entry point (`spiceowl-server`).
 
 Starts a persistent, authenticated SpiceOwl control plane on a Linux/EDA server
-so engineers can connect directly from any browser without installing anything
-on their personal computer:
-- Binds 0.0.0.0:<port> by default (reachable over LAN/VPN and via `ssh -L`).
+so engineers can connect from any browser without installing heavy local tools:
+- Binds 0.0.0.0:<port> by default (auto-falling back across loopback/LAN ports
+  if default 8765 is occupied on a shared server).
+- Auto-registers this POSIX host as a direct zero-SSH local EDA compute node
+  (`ssh_target="spiceowl-local"`) and probes its identity & resources on boot.
 - Serves the built-in SpiceOwl Web UI on `/` AND allows official external web
   origins (CORS + Authorization: Bearer / X-SpiceOwl-Token).
 - Auto-generates and persists an owner-private login token in
   `<data_dir>/server.token` (mode 0600) so restarts never break logins.
-- Enforces authentication on every `/api/*` and `/ssh/setup` endpoint.
+- Supports both direct foreground run (`spiceowl-server --port 8765`) and
+  daemon lifecycle subcommands (`start`, `stop`, `status`, `logs`, `token`).
 """
 
 from __future__ import annotations
@@ -18,18 +21,35 @@ import getpass
 import json
 import os
 from pathlib import Path
+import re
 import secrets
+import shutil
+import signal
 import socket
+import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
 
 from spiceowl import __version__
-from spiceowl._platform import chmod_private, default_state_dir
-from spiceowl.connector import describe_local_io_error
+from spiceowl._platform import IS_WINDOWS, chmod_private, default_state_dir, popen_isolation_kwargs
+from spiceowl.adapters.executors.ssh import LOCAL_SSH_TARGET
+from spiceowl.adapters.simulators.probes import validate_tool
+from spiceowl.connector import (
+    DEFAULT_CONNECTOR_PORT,
+    candidate_connector_ports,
+    describe_local_io_error,
+    is_port_bind_error,
+)
 from spiceowl.domain.common import DomainError
 from spiceowl.service import Controller
 
 
 TOKEN_FILENAME = "server.token"
+PID_FILENAME = "server.pid"
+PORT_FILENAME = "server.port"
+LOG_FILENAME = "server.log"
 MIN_TOKEN_LEN = 16
 MAX_TOKEN_LEN = 256
 
@@ -50,12 +70,7 @@ def _validate_token_value(raw: str) -> str:
 
 
 def ensure_server_token(data_dir: str | Path, *, reset: bool = False) -> tuple[str, Path, bool]:
-    """Load or create a persistent owner-private login token for `spiceowl-server`.
-
-    Returns ``(token, token_path, created_new)``.
-    If ``SPICEOWL_SERVER_TOKEN`` is set in the environment (and ``reset`` is
-    False), that value is used without modifying disk state.
-    """
+    """Load or create a persistent owner-private login token for `spiceowl-server`."""
     state_root = Path(data_dir).expanduser().resolve()
     state_root.mkdir(parents=True, exist_ok=True, mode=0o700)
     token_path = state_root / TOKEN_FILENAME
@@ -86,6 +101,120 @@ def ensure_server_token(data_dir: str | Path, *, reset: bool = False) -> tuple[s
     finally:
         temp_path.unlink(missing_ok=True)
     return new_token, token_path, True
+
+
+def _local_identity() -> tuple[str, str]:
+    """Match `/bin/hostname` and `/usr/bin/id -un` used by host verification probes."""
+    host = ""
+    user = ""
+    if not IS_WINDOWS:
+        for cmd, idx in (("/bin/hostname", 0), ("/usr/bin/id", 1)):
+            try:
+                args = [cmd] if idx == 0 else [cmd, "-un"]
+                res = subprocess.run(args, capture_output=True, text=True, timeout=3, check=False)
+                val = (res.stdout or "").strip()
+                if res.returncode == 0 and val:
+                    if idx == 0:
+                        host = val
+                    else:
+                        user = val
+            except (OSError, subprocess.SubprocessError):
+                pass
+    if not host:
+        try:
+            host = socket.gethostname() or "eda-server"
+        except OSError:
+            host = "eda-server"
+    if not user:
+        try:
+            user = getpass.getuser() or "user"
+        except Exception:
+            user = "user"
+    return host, user
+
+
+def discover_local_eda_tools() -> list[dict]:
+    """Find schema-valid local EDA executables on PATH (spectre / virtuoso / ngspice)."""
+    if IS_WINDOWS:
+        return []
+    found: list[dict] = []
+    for kind in ("spectre", "virtuoso", "ngspice"):
+        exe = shutil.which(kind)
+        if not exe:
+            continue
+        try:
+            cand = str(Path(exe))
+            found.append(validate_tool({"kind": kind, "executable": cand}))
+        except (DomainError, OSError):
+            continue
+    return found
+
+
+def register_local_eda_host(hosts, *, probe: bool = True) -> dict | None:
+    """Idempotently register and probe this POSIX server as a direct zero-SSH compute host."""
+    if IS_WINDOWS:
+        return None
+    hostname, username = _local_identity()
+    host_id = re.sub(r"[^A-Za-z0-9_-]", "-", hostname).strip("-") or "local-eda"
+    if not host_id[0].isalnum():
+        host_id = "h-" + host_id
+    host_id = host_id[:96]
+    tools = discover_local_eda_tools()
+
+    # Preserve existing local registration if already bound to this host/user.
+    for existing in hosts.store.list("host"):
+        if (
+            existing.get("ssh_target") == LOCAL_SSH_TARGET
+            and existing.get("expected_host") == hostname
+            and existing.get("expected_user") == username
+        ):
+            target_id = existing["host_id"]
+            if probe:
+                try:
+                    hosts.probe(target_id)
+                except Exception:
+                    pass
+                try:
+                    hosts.resources(target_id)
+                except Exception:
+                    pass
+            return hosts.inspect(target_id)
+
+    profile = {
+        "schema": "spiceowl.host.v1",
+        "host_id": host_id,
+        "label": f"{hostname} (本机算力)",
+        "ssh_target": LOCAL_SSH_TARGET,
+        "expected_host": hostname,
+        "expected_user": username,
+        "tools": tools,
+    }
+    try:
+        hosts.register(profile)
+    except DomainError as exc:
+        if exc.code != "conflict":
+            return None
+        alt_id = f"local-{host_id}"[:96]
+        profile["host_id"] = alt_id
+        try:
+            hosts.register(profile)
+            host_id = alt_id
+        except DomainError:
+            return None
+
+    if probe:
+        try:
+            hosts.probe(host_id)
+        except Exception:
+            pass
+        try:
+            hosts.resources(host_id)
+        except Exception:
+            pass
+    try:
+        return hosts.inspect(host_id)
+    except DomainError:
+        return None
 
 
 def detect_lan_ipv4() -> list[str]:
@@ -134,12 +263,15 @@ def format_startup_banner(
     lan_ips: list[str],
     hostname: str,
     username: str,
+    local_host_id: str | None = None,
 ) -> str:
     lines = [
         "============================================================",
         f"  SpiceOwl Server v{__version__} 已启动 (远程服务模式 / 零客户端下载)",
         "============================================================",
     ]
+    if local_host_id:
+        lines.append(f"  - 本机 EDA 算力已自动纳管：{local_host_id} (零 SSH 直跑)")
     if lan_ips:
         for ip in lan_ips[:3]:
             lines.append(f"  - 内网浏览器直连：http://{ip}:{port}")
@@ -156,38 +288,202 @@ def format_startup_banner(
     return "\n".join(lines)
 
 
-def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(
-        prog="spiceowl-server",
-        description="Run the persistent, authenticated SpiceOwl remote server (0.0.0.0, built-in Web UI, persistent login token).",
-    )
-    p.add_argument("--version", action="version", version=f"SpiceOwl Server {__version__}")
-    p.add_argument("--port", type=int, default=8765, help="TCP port to listen on (default: 8765).")
-    p.add_argument(
+def _probe_local_server(port: int, *, timeout: float = 0.8) -> dict | None:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{int(port)}/health", timeout=timeout) as resp:
+            if int(getattr(resp, "status", 0)) == 200:
+                data = json.loads(resp.read().decode("utf-8"))
+                if isinstance(data, dict) and data.get("ok") is True and data.get("product") == "spiceowl":
+                    return data
+    except (OSError, ValueError, urllib.error.URLError):
+        pass
+    return None
+
+
+def _write_server_markers(state_dir: Path, *, pid: int, port: int) -> None:
+    try:
+        (state_dir / PID_FILENAME).write_text(f"{int(pid)}\n", encoding="utf-8")
+        (state_dir / PORT_FILENAME).write_text(f"{int(port)}\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _cleanup_server_markers(state_dir: Path, *, pid: int) -> None:
+    pid_path = state_dir / PID_FILENAME
+    port_path = state_dir / PORT_FILENAME
+    try:
+        if pid_path.is_file() and pid_path.read_text(encoding="utf-8").strip() == str(int(pid)):
+            pid_path.unlink(missing_ok=True)
+            port_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _read_server_markers(state_dir: Path) -> tuple[int | None, int | None]:
+    pid, port = None, None
+    try:
+        p = state_dir / PID_FILENAME
+        if p.is_file():
+            pid = int(p.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        pid = None
+    try:
+        pf = state_dir / PORT_FILENAME
+        if pf.is_file():
+            port = int(pf.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        port = None
+    return pid, port
+
+
+def server_status(*, data_dir: str | Path | None = None, port: int | None = None) -> dict:
+    state_dir = Path(data_dir).expanduser().resolve() if data_dir is not None else default_state_dir("spiceowl")
+    pid, recorded_port = _read_server_markers(state_dir)
+    check_port = int(port) if port is not None else (recorded_port or DEFAULT_CONNECTOR_PORT)
+    health = _probe_local_server(check_port)
+    running = bool(health and health.get("server_mode") is True)
+    return {
+        "running": running,
+        "pid": pid if running else None,
+        "port": check_port if running else recorded_port,
+        "url": f"http://127.0.0.1:{check_port}" if running else None,
+        "token_path": str(state_dir / TOKEN_FILENAME),
+        "log_path": str(state_dir / LOG_FILENAME),
+        "data_dir": str(state_dir),
+        "health": health,
+    }
+
+
+def stop_server_daemon(*, data_dir: str | Path | None = None) -> dict:
+    state_dir = Path(data_dir).expanduser().resolve() if data_dir is not None else default_state_dir("spiceowl")
+    pid, recorded_port = _read_server_markers(state_dir)
+    stopped = False
+    if pid and pid > 0 and pid != os.getpid():
+        if IS_WINDOWS:
+            res = subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=5,
+            )
+            stopped = res.returncode == 0
+        else:
+            try:
+                os.kill(pid, signal.SIGTERM)
+                stopped = True
+            except OSError:
+                stopped = False
+    if stopped and recorded_port:
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline:
+            if not _probe_local_server(recorded_port, timeout=0.35):
+                break
+            time.sleep(0.15)
+    try:
+        (state_dir / PID_FILENAME).unlink(missing_ok=True)
+        (state_dir / PORT_FILENAME).unlink(missing_ok=True)
+    except OSError:
+        pass
+    return {"stopped": stopped, "pid": pid, "port": recorded_port, "data_dir": str(state_dir)}
+
+
+def start_server_daemon(
+    *,
+    port: int = DEFAULT_CONNECTOR_PORT,
+    data_dir: str | Path | None = None,
+    reset_token: bool = False,
+    demo: bool = False,
+) -> dict:
+    state_dir = Path(data_dir).expanduser().resolve() if data_dir is not None else default_state_dir("spiceowl")
+    state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+    current = server_status(data_dir=state_dir)
+    if current["running"] and not reset_token:
+        return current | {"already_running": True, "started": False}
+    if current["running"] and reset_token:
+        stop_server_daemon(data_dir=state_dir)
+
+    token, token_path, _ = ensure_server_token(state_dir, reset=reset_token)
+    log_path = state_dir / LOG_FILENAME
+
+    cmd = [
+        sys.executable,
+        "-m",
+        "spiceowl.server_cli",
+        "run",
+        "--port",
+        str(int(port)),
         "--data-dir",
-        default=str(default_state_dir("spiceowl")),
-        help="Persistent state directory for runs, hosts, and server.token.",
-    )
-    p.add_argument(
-        "--reset-token",
-        action="store_true",
-        help="Generate a fresh persistent login token before starting.",
-    )
-    p.add_argument(
-        "--demo",
-        action="store_true",
-        help="Seed synthetic demo runs idempotently on startup.",
-    )
-    return p
+        str(state_dir),
+    ]
+    if demo:
+        cmd.append("--demo")
+
+    env = dict(os.environ)
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    src_root = Path(__file__).resolve().parents[1]
+    if (src_root / "spiceowl" / "__init__.py").is_file():
+        existing_pp = env.get("PYTHONPATH", "")
+        if str(src_root) not in existing_pp.split(os.pathsep):
+            env["PYTHONPATH"] = str(src_root) + (os.pathsep + existing_pp if existing_pp else "")
+
+    kwargs = popen_isolation_kwargs()
+    if IS_WINDOWS:
+        no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if no_window:
+            kwargs["creationflags"] = int(kwargs.get("creationflags", 0)) | int(no_window)
+
+    with log_path.open("ab") as log_file:
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=log_file,
+            stderr=log_file,
+            env=env,
+            **kwargs,
+        )
+
+    ready_port = None
+    deadline = time.monotonic() + 8.0
+    while time.monotonic() < deadline:
+        _, rec_port = _read_server_markers(state_dir)
+        probe_port = rec_port or int(port)
+        if probe_port > 0:
+            h = _probe_local_server(probe_port, timeout=0.45)
+            if h and h.get("server_mode") is True:
+                ready_port = probe_port
+                break
+        if proc.poll() is not None:
+            break
+        time.sleep(0.2)
+
+    return {
+        "started": True,
+        "already_running": False,
+        "running": ready_port is not None,
+        "pid": proc.pid,
+        "port": ready_port,
+        "url": f"http://127.0.0.1:{ready_port}" if ready_port else None,
+        "lan_ips": detect_lan_ipv4(),
+        "token": token,
+        "token_path": str(token_path),
+        "log_path": str(log_path),
+        "data_dir": str(state_dir),
+    }
 
 
 def run_server(
     *,
-    port: int = 8765,
+    port: int = DEFAULT_CONNECTOR_PORT,
     data_dir: str | Path | None = None,
     reset_token: bool = False,
     demo: bool = False,
     bind_host: str = "0.0.0.0",
+    auto_fallback: bool = True,
+    register_local_host: bool = True,
 ) -> int:
     if not 0 <= int(port) <= 65535:
         raise DomainError("Port must be between 0 and 65535.")
@@ -199,23 +495,41 @@ def run_server(
     with Controller(state_dir, agent_mode="standalone") as app:
         if demo:
             app.seed_demo()
-        with make_server(
-            app,
-            int(port),
-            bind_host=bind_host,
-            auth_token=token,
-            remote_server=True,
-            enable_direct_exec=True,
-        ) as server:
+        local_host_id = None
+        if register_local_host:
+            rec = register_local_eda_host(app.hosts, probe=True)
+            if isinstance(rec, dict):
+                local_host_id = rec.get("host_id")
+
+        ports_to_try = (
+            candidate_connector_ports(int(port))
+            if (auto_fallback and int(port) == DEFAULT_CONNECTOR_PORT)
+            else (int(port),)
+        )
+        server = None
+        for idx, candidate_port in enumerate(ports_to_try):
+            try:
+                server = make_server(
+                    app,
+                    candidate_port,
+                    bind_host=bind_host,
+                    auth_token=token,
+                    remote_server=True,
+                    enable_direct_exec=True,
+                )
+                break
+            except OSError as exc:
+                if not is_port_bind_error(exc) or idx == len(ports_to_try) - 1:
+                    raise
+                _safe_print(
+                    f"[SpiceOwl Server] 端口 {candidate_port} 已被占用，自动尝试下一个空闲端口 {ports_to_try[idx + 1]}..."
+                )
+
+        assert server is not None
+        with server:
             bound_port = int(server.server_address[1])
-            try:
-                username = getpass.getuser()
-            except Exception:
-                username = "user"
-            try:
-                hostname = socket.gethostname() or "eda-server"
-            except OSError:
-                hostname = "eda-server"
+            _write_server_markers(app.store.directory, pid=os.getpid(), port=bound_port)
+            hostname, username = _local_identity()
             banner = format_startup_banner(
                 port=bound_port,
                 token=token,
@@ -224,29 +538,126 @@ def run_server(
                 lan_ips=detect_lan_ipv4(),
                 hostname=hostname,
                 username=username,
+                local_host_id=local_host_id,
             )
             _safe_print(banner)
             try:
                 server.serve_forever()
             except KeyboardInterrupt:
                 pass
+            finally:
+                _cleanup_server_markers(app.store.directory, pid=os.getpid())
     return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="spiceowl-server",
+        description="Run or manage the persistent, authenticated SpiceOwl remote server.",
+    )
+    p.add_argument("--version", action="version", version=f"SpiceOwl Server {__version__}")
+    p.add_argument("--port", type=int, default=DEFAULT_CONNECTOR_PORT, help="TCP port to listen on (default: 8765, auto-fallback if occupied).")
+    p.add_argument(
+        "--data-dir",
+        default=str(default_state_dir("spiceowl")),
+        help="Persistent state directory for runs, hosts, and server.token.",
+    )
+    p.add_argument("--reset-token", action="store_true", help="Generate a fresh persistent login token.")
+    p.add_argument("--demo", action="store_true", help="Seed synthetic demo runs idempotently on startup.")
+
+    sub = p.add_subparsers(dest="action")
+    for name, help_text in (
+        ("run", "Run SpiceOwl Server in the foreground."),
+        ("start", "Start SpiceOwl Server as a persistent background daemon."),
+        ("stop", "Stop the background SpiceOwl Server daemon."),
+        ("status", "Check whether SpiceOwl Server is running."),
+        ("logs", "Show the recent tail of server.log."),
+        ("token", "Print (or rotate with --reset) the persistent login token."),
+    ):
+        sp = sub.add_parser(name, help=help_text)
+        sp.add_argument("--data-dir", default=None, help="Override persistent state directory.")
+        if name in ("run", "start", "status"):
+            sp.add_argument("--port", type=int, default=None, help="TCP port (default: 8765).")
+        if name in ("run", "start"):
+            sp.add_argument("--reset-token", action="store_true", help="Rotate login token before starting.")
+            sp.add_argument("--demo", action="store_true", help="Seed synthetic demo runs.")
+        if name == "logs":
+            sp.add_argument("--lines", type=int, default=40, help="Number of trailing lines to show.")
+        if name == "token":
+            sp.add_argument("--reset", action="store_true", help="Generate and save a fresh login token.")
+    return p
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    action = args.action or "run"
+    data_dir = getattr(args, "data_dir", None) or str(default_state_dir("spiceowl"))
+    port = getattr(args, "port", None)
+    effective_port = DEFAULT_CONNECTOR_PORT if port is None else int(port)
+    reset_tok = bool(getattr(args, "reset_token", False) or getattr(args, "reset", False))
+    demo = bool(getattr(args, "demo", False))
     try:
-        return run_server(
-            port=args.port,
-            data_dir=args.data_dir,
-            reset_token=bool(args.reset_token),
-            demo=bool(args.demo),
-        )
+        if action == "run":
+            return run_server(
+                port=effective_port,
+                data_dir=data_dir,
+                reset_token=reset_tok,
+                demo=demo,
+            )
+        if action == "start":
+            res = start_server_daemon(
+                port=effective_port,
+                data_dir=data_dir,
+                reset_token=reset_tok,
+                demo=demo,
+            )
+            if res.get("running"):
+                hostname, username = _local_identity()
+                if res.get("token"):
+                    _safe_print(format_startup_banner(
+                        port=int(res["port"]),
+                        token=str(res["token"]),
+                        token_path=Path(str(res["token_path"])),
+                        data_dir=Path(str(res["data_dir"])),
+                        lan_ips=list(res.get("lan_ips") or detect_lan_ipv4()),
+                        hostname=hostname,
+                        username=username,
+                    ))
+                    _safe_print(f"  后台常驻已就绪 (PID {res['pid']})，日志：{res['log_path']}")
+                else:
+                    _safe_print(f"SpiceOwl Server 已在后台运行：http://127.0.0.1:{res['port']} (PID {res['pid']})")
+                return 0
+            _safe_print(json.dumps(res, indent=2, ensure_ascii=False))
+            return 1
+        if action == "stop":
+            res = stop_server_daemon(data_dir=data_dir)
+            _safe_print(json.dumps(res, indent=2, ensure_ascii=False))
+            return 0
+        if action == "status":
+            res = server_status(data_dir=data_dir, port=port)
+            _safe_print(json.dumps(res, indent=2, ensure_ascii=False))
+            return 0 if res["running"] else 1
+        if action == "logs":
+            log_path = Path(data_dir).expanduser().resolve() / LOG_FILENAME
+            if not log_path.is_file():
+                _safe_print(f"No server log yet at {log_path}")
+                return 0
+            lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            tail = lines[-max(1, int(args.lines)):]
+            _safe_print("\n".join(tail))
+            return 0
+        if action == "token":
+            tok, tok_path, rotated = ensure_server_token(data_dir, reset=reset_tok)
+            _safe_print(tok)
+            if rotated:
+                _safe_print(f"(已生成并保存至 {tok_path}，如后台服务正在运行请重启生效)")
+            return 0
+        return 0
     except (DomainError, OSError) as exc:
         if isinstance(exc, DomainError):
             error_obj = {"code": exc.code, "message": str(exc)}
         else:
-            error_obj = describe_local_io_error(exc, port=getattr(args, "port", None))
+            error_obj = describe_local_io_error(exc, port=effective_port)
         print(json.dumps({"error": error_obj}), file=sys.stderr)
         return 1
 

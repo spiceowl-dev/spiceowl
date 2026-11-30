@@ -25,6 +25,7 @@ import subprocess
 from typing import Any
 
 from spiceowl._platform import resolve_ssh_executable
+from spiceowl.adapters.executors.ssh import is_local_ssh_target
 from spiceowl.adapters.hosts import validate_host_profile
 from spiceowl.adapters.resources import parse_resource_sample
 from spiceowl.domain.common import DomainError, utcnow
@@ -471,24 +472,27 @@ def parse_lmstat_output(lines: list[str]) -> dict[str, Any]:
 
 
 def _run_ssh_live_probe(profile: dict, script_bytes: bytes, *, timeout: int = LIVE_PROBE_TIMEOUT_SECONDS) -> tuple[int, str, str]:
-    ssh_exe = resolve_ssh_executable()
-    argv = [
-        ssh_exe,
-        "-o", "BatchMode=yes",
-        "-o", "StrictHostKeyChecking=yes",
-        "-o", "UpdateHostKeys=no",
-        "-o", "ForwardAgent=no",
-        "-o", "ClearAllForwardings=yes",
-        "-o", "RequestTTY=no",
-        "-o", "ConnectTimeout=5",
-        "-o", "ServerAliveInterval=4",
-        "-o", "ServerAliveCountMax=2",
-        "-o", "ControlMaster=no",
-        "-o", "ControlPath=none",
-    ]
-    if profile.get("ssh_hostname"):
-        argv.extend(["-o", f"Hostname={profile['ssh_hostname']}"])
-    argv.extend(["--", profile["ssh_target"], "/bin/sh -s"])
+    if is_local_ssh_target(profile.get("ssh_target")) and not profile.get("ssh_hostname"):
+        argv = ["/bin/sh", "-s"]
+    else:
+        ssh_exe = resolve_ssh_executable()
+        argv = [
+            ssh_exe,
+            "-o", "BatchMode=yes",
+            "-o", "StrictHostKeyChecking=yes",
+            "-o", "UpdateHostKeys=no",
+            "-o", "ForwardAgent=no",
+            "-o", "ClearAllForwardings=yes",
+            "-o", "RequestTTY=no",
+            "-o", "ConnectTimeout=5",
+            "-o", "ServerAliveInterval=4",
+            "-o", "ServerAliveCountMax=2",
+            "-o", "ControlMaster=no",
+            "-o", "ControlPath=none",
+        ]
+        if profile.get("ssh_hostname"):
+            argv.extend(["-o", f"Hostname={profile['ssh_hostname']}"])
+        argv.extend(["--", profile["ssh_target"], "/bin/sh -s"])
     proc = subprocess.run(
         argv,
         input=script_bytes,

@@ -2,16 +2,24 @@
 
 from __future__ import annotations
 
+import errno
 import http.client
+import importlib.util
 import json
 import os
 from pathlib import Path
+import tarfile
 import tempfile
 import threading
 import unittest
 from unittest.mock import patch
 
-from spiceowl import server_cli
+from spiceowl import remote_client, server_cli
+from spiceowl._platform import IS_WINDOWS
+from spiceowl.adapters.executors import ssh as ssh_exec
+from spiceowl.hosts import HostRegistry
+from spiceowl.onboarding import ssh_import
+from spiceowl.onboarding_wizard import diagnose_local_environment
 from spiceowl.service import Controller
 from spiceowl.web.server import make_server
 
@@ -197,6 +205,129 @@ class TestRemoteSpiceOwlServer(unittest.TestCase):
             server_cli._safe_print(banner)
         ascii_out.flush()
         self.assertIn(b"spw_sample_token_1234567890", raw_buf.getvalue())
+
+    @unittest.skipIf(IS_WINDOWS, "Local POSIX /bin/sh transport applies on Linux/macOS servers")
+    def test_local_eda_transport_auto_registration_and_zero_ssh_browse(self) -> None:
+        self.assertEqual(ssh_exec._ssh_argv(ssh_exec.LOCAL_SSH_TARGET, "echo hi"), ["/bin/sh", "-c", "echo hi"])
+        self.assertEqual(ssh_import._build_ssh_argv(ssh_exec.LOCAL_SSH_TARGET), ["/bin/sh", "-s"])
+
+        with tempfile.TemporaryDirectory(prefix="spiceowl-local-eda-") as tmp:
+            root = Path(tmp)
+            hosts = HostRegistry(root)
+            rec = server_cli.register_local_eda_host(hosts, probe=True)
+            self.assertIsNotNone(rec)
+            self.assertEqual(rec["ssh_target"], ssh_exec.LOCAL_SSH_TARGET)
+            self.assertTrue((rec.get("last_probe") or {}).get("identity", {}).get("verified"))
+
+            # Idempotent re-registration reuses the same local host without conflict
+            rec2 = server_cli.register_local_eda_host(hosts, probe=False)
+            self.assertEqual(rec2["host_id"], rec["host_id"])
+
+            # Onboarding wizard surfaces local host in verified_host_count & local_host_ids
+            env = diagnose_local_environment(root, hosts=hosts, ssh_config_path=root / "missing-ssh-config")
+            self.assertIn(rec["host_id"], env["workspace"]["local_host_ids"])
+            self.assertGreaterEqual(env["workspace"]["verified_host_count"], 1)
+
+            # Library Manager remote browse runs locally with zero SSH
+            sample_dir = root / "circuits"
+            sample_dir.mkdir()
+            (sample_dir / "inv_tb.scs").write_text("simulator lang=spectre\n", encoding="utf-8")
+            listing = ssh_import.browse_remote_netlists(ssh_exec.LOCAL_SSH_TARGET, path=str(sample_dir))
+            names = [item["name"] for item in listing.get("entries", [])]
+            self.assertIn("inv_tb.scs", names)
+
+    def test_thin_remote_client_profiles_tunnel_argv_and_api_discovery(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="spiceowl-thin-cli-") as tmp:
+            reg_path = Path(tmp) / "servers.json"
+            token = "spw_thin_client_test_token_123456"
+
+            added = remote_client.add_server_profile(
+                "lab-eda",
+                ssh_target="alice@10.20.30.40",
+                jump_host="alice@10.0.0.1",
+                remote_port=18765,
+                token=token,
+                legacy_rsa=True,
+                registry_path=reg_path,
+            )
+            self.assertEqual(added["default"], "lab-eda")
+            self.assertTrue(added["profile"]["has_token"])
+            self.assertNotIn(token, added["profile"]["token"])
+
+            # Verify jump_direct (1-hop) and proxy_jump (2-hop) tunnel argv
+            prof = remote_client.resolve_profile("lab-eda", registry_path=reg_path)
+            argv_1hop = remote_client.build_ssh_tunnel_argv(prof, 54321, ssh_executable="ssh")
+            self.assertIn("HostKeyAlgorithms=+ssh-rsa", argv_1hop)
+            self.assertIn("127.0.0.1:54321:10.20.30.40:18765", argv_1hop)
+            self.assertEqual(argv_1hop[-1], "alice@10.0.0.1")
+
+            prof_2hop = dict(prof, tunnel_mode="proxy_jump")
+            argv_2hop = remote_client.build_ssh_tunnel_argv(prof_2hop, 54321, ssh_executable="ssh")
+            self.assertTrue(any(arg.startswith("ProxyCommand=") and "ssh-rsa" in arg for arg in argv_2hop))
+            self.assertIn("127.0.0.1:54321:127.0.0.1:18765", argv_2hop)
+            self.assertEqual(argv_2hop[-1], "alice@10.20.30.40")
+
+            # Ephemeral port picker returns a free non-privileged port
+            ephemeral = remote_client.pick_free_loopback_port()
+            self.assertGreater(ephemeral, 1024)
+
+            # Live discovery sync & thin API call against a real remote_server instance
+            ctrl = Controller(tmp, agent_mode="standalone")
+            srv = make_server(ctrl, port=0, bind_host="127.0.0.1", auth_token=token, remote_server=True)
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                port = srv.server_address[1]
+                base_url = f"http://127.0.0.1:{port}"
+                remote_client.add_server_profile(
+                    "direct-lab",
+                    url=base_url,
+                    token=token,
+                    registry_path=reg_path,
+                )
+                disc = remote_client.sync_discovery("direct-lab", registry_path=reg_path)
+                self.assertEqual(disc["api_version"], "1.0")
+                self.assertIn("direct.runs.submit", disc["endpoints"])
+                state = remote_client.call_remote_api(base_url, "GET", "/api/state", token=token)
+                self.assertTrue(state["server_mode"])
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                ctrl.close()
+
+            removed = remote_client.remove_server_profile("direct-lab", registry_path=reg_path)
+            self.assertTrue(removed["removed"])
+
+    @unittest.skipIf(IS_WINDOWS, "Daemon lifecycle smoke test targets POSIX Linux/macOS servers")
+    def test_server_daemon_start_status_stop_and_bundle_builder(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="spiceowl-daemon-") as tmp:
+            data_dir = Path(tmp) / "state"
+            started = server_cli.start_server_daemon(port=0, data_dir=data_dir)
+            try:
+                self.assertTrue(started["running"])
+                self.assertGreater(int(started["port"]), 0)
+                st = server_cli.server_status(data_dir=data_dir)
+                self.assertTrue(st["running"])
+                self.assertEqual(st["port"], started["port"])
+            finally:
+                stopped = server_cli.stop_server_daemon(data_dir=data_dir)
+            self.assertTrue(stopped["stopped"])
+            self.assertFalse(server_cli.server_status(data_dir=data_dir)["running"])
+
+            # Verify formal server bundle script produces a clean <1.5 MiB tarball
+            bundle_script = Path(__file__).resolve().parents[1] / "scripts" / "build_server_bundle.py"
+            spec = importlib.util.spec_from_file_location("build_server_bundle_test", bundle_script)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            out_tar = Path(tmp) / "spiceowl-server-lite.tar.gz"
+            info = mod.build_bundle(out_tar)
+            self.assertTrue(out_tar.is_file())
+            self.assertLess(info["compressed_bytes"], 1_500_000)
+            with tarfile.open(out_tar, "r:gz") as tf:
+                names = tf.getnames()
+            self.assertIn("spiceowl-server-lite/start-server.sh", names)
+            self.assertIn("spiceowl-server-lite/src/spiceowl/server_cli.py", names)
+            self.assertFalse(any("__pycache__" in n or "demo-poster-" in n for n in names))
 
 
 if __name__ == "__main__":

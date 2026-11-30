@@ -22,7 +22,7 @@ import secrets
 import subprocess
 from typing import Any
 
-from spiceowl.adapters.executors.ssh import resolve_ssh_executable
+from spiceowl.adapters.executors.ssh import is_local_ssh_target, resolve_ssh_executable
 from spiceowl.domain.common import DomainError
 from spiceowl.onboarding.virtuoso_rnl import REMOTE_OA_DUMP_SKILL, inject_rnl_geometry
 
@@ -1825,6 +1825,8 @@ print(json.dumps(result, ensure_ascii=False))
 
 
 def _build_ssh_argv(ssh_target: str, ssh_config: str | Path | None = None, *, ssh_hostname: str | None = None) -> list[str]:
+    if is_local_ssh_target(ssh_target) and not ssh_hostname:
+        return ["/bin/sh", "-s"]
     argv = [resolve_ssh_executable(), "-T"]
     if ssh_config:
         cfg = Path(ssh_config)

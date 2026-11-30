@@ -527,6 +527,23 @@ const isPublicDemo = () => isHostedPages() && !isConnectorLive();
 const isServerLoginPending = () => !isHostedPages() && serverAuthState.required && !serverAuthState.authenticated;
 
 function loadSavedServerToken() {
+  // Support one-time `#token=spw_...` auto-login from `spiceowl open` and wipe hash immediately
+  try {
+    const rawHash = String(location.hash || '');
+    const m = rawHash.match(/(?:^#|&)token=([^&]+)/);
+    if (m && m[1]) {
+      const hashToken = decodeURIComponent(m[1]).trim();
+      const cleanedHash = rawHash
+        .replace(/(?:^#|&)token=[^&]+/, m[0].startsWith('#') ? '#' : '')
+        .replace(/^#&/, '#');
+      const finalHash = cleanedHash === '#' || !cleanedHash ? '#quickstart' : cleanedHash;
+      history.replaceState(null, '', location.pathname + (location.search || '') + finalHash);
+      if (hashToken) {
+        saveServerToken(hashToken, false);
+        return hashToken;
+      }
+    }
+  } catch { /* ignore */ }
   try {
     const sess = sessionStorage.getItem(SERVER_TOKEN_KEY);
     if (sess) {
@@ -1269,10 +1286,12 @@ function applySshAliasToDraft(aliasObj) {
 
 function quickstartPage() {
   const pub = isPublicDemo();
+  const isRemoteServerView = !pub && (state?.server_mode === true || connectorState.mode === 'remote_server');
   const codexConnected = !pub && Boolean(codexPanelState.status?.connected);
   const st = wizardState.status;
   const aliases = st?.ssh_aliases || [];
   const hosts = st?.workspace?.hosts || state.hosts || [];
+  const localHostIdSet = new Set(st?.workspace?.local_host_ids || []);
   const isAliasVerified = a => {
     if (a.verified === true) return true;
     const norm = String(a.alias || '').replace(/[^A-Za-z0-9_-]/g, '-');
@@ -1283,6 +1302,9 @@ function quickstartPage() {
     ));
   };
   const verifiedAliasCount = pub ? 0 : aliases.filter(isAliasVerified).length;
+  const verifiedHosts = pub ? [] : hosts.filter(h => h.last_probe?.identity?.verified);
+  const localVerifiedHosts = verifiedHosts.filter(h => localHostIdSet.has(h.host_id) || String(h.label || '').includes('本机算力'));
+  const totalVerifiedHosts = Math.max(verifiedAliasCount, verifiedHosts.length);
 
   const codexNeedsRecovery = !pub && Boolean(codexPanelState.status?.recovery_required);
   const codexStatusTag = codexConnected
@@ -1303,7 +1325,31 @@ function quickstartPage() {
         : `<button type="button" class="button primary" data-action="codex-inspect-recovery" ${codexPanelState.busy ? 'disabled' : ''}>检查中断详情并解锁 Codex</button>`}</div>`
     : `<button type="button" class="button primary" data-action="home-connect-codex" ${codexPanelState.busy ? 'disabled' : ''}>${codexPanelState.busy ? '正在连接 Codex…' : '一键连接 Codex'}</button>`;
 
-  const agentSection = `
+  const agentSection = isRemoteServerView ? `
+    <section class="home-section" aria-label="服务端守夜与外部 Agent 接入">
+      <div class="home-section-head">
+        <h2><span class="home-step-num">1</span> 服务端夜间守夜与 AI Agent 接入</h2>
+        <span class="home-status-tag ready">● L1 确定性守夜 24h 在线（合盖不断）</span>
+      </div>
+      <div class="home-agent-grid">
+        <article class="home-agent-card featured is-connected">
+          <div>
+            <div class="home-agent-top"><span class="home-agent-icon" aria-hidden="true">☾</span><span class="home-status-tag ready">● 服务端常驻</span></div>
+            <h3>夜间自治守夜（无需联网）</h3>
+            <p>当前 SpiceOwl Server 常驻在 EDA 算力机上：电脑合盖后照常盯守队列，遇 OOM 自动扩容重提、FlexLM 退避并自动回收波形。</p>
+          </div>
+          <a class="button primary" href="#direct">进入仿真与夜间值守 →</a>
+        </article>
+        <article class="home-agent-card">
+          <div>
+            <div class="home-agent-top"><span class="home-agent-icon" aria-hidden="true">✧</span><span class="home-status-tag">复用个人订阅</span></div>
+            <h3>本机 Codex / Claude 接入</h3>
+            <p>算力机保持离线安全；在你个人电脑的 Codex / Claude Code 中用轻量命令 <code>spiceowl remote api GET /api/direct/runs</code> 即可按标准 API 读取状态并复用订阅。</p>
+          </div>
+          <a class="button secondary" href="#overview">查看仿真总览与报告 →</a>
+        </article>
+      </div>
+    </section>` : `
     <section class="home-section" aria-label="连接 AI Agent">
       <div class="home-section-head">
         <h2><span class="home-step-num">1</span> 连接你的 AI Agent</h2>
@@ -1370,22 +1416,28 @@ function quickstartPage() {
       : wizardState.lastProbe?.error
       ? `<div class="wf-mode-banner preview">${chip('未通过', 'red')}<span>${escape(wizardState.lastProbe.error.message || '请核对 SSH 别名与免密配置。')}</span></div>`
       : '';
-    serverInner = wizardState.loading && !wizardState.loaded && !aliases.length
-      ? `<div class="home-server-row"><div class="home-server-copy"><h3>正在识别本机 SSH 服务器…</h3><p>正在读取你的 <code>~/.ssh/config</code> 与已保存的服务器列表。</p></div></div>`
-      : aliases.length
+    const localHostChips = localVerifiedHosts.map(h => {
+      const toolKinds = (h.tools || []).map(t => t.kind).filter(Boolean);
+      const toolText = toolKinds.length ? `本机直跑 · ${toolKinds.join('/')}` : '本机直跑 · 零 SSH';
+      return `<a class="home-alias-btn verified" href="#direct" title="当前服务端所在算力机已自动纳管，点击直接进入仿真"><span>✓ ${escape(h.label || h.host_id)}</span><small>${escape(toolText)}</small></a>`;
+    }).join('');
+    const hasAnyReady = aliases.length > 0 || localVerifiedHosts.length > 0;
+    serverInner = wizardState.loading && !wizardState.loaded && !hasAnyReady
+      ? `<div class="home-server-row"><div class="home-server-copy"><h3>正在识别 EDA 仿真服务器…</h3><p>正在读取当前算力机与已保存的服务器列表。</p></div></div>`
+      : hasAnyReady
       ? `
       <div class="home-server-row">
         <div class="home-server-copy">
-          <h3>${verifiedAliasCount ? `已就绪 ${verifiedAliasCount} 台 EDA 服务器` : `已发现 ${aliases.length} 个 SSH 服务器，点一下直接连通`}</h3>
-          <p>${verifiedAliasCount ? '绿色为已连接，再点一下可断开连接（保留 SSH 配置）；未连接点一下即连，新增或编辑点右侧配置向导。' : '点击下方任意服务器即可自动识别主机与仿真器并完成连通（无需填写复杂表单）。'}</p>
+          <h3>${totalVerifiedHosts ? `已就绪 ${totalVerifiedHosts} 台 EDA 服务器` : `已发现 ${aliases.length} 个 SSH 服务器，点一下直接连通`}</h3>
+          <p>${localVerifiedHosts.length ? '当前服务器已作为本机算力节点自动纳管（零 SSH 直接浏览电路库、跑仿真、读波形）；如需顺带纳管同机房其他服务器，点右侧添加内网 SSH。' : (verifiedAliasCount ? '绿色为已连接，再点一下可断开连接（保留 SSH 配置）；未连接点一下即连，新增或编辑点右侧配置向导。' : '点击下方任意服务器即可自动识别主机与仿真器并完成连通（无需填写复杂表单）。')}</p>
         </div>
         <div class="direct-actions">
-          <button type="button" class="button primary small" data-action="open-ssh-setup-wizard">+ 配置新服务器 ↗</button>
+          <button type="button" class="button primary small" data-action="open-ssh-setup-wizard">+ 添加其他服务器 (SSH) ↗</button>
           <button type="button" class="button secondary small" data-action="wizard-refresh" ${wizardState.loading ? 'disabled' : ''}>刷新</button>
           <a class="button secondary small" href="#hosts">服务器池 →</a>
         </div>
       </div>
-      <div class="home-alias-list">${aliasChips}</div>
+      <div class="home-alias-list">${localHostChips}${aliasChips}</div>
       ${statusBanner}
       <details class="home-advanced" ${wizardState.firstSim?.run ? 'open' : ''}>
         <summary>进阶：跑一条零 PDK 烟雾仿真测试 / 高级手动配置</summary>
@@ -1408,8 +1460,8 @@ function quickstartPage() {
   const serverSection = `
     <section class="home-section" aria-label="连接 EDA 服务器">
       <div class="home-section-head">
-        <h2><span class="home-step-num">2</span> 连接你的 EDA 仿真服务器</h2>
-        <span class="home-status-tag ${verifiedAliasCount ? 'ready' : ''}">${verifiedAliasCount ? `● ${verifiedAliasCount} 台已验证` : '复用本机 OpenSSH · 零密钥上云'}</span>
+        <h2><span class="home-step-num">2</span> ${isRemoteServerView ? '已纳管的 EDA 仿真服务器池' : '连接你的 EDA 仿真服务器'}</h2>
+        <span class="home-status-tag ${totalVerifiedHosts ? 'ready' : ''}">${totalVerifiedHosts ? `● ${totalVerifiedHosts} 台已验证` : '复用本机 OpenSSH · 零密钥上云'}</span>
       </div>
       <div class="home-server-card">${serverInner}</div>
     </section>`;
@@ -1418,12 +1470,12 @@ function quickstartPage() {
     <section class="home-section" aria-label="下一步">
       <div class="home-section-head">
         <h2><span class="home-step-num">3</span> 下一步</h2>
-        <span class="home-status-tag ${verifiedAliasCount ? 'ready' : ''}">${verifiedAliasCount ? `已连接 ${verifiedAliasCount} 台服务器` : '连接服务器后即可查看实时资源'}</span>
+        <span class="home-status-tag ${totalVerifiedHosts ? 'ready' : ''}">${totalVerifiedHosts ? `已就绪 ${totalVerifiedHosts} 台服务器` : '连接服务器后即可查看实时资源'}</span>
       </div>
       <div class="home-next-card">
         <div class="home-server-copy">
           <h3>查看服务器池资源情况</h3>
-          <p>${verifiedAliasCount ? `前往下一页查看当前已连接的 ${verifiedAliasCount} 台服务器的 CPU、内存、磁盘占用，以及正在运行的仿真情况。` : '前往下一页查看所有已连接服务器的 CPU、内存、磁盘占用，以及当前正在运行的仿真情况。'}</p>
+          <p>${totalVerifiedHosts ? `前往下一页查看当前已就绪的 ${totalVerifiedHosts} 台服务器的 CPU、内存、磁盘占用，以及正在运行的仿真情况。` : '前往下一页查看所有已连接服务器的 CPU、内存、磁盘占用，以及当前正在运行的仿真情况。'}</p>
         </div>
         <a class="button primary" href="#hosts" data-action="home-next-hosts">查看服务器池资源 →</a>
       </div>
