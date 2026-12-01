@@ -502,7 +502,7 @@ class TestCircuitGitEntryContractAndHttp(unittest.TestCase):
             "support_files": {"sub/block.scs": "subckt b a\nends b\n"},
             "simulator": "spectre",
             "source_commit": "a" * 40,
-            "return_url": "https://circuitgit-dev.github.io/ChipDock/",
+            "return_url": "https://chipdock-dev.github.io/ChipDock/",
         })
         self.assertEqual(valid["file_name"], "TB_PIPE_TOP.scs")
         self.assertEqual(list(valid["support_files"].keys()), ["sub/block.scs"])

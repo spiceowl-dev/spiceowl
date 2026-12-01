@@ -59,7 +59,7 @@ SpiceOwl is a web-first simulation management workbench natively supporting **ma
 - Walks through the complete simulation workflow in a side-by-side editorial layout: **left column** explains the capability boundary and design philosophy, while **right column** streams the real-cluster hands-on demonstration video on demand (zero video bandwidth consumed until clicked).
 - The circuit-opening stage includes an interactive dual-path switcher pairing **AI Fuzzy Search (04a)** and **Read-Only Web Library Manager (04b)**, culminating in the scientific redlines and self-evolving `night_watch.py` rule demo.
 
-**Optional design integration:** [ChipDock (formerly CircuitGit) — Git-native, AI-ready IC schematic, waveform, and simulation workbench](https://circuitgit-dev.github.io/ChipDock/workflow/index.html). Its showcase explains how a design workbench can embed SpiceOwl's tools alongside local circuit editing, Git history, and testbench CI without starting a second Agent.
+**Optional design integration:** [ChipDock (formerly CircuitGit) — Git-native, AI-ready IC schematic, waveform, and simulation workbench](https://chipdock-dev.github.io/ChipDock/workflow/index.html). Its showcase explains how a design workbench can embed SpiceOwl's tools alongside local circuit editing, Git history, and testbench CI without starting a second Agent.
 
 ## Try the workbench
 

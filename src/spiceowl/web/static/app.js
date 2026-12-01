@@ -411,7 +411,6 @@ function isTrustedCircuitGitOrigin(origin) {
   const s = String(origin || '').trim();
   if (!s) return false;
   return s === window.location.origin
-    || s === 'https://circuitgit-dev.github.io'
     || s === 'https://chipdock-dev.github.io'
     || /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/i.test(s);
 }
@@ -925,7 +924,7 @@ function isValidStoredConnectorUrl(raw) {
   }
 }
 const demoRepository = 'https://github.com/spiceowl-dev/spiceowl';
-const circuitGitEntry = 'https://circuitgit-dev.github.io/ChipDock/';
+const circuitGitEntry = 'https://chipdock-dev.github.io/ChipDock/';
 function demoSource() {
   const metadata = window.SpiceOwlDemo?.metadata || {};
   const branch = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,120}$/.test(metadata.source_branch || '') ? metadata.source_branch : 'main';
