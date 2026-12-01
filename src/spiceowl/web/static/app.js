@@ -403,7 +403,7 @@ function applyCircuitGitEntry(entry, {silent = false} = {}) {
   }
   const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(8, 14);
   directDraft.run_key = `${makeSafeRunKeyPrefix(simSourceState.cellName || simSourceState.fileName)}-${stamp}`;
-  if (!silent) toast(`已直接复用 CircuitGit 项目入口：${simSourceState.cellName || simSourceState.projectName || simSourceState.fileName}`);
+  if (!silent) toast(`已直接复用 ChipDock 项目入口：${simSourceState.cellName || simSourceState.projectName || simSourceState.fileName}`);
   return true;
 }
 
@@ -412,6 +412,7 @@ function isTrustedCircuitGitOrigin(origin) {
   if (!s) return false;
   return s === window.location.origin
     || s === 'https://circuitgit-dev.github.io'
+    || s === 'https://chipdock-dev.github.io'
     || /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/i.test(s);
 }
 
@@ -924,7 +925,7 @@ function isValidStoredConnectorUrl(raw) {
   }
 }
 const demoRepository = 'https://github.com/spiceowl-dev/spiceowl';
-const circuitGitEntry = 'https://circuitgit-dev.github.io/CircuitGit/';
+const circuitGitEntry = 'https://circuitgit-dev.github.io/ChipDock/';
 function demoSource() {
   const metadata = window.SpiceOwlDemo?.metadata || {};
   const branch = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,120}$/.test(metadata.source_branch || '') ? metadata.source_branch : 'main';
@@ -1996,22 +1997,22 @@ function quickstartPage() {
         </article>
       </div>
     </section>` : isEmbeddedCircuitGit ? `
-    <section class="home-section" aria-label="CircuitGit 统一 AI 助手" data-agent-channel="circuitgit" data-agent-mode="embedded_in_circuitgit">
+    <section class="home-section" aria-label="ChipDock 统一 AI 助手" data-agent-channel="circuitgit" data-agent-mode="embedded_in_circuitgit">
       <div class="home-section-head">
-        <h2><span class="home-step-num">1</span> CircuitGit 统一 AI 助手</h2>
+        <h2><span class="home-step-num">1</span> ChipDock 统一 AI 助手</h2>
         <span class="home-status-tag ready">● 单一 AI 通道 · 不重复启动第二个 Agent</span>
       </div>
       <div class="home-agent-grid">
         <article class="home-agent-card featured is-connected">
           <div>
-            <div class="home-agent-top"><span class="home-agent-icon" aria-hidden="true">◉</span><span class="home-status-tag ready">● 由 CircuitGit 统一承载</span></div>
-            <h3>CircuitGit 统一 AI（ACP / MCP）</h3>
-            <p>所有 AI 对话（Codex · Claude · Gemini · DeepSeek · Cursor · OpenCode · Kimi）与仿真工具调用均通过 CircuitGit 唯一 AI 窗口与统一 MCP 入口完成，SpiceOwl 专注算力池、仿真执行、波形与夜间守夜。</p>
+            <div class="home-agent-top"><span class="home-agent-icon" aria-hidden="true">◉</span><span class="home-status-tag ready">● 由 ChipDock 统一承载</span></div>
+            <h3>ChipDock 统一 AI（ACP / MCP）</h3>
+            <p>所有 AI 对话（Codex · Claude · Gemini · DeepSeek · Cursor · OpenCode · Kimi）与仿真工具调用均通过 ChipDock 唯一 AI 窗口与统一 MCP 入口完成，SpiceOwl 专注算力池、仿真执行、波形与夜间守夜。</p>
           </div>
           <div class="direct-actions">
             ${isCircuitGitEmbedded()
-              ? '<button type="button" class="button primary" data-action="circuitgit-ask-agent" data-prompt="请结合当前 SpiceOwl 仿真上下文，协助我检查服务器池、配置并提交仿真。">✧ 在 CircuitGit AI 中继续</button>'
-              : `<a class="button primary" href="${circuitGitEntry}" target="_blank" rel="noopener noreferrer">前往 CircuitGit ↗</a>`}
+              ? '<button type="button" class="button primary" data-action="circuitgit-ask-agent" data-prompt="请结合当前 SpiceOwl 仿真上下文，协助我检查服务器池、配置并提交仿真。">✧ 在 ChipDock AI 中继续</button>'
+              : `<a class="button primary" href="${circuitGitEntry}" target="_blank" rel="noopener noreferrer">前往 ChipDock ↗</a>`}
             <a class="button secondary" href="#direct">进入仿真与夜间值守 →</a>
           </div>
         </article>
@@ -2035,10 +2036,10 @@ function quickstartPage() {
         <article class="home-agent-card">
           <div>
             <div class="home-agent-top"><span class="home-agent-icon" aria-hidden="true">◉</span><span class="home-status-tag">协同模式</span></div>
-            <h3>CircuitGit</h3>
+            <h3>ChipDock</h3>
             <p>与原理图和 Git 共用同一条 Agent 对话窗口，不重复启动第二个助手。</p>
           </div>
-          <a class="button secondary" href="${circuitGitEntry}" target="_blank" rel="noopener noreferrer">前往 CircuitGit ↗</a>
+          <a class="button secondary" href="${circuitGitEntry}" target="_blank" rel="noopener noreferrer">前往 ChipDock ↗</a>
         </article>
       </div>
     </section>`;
@@ -3889,14 +3890,14 @@ function directAgentSetupPanel(hostsList) {
       </form>`}
     </section>` : `
     <section class="sim-agent-card" data-sim-agent-mode="circuitgit">
-      <div class="sim-card-head"><h2>✧ CircuitGit 协同 Agent</h2>${chip('已复用 CircuitGit 对话', 'green')}</div>
-      <p class="subtle-note">当前已由 CircuitGit 统一托管项目与 AI 助手（Codex / ACP）对话，不再重复启动第二个 Agent。点击下方可携带当前仿真上下文直接回到 CircuitGit AI 面板。</p>
+      <div class="sim-card-head"><h2>✧ ChipDock 协同 Agent</h2>${chip('已复用 ChipDock 对话', 'green')}</div>
+      <p class="subtle-note">当前已由 ChipDock 统一托管项目与 AI 助手（Codex / ACP）对话，不再重复启动第二个 Agent。点击下方可携带当前仿真上下文直接回到 ChipDock AI 面板。</p>
       <div class="direct-actions" style="flex-wrap:wrap">
         ${isCircuitGitEmbedded()
-          ? `<button type="button" class="button primary small" data-action="circuitgit-ask-agent" data-prompt="请结合当前 SpiceOwl 仿真上下文，帮我检查配置并准备提交仿真。">✧ 在 CircuitGit AI 中继续</button>
+          ? `<button type="button" class="button primary small" data-action="circuitgit-ask-agent" data-prompt="请结合当前 SpiceOwl 仿真上下文，帮我检查配置并准备提交仿真。">✧ 在 ChipDock AI 中继续</button>
              <button type="button" class="button secondary small" data-action="circuitgit-ask-agent" data-prompt="请读取 SpiceOwl 最新服务器池状态与最近仿真结果，帮我分析瓶颈或异常。">分析服务器与结果</button>
              <button type="button" class="button secondary small" data-action="circuitgit-ask-agent" data-prompt="请帮我检查并优化 SpiceOwl 的 night_watch.py 夜间值守规则。">调整夜间值守</button>`
-          : `<a class="button primary small" href="${escape(simSourceState.returnUrl || circuitGitEntry)}" target="_blank" rel="noopener noreferrer">回到 CircuitGit 对话 ↗</a>`}
+          : `<a class="button primary small" href="${escape(simSourceState.returnUrl || circuitGitEntry)}" target="_blank" rel="noopener noreferrer">回到 ChipDock 对话 ↗</a>`}
       </div>
     </section>`;
 
@@ -3915,11 +3916,11 @@ function directAgentSetupPanel(hostsList) {
   let sourceBarHtml = '';
   if (circuitGitManaged) {
     const titleBits = [
-      simSourceState.projectName || simSourceState.libraryName || 'CircuitGit 当前项目',
+      simSourceState.projectName || simSourceState.libraryName || 'ChipDock 当前项目',
       simSourceState.cellName || simSourceState.fileName || '',
     ].filter(Boolean);
     const metaBits = [
-      simSourceState.entryPath || simSourceState.fileName || '已绑定 CircuitGit 入口',
+      simSourceState.entryPath || simSourceState.fileName || '已绑定 ChipDock 入口',
       supportEntries.length ? `含 ${supportEntries.length} 个 include 依赖` : '',
       simSourceState.sourceCommit ? `commit ${simSourceState.sourceCommit.slice(0, 8)}` : '',
     ].filter(Boolean);
@@ -3928,7 +3929,7 @@ function directAgentSetupPanel(hostsList) {
         <div class="sim-source-meta">
           <div class="sim-source-title">
             <strong>◉ ${escape(titleBits.join(' / '))}</strong>
-            <span class="chip green">已复用 CircuitGit 入口</span>
+            <span class="chip green">已复用 ChipDock 入口</span>
           </div>
           <small>${escape(metaBits.join(' · '))}</small>
         </div>
@@ -3936,7 +3937,7 @@ function directAgentSetupPanel(hostsList) {
           <button type="button" class="button secondary small" data-action="lib-mgr-open" data-tab="${hostsList.length ? 'ssh' : 'local'}">远端 SSH / Virtuoso 导入</button>
           ${isCircuitGitEmbedded()
             ? `<button type="button" class="button secondary small" data-action="circuitgit-close-embed">← 返回原理图</button>`
-            : `<a class="button secondary small" href="${escape(simSourceState.returnUrl || circuitGitEntry)}" target="_blank" rel="noopener noreferrer">回 CircuitGit 切换电路 ↗</a>`}
+            : `<a class="button secondary small" href="${escape(simSourceState.returnUrl || circuitGitEntry)}" target="_blank" rel="noopener noreferrer">回 ChipDock 切换电路 ↗</a>`}
         </div>
       </div>`;
   } else {
@@ -3982,7 +3983,7 @@ function directAgentSetupPanel(hostsList) {
           <small>${escape(srcSub)}</small>
         </div>
         <div class="direct-actions" style="flex:none">
-          ${isCircuitGitEmbedded() && directDraft.netlist_text ? `<button type="button" class="button secondary small" data-action="circuitgit-send-rnl">📐 发送到 CircuitGit 原理图</button>` : ''}
+          ${isCircuitGitEmbedded() && directDraft.netlist_text ? `<button type="button" class="button secondary small" data-action="circuitgit-send-rnl">📐 发送到 ChipDock 原理图</button>` : ''}
           <button type="button" class="button primary small" data-action="lib-mgr-open" data-tab="${hostsList.length ? 'ssh' : 'local'}">打开 Library Manager</button>
         </div>
       </div>`;
@@ -6460,7 +6461,7 @@ async function triggerReportModalGenerate() {
         ? `请使用 SpiceOwl ${mode === 'deep' ? '深度创作' : '快速'}模式为仿真 ${reportModalState.runId} 生成交互式 HTML 仿真报告${customPrompt ? '，补充要求：' + customPrompt : ''}。`
         : `请为 ${reportModalState.project || ''}${reportModalState.testbench ? ' / ' + reportModalState.testbench : ''} 生成 ${mode === 'deep' ? '深度' : '快速'}综合仿真报告${customPrompt ? '，补充要求：' + customPrompt : ''}。`,
     })) {
-      toast('✨ 已将报告生成请求转交 CircuitGit AI 助手处理。');
+      toast('✨ 已将报告生成请求转交 ChipDock AI 助手处理。');
     } else {
       const msg = res?.handoff?.note || res?.note || '请先连接本机 Codex Agent 再生成仿真报告。';
       reportModalState.error = msg;
@@ -6616,7 +6617,7 @@ function renderOverviewRunDetailPanel(run) {
       <button type="button" class="button secondary small ov-report-btn ${hasAnyAiReport ? 'has-report' : ''}" data-action="overview-open-run-report" data-id="${escape(run.run_id)}">${hasAnyAiReport ? '<span class="ov-report-dot" aria-hidden="true"></span>' : ''}📊 查看仿真报告</button>
       ${!hasAiReportMarkdown && !hasAiReportHtml && canGenerateAiReport ? `<button type="button" class="button ${canCollect ? 'secondary' : 'primary'} small" data-action="overview-generate-ai-report" data-id="${escape(run.run_id)}" ${directState.busy ? 'disabled' : ''}>✨ 让 AI 生成仿真报告</button>` : ''}
       ${!hasAiReportMarkdown && !hasAiReportHtml && canGenerateAiReport ? `<button type="button" class="button secondary small" data-action="overview-instant-report" data-id="${escape(run.run_id)}" ${directState.busy ? 'disabled' : ''} title="无需等待 AI，立即生成带真实波形图的 HTML 初稿">📈 秒出波形初稿</button>` : ''}
-      ${isCircuitGitEmbedded() && run.collection_phase === 'complete' ? `<button type="button" class="button secondary small" data-action="circuitgit-open-waveforms" data-id="${escape(run.run_id)}">📐 在 CircuitGit 原理图探针</button>` : ''}
+      ${isCircuitGitEmbedded() && run.collection_phase === 'complete' ? `<button type="button" class="button secondary small" data-action="circuitgit-open-waveforms" data-id="${escape(run.run_id)}">📐 在 ChipDock 原理图探针</button>` : ''}
       <button type="button" class="button secondary small" data-action="overview-handoff-agent" data-id="${escape(run.run_id)}" ${directState.busy ? 'disabled' : ''}>✧ 载入工作台 / 交给 Agent</button>
       <button type="button" class="button secondary small ov-btn-danger" data-action="overview-delete-run" data-id="${escape(run.run_id)}" ${canDelete ? '' : 'disabled'} title="${canDelete ? '删除此本地归档记录' : '运行中或待对账任务请先取消/对账后再删除'}">🗑 删除记录</button>
     </div>
@@ -6871,7 +6872,7 @@ function connections() {
     return `<article class="panel connection-card"><div class="connection-main"><div class="provider-icon" aria-hidden="true">${c.kind === 'agent' ? '✧' : '⌁'}</div><div class="connection-name"><h3>${escape(c.label)} ${chip(c.enabled ? 'enabled' : 'disabled', c.enabled ? 'green' : '')}</h3><p>${c.kind === 'agent' ? 'Agent 运行时' : '模型 API'} · 离线沙箱 · 演练场景：${escape(title(c.scenario))}</p></div><div class="connection-actions"><button class="button secondary small" data-action="probe" data-id="${escape(c.connection_id)}" ${c.enabled ? '' : 'disabled'}>测试元数据 (Probe)</button><button class="button secondary small" data-action="toggle" data-id="${escape(c.connection_id)}">${c.enabled ? '停用' : '启用'}</button><button class="button secondary small" data-action="remove" data-id="${escape(c.connection_id)}" aria-label="Remove ${escape(c.label)}">删除</button></div></div><div class="connection-readiness">${fields.map(([name, value]) => `<div class="readiness-field"><span>${name}</span><strong>${escape(title(value))}</strong></div>`).join('')}</div><div class="connection-bottom"><span>全部状态来自本地离线模拟，无真实外部调用。</span><span>Revision ${c.revision} · 零凭据</span></div></article>`;
   }).join('')}</div>`;
   if (isPublicDemo()) return html + `<div class="planned-note"><strong>提示：这页用来做什么？</strong><p>你可以在这里新建「中途断线」或「越权拦截」模拟连接，然后回到 <a href="#overview">仿真总览</a> 点开任意场景，在右侧诊断框选中该连接，就能亲眼看到 SpiceOwl 如何拦截危险操作并保留原请求。也可前往 <a href="#agents">AI 助手与评测</a> 或 <a href="#local">本地运行</a>。</p></div>`;
-  return html + `<div class="planned-note"><strong>关于真实 AI 助手</strong><p>本页连接卡片仅用于离线沙箱演练。要连接本机真实 Codex 对话或查看 CircuitGit 嵌入通道，请前往 <a href="#agents">AI 助手与评测</a>。</p></div>`;
+  return html + `<div class="planned-note"><strong>关于真实 AI 助手</strong><p>本页连接卡片仅用于离线沙箱演练。要连接本机真实 Codex 对话或查看 ChipDock 嵌入通道，请前往 <a href="#agents">AI 助手与评测</a>。</p></div>`;
 }
 
 function formatBytesHuman(bytes) {
@@ -8327,11 +8328,11 @@ function nativeChat() {
   if (!selectedQa || !history.some(q => q.qa_id === selectedQa)) selectedQa = history[0]?.qa_id || null;
   qaView = history.find(q => q.qa_id === selectedQa) || null;
   const embeddedAgentAction = isCircuitGitEmbedded()
-    ? '<button type="button" class="button primary" data-action="circuitgit-ask-agent" data-prompt="请结合当前 SpiceOwl 仿真上下文，协助我排查配置、服务器池或波形问题。">✧ 回到 CircuitGit AI 面板</button>'
-    : `<a class="button primary" href="${circuitGitEntry}" target="_blank" rel="noopener noreferrer">Open CircuitGit</a>`;
+    ? '<button type="button" class="button primary" data-action="circuitgit-ask-agent" data-prompt="请结合当前 SpiceOwl 仿真上下文，协助我排查配置、服务器池或波形问题。">✧ 回到 ChipDock AI 面板</button>'
+    : `<a class="button primary" href="${circuitGitEntry}" target="_blank" rel="noopener noreferrer">Open ChipDock</a>`;
   let html = isStandaloneAgent()
     ? heading('STANDALONE CODEX AGENT', 'Keep the conversation beside your runs.', 'Connect explicitly to use Codex in this local console.') + standaloneAgentPanel()
-    : heading('CIRCUITGIT AGENT CHANNEL', 'Continue in CircuitGit.', 'Embedded mode uses CircuitGit’s unified AI conversation.') + `<section class="panel public-info" data-agent-channel="circuitgit" data-agent-mode="embedded_in_circuitgit"><div class="panel-body"><h2>One conversation for your simulation work</h2><p>Continue in CircuitGit’s unified AI window. This embedded console does not create a second Agent connection or conversation.</p>${embeddedAgentAction}<p class="subtle-note">CircuitGit channel status: ${escape(title(state.agent_channel?.connection_status || 'not_checked'))}. This entry control does not establish a second Agent connection.</p></div></section>`;
+    : heading('CHIPDOCK AGENT CHANNEL', 'Continue in ChipDock.', 'Embedded mode uses ChipDock’s unified AI conversation.') + `<section class="panel public-info" data-agent-channel="circuitgit" data-agent-mode="embedded_in_circuitgit"><div class="panel-body"><h2>One conversation for your simulation work</h2><p>Continue in ChipDock’s unified AI window. This embedded console does not create a second Agent connection or conversation.</p>${embeddedAgentAction}<p class="subtle-note">ChipDock channel status: ${escape(title(state.agent_channel?.connection_status || 'not_checked'))}. This entry control does not establish a second Agent connection.</p></div></section>`;
   html += `<details class="panel native-history codex-legacy-history" ${isStandaloneAgent() ? '' : 'open'}><summary>Legacy question history · read only (${history.length})</summary><div class="panel-body"><p class="subtle-note">Previously saved requests and answers. Queued, running and unknown states are historical snapshots; this page does not resume or retry them.</p>${history.map(q => `<button class="question-history-row" data-action="native-select" data-id="${escape(q.qa_id)}"><span>${escape(q.question)}</span>${chip('saved ' + q.status, q.status === 'completed' ? 'green' : 'amber')}</button>`).join('') || '<p class="subtle-note">No legacy questions are saved in this workspace.</p>'}<div id="native-response" class="panel-body"></div></div></details>`;
   return html;
 }
@@ -8393,7 +8394,7 @@ function render() {
   const page = location.hash.slice(1) || 'quickstart';
   if (!['agents', 'direct', 'overview'].includes(page) || !isStandaloneAgent()) closeCodexEvents();
   const run = currentRun();
-  $('#location').textContent = isPublicDemo() && page === 'local' ? '连接器安装说明' : page === 'quickstart' ? '首页与连接' : page === 'direct' ? 'Agent 辅助仿真' : page === 'live' ? 'CircuitGit 网关' : page === 'connections' ? '故障沙箱' : page === 'hosts' ? '服务器池资源' : page === 'agents' ? 'AI 助手' : run ? run.label : '仿真总览';
+  $('#location').textContent = isPublicDemo() && page === 'local' ? '连接器安装说明' : page === 'quickstart' ? '首页与连接' : page === 'direct' ? 'Agent 辅助仿真' : page === 'live' ? 'ChipDock 网关' : page === 'connections' ? '故障沙箱' : page === 'hosts' ? '服务器池资源' : page === 'agents' ? 'AI 助手' : run ? run.label : '仿真总览';
   document.querySelectorAll('[data-nav]').forEach(a => a.classList.toggle('active', a.dataset.nav === page || (a.dataset.nav === 'overview' && page.startsWith('run/'))));
   $('#main').innerHTML = isPublicDemo() && page === 'local' ? publicLocalPage() : page === 'quickstart' ? quickstartPage() : page === 'direct' ? directPage() : page === 'live' ? livePage() : page === 'connections' ? connections() : page === 'hosts' ? hosts() : page === 'agents' ? nativeChat() : page.startsWith('run/') ? runDetail(run) : overview();
   if (page === 'overview' && !isPublicDemo()) {
@@ -10326,7 +10327,7 @@ document.addEventListener('click', event => {
       rnlApplied: Boolean(simSourceState.rnlApplied),
       rnlStats: simSourceState.rnlStats || null,
     });
-    toast('已将当前电路与 RNL 几何发送至 CircuitGit 原理图画布。');
+    toast('已将当前电路与 RNL 几何发送至 ChipDock 原理图画布。');
   }
 });
 

@@ -36,7 +36,7 @@ context.history = ['queued', 'running', 'outcome_unknown', 'completed'].map(stat
   status, answer: status === 'completed' ? 'Saved answer' : '', updated_at: '2026-01-01T00:00:00Z'}));
 run('state.questions = history;');
 const page = run('nativeChat()');
-assert.match(page, /https:\/\/circuitgit-dev\.github\.io\/CircuitGit\//);
+assert.match(page, /https:\/\/circuitgit-dev\.github\.io\/ChipDock\//);
 assert.match(page, /Not checked/i);
 assert.match(page, /Legacy question history/);
 assert.equal((page.match(/data-action="native-select"/g) || []).length, 4);

@@ -59,7 +59,7 @@ SpiceOwl 原生支持 **macOS、Linux 与 Windows**，采用 **Web 优先** 架�
 - 围绕完整**端到端仿真工作流**采用**左文右视频**排版：左侧拆解功能边界、设计理念与工程思想，右侧以真实集群录像直观演示具体操作方法（视频按需流式加载，打开页面零额外流量消耗）。
 - 打开电路环节内置双路径标签无缝切换 **AI 对话模糊搜库（04a）** 与 **网页只读 Library Manager（04b）**，并以“未知故障严守科学红线 + 一句话沉淀永久规则”压轴收官。
 
-**可选设计工作台集成：** [CircuitGit · AI-native 本地电路设计与 Git 版本管理](https://circuitgit-dev.github.io/CircuitGit/workflow/index.html)。作为子模块嵌入时，SpiceOwl 直接复用其原有 Codex 窗口，绝不启动第二个平行 Agent。
+**可选设计工作台集成：** [ChipDock（原名 CircuitGit）· Git-native、AI 就绪的 IC 原理图、波形与仿真工作台](https://circuitgit-dev.github.io/ChipDock/workflow/index.html)。作为子模块嵌入时，SpiceOwl 直接复用其原有 Agent 对话窗口，绝不启动第二个平行 Agent。
 
 ## 体验工作台
 

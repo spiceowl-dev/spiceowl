@@ -3,7 +3,7 @@
 from spiceowl.domain.common import DomainError
 
 
-CIRCUITGIT_URL = "https://circuitgit-dev.github.io/CircuitGit/"
+CIRCUITGIT_URL = "https://circuitgit-dev.github.io/ChipDock/"
 
 
 def normalize_agent_mode(mode):
