@@ -5,15 +5,36 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "spiceowl"
 version = "0.3.0a1"
-description = "Circuit simulation engine SDK and CLI with standalone and embedded Codex windows"
-readme = "README.md"
+description = "Zero-dependency circuit simulation CLI, remote server, and web workbench for analog & mixed-signal IC engineers"
+readme = {file = "README.md", content-type = "text/markdown"}
 requires-python = ">=3.11"
 license = {file = "LICENSE"}
 authors = [{name = "SpiceOwl contributors"}]
+keywords = [
+  "eda",
+  "spice",
+  "spectre",
+  "ngspice",
+  "analog-ic",
+  "circuit-simulation",
+  "waveform",
+  "cli",
+  "agent",
+]
 dependencies = []
 classifiers = [
   "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Environment :: Web Environment",
+  "Intended Audience :: Science/Research",
+  "Operating System :: OS Independent",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Operating System :: Microsoft :: Windows",
   "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
   "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",
 ]
 
@@ -29,7 +50,10 @@ spiceowl-server = "spiceowl.server_cli:main"
 spiceowl-adctools = "spiceowl.adctools.__main__:main"
 
 [project.urls]
+Homepage = "https://spiceowl-dev.github.io/spiceowl/"
+Documentation = "https://github.com/spiceowl-dev/spiceowl/blob/main/docs/cli-guide.md"
 Repository = "https://github.com/spiceowl-dev/spiceowl"
+Issues = "https://github.com/spiceowl-dev/spiceowl/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]

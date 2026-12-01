@@ -6,7 +6,7 @@
 
 <p align="center"><strong>You sleep. SpiceOwl keeps watch.</strong></p>
 <p align="center">An open-source, web-first AI Agent simulation workbench for analog &amp; mixed-signal IC engineers.</p>
-<p align="center">English · <a href="README.zh-CN.md">简体中文</a> · <a href="docs/direct-execution.md">Direct Execution &amp; Recovery</a> · <a href="docs/cross-platform.md">Cross-Platform &amp; CI</a> · <a href="docs/architecture.md">Architecture</a> · <a href="docs/roadmap.md">Roadmap</a> · <a href="CONTRIBUTING.md">Contributing</a></p>
+<p align="center">English · <a href="README.zh-CN.md">简体中文</a> · <a href="docs/cli-guide.md">CLI-Only Guide</a> · <a href="docs/direct-execution.md">Direct Execution &amp; Recovery</a> · <a href="docs/cross-platform.md">Cross-Platform &amp; CI</a> · <a href="docs/architecture.md">Architecture</a> · <a href="docs/roadmap.md">Roadmap</a> · <a href="CONTRIBUTING.md">Contributing</a></p>
 
 <p align="center"><a href="https://spiceowl-dev.github.io/spiceowl/"><strong>Open SpiceOwl Web Workbench</strong></a> · <a href="https://spiceowl-dev.github.io/spiceowl/workflow.html#so-videos"><strong>Watch Product Film &amp; Workflow Demos</strong></a> · <a href="https://spiceowl-dev.github.io/spiceowl/workflow.html">Product Showcase</a> · <a href="https://github.com/spiceowl-dev/spiceowl/releases/tag/demo-videos-v1">Download HD Videos</a></p>
 
@@ -161,6 +161,34 @@ spiceowl/
 2. Click **"Connect local connector"** in the top bar and follow the 30-second one-time installer (macOS `.command` / Windows `.bat` / Linux script).
 3. Use the **Visual SSH Setup Wizard** to connect your EDA cluster, then open a circuit via the AI Agent or the **Read-Only Web Library Manager**.
 
+### Lightweight CLI-Only Mode (No Web UI / No Background Daemon)
+
+Prefer working strictly in the terminal? SpiceOwl is a **zero-dependency** Python 3.11+ package (`dependencies = []`) — install only the `spiceowl` CLI without registering `spiceowl://`, enabling autostart, or opening a browser (full walkthrough in [CLI-Only Guide](docs/cli-guide.md)):
+
+```bash
+# macOS / Linux (one-line isolated CLI install; auto-bootstraps Python 3.12 via uv if needed)
+curl -fsSL https://raw.githubusercontent.com/spiceowl-dev/spiceowl/main/scripts/install-cli.sh | sh
+
+# Or with uv / pipx / pip (Python 3.11+, no git needed)
+uv tool install https://github.com/spiceowl-dev/spiceowl/archive/refs/heads/main.zip
+```
+
+```powershell
+# Windows PowerShell (isolated user PATH install; no admin, no background daemon)
+irm https://raw.githubusercontent.com/spiceowl-dev/spiceowl/main/scripts/install-cli.ps1 | iex
+```
+
+```bash
+# Interactive terminal setup + one-command run, watch & 5D report (Ctrl-C never cancels remote jobs)
+spiceowl init
+spiceowl hosts list --table
+spiceowl direct run --netlist ./amp.scs --host lab-sim --backend slurm --partition compute \
+  --enable-recovery --max-recovery-attempts 2 --max-memory-gib 32
+spiceowl direct runs --table
+spiceowl direct report <run_id> --human
+spiceowl direct recovery-report <run_id> --markdown
+```
+
 ### Developer / local source install
 
 For a complete development environment, run `python3 scripts/setup_dev.py` after cloning, then `.venv/bin/spiceowl serve --demo` (see [developer setup](docs/developer-setup.md)). Or install directly with Python 3.11+ on macOS, Linux, or Windows ([cross-platform guide](docs/cross-platform.md)):
@@ -193,17 +221,18 @@ Run the full cross-platform verification suite in one command:
 .venv\Scripts\python.exe scripts\run_full_tests.py
 ```
 
-### CLI direct execution (optional)
+### Step-by-step CLI direct execution (scriptable JSON mode)
 
 ```bash
 # Freeze inputs with opt-in M4 bounded recovery (license retries + OOM scale-up/relocation)
-spiceowl direct prepare --run-key amp-tran-01 --netlist ./amp.scs --host lab-sim --backend slurm \
-  --enable-recovery --max-recovery-attempts 2 --max-memory-gb 32 --allow-host-relocation
+spiceowl direct prepare --run-key amp-tran-01 --netlist ./amp.scs --hosts lab-01 lab-02 --backend slurm \
+  --partition compute --enable-recovery --max-recovery-attempts 2 --max-memory-gib 32
 spiceowl direct stage amp-tran-01
 spiceowl direct launch amp-tran-01
-spiceowl direct watch amp-tran-01 --allow-collect --auto-resume-watch
+spiceowl direct watch amp-tran-01 --allow-collect
 
-# Search persisted recovery reports
+# Search persisted recovery reports or render a human-readable 5D summary
+spiceowl direct report amp-tran-01 --human
 spiceowl direct recovery-reports --query oom
 spiceowl direct recovery-report amp-tran-01 --markdown
 ```

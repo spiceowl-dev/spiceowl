@@ -1,15 +1,30 @@
 """Simulation engine CLI; CircuitGit owns the Codex agent conversation."""
 
 import argparse
+from datetime import datetime, timezone
+import getpass
 import json
 import os
 from pathlib import Path
+import re
+import secrets
 import sys
 import time
 
 from spiceowl import __version__
 from spiceowl._platform import default_state_dir
 from spiceowl.agent_channel import agent_channel_error, agent_channel_info
+from spiceowl.cli.formatting import (
+    format_batches_table,
+    format_direct_report,
+    format_direct_run_summary,
+    format_direct_runs_table,
+    format_host_recommend,
+    format_host_resources,
+    format_host_scan_table,
+    format_hosts_table,
+    format_remote_profiles_table,
+)
 from spiceowl.domain.common import DomainError, new_id
 from spiceowl.service import Controller
 from spiceowl.storage.sqlite import Store
@@ -41,6 +56,207 @@ def _ensure_headless_stdio(data_dir: str | Path):
     if sys.stderr is None:
         sys.stderr = log_fh
     return log_fh
+
+
+def _add_direct_prepare_arguments(cmd: argparse.ArgumentParser, *, require_run_key: bool) -> None:
+    cmd.add_argument(
+        "--run-key",
+        required=require_run_key,
+        help="Stable unique run/submission key" + ("" if require_run_key else " (auto-generated from netlist name if omitted)."),
+    )
+    cmd.add_argument("--netlist", required=True, help="Local Spectre or ngspice netlist file.")
+    cmd.add_argument("--support", action="append", default=[], help="Optional support file as RELATIVE_PATH=LOCAL_FILE (repeatable).")
+    cmd.add_argument("--host", help="Explicit registered host ID.")
+    cmd.add_argument("--hosts", nargs="+", help="Registered host pool IDs for resource-aware host recommendation.")
+    cmd.add_argument("--scan-hosts", action="store_true", help="Actively scan --hosts before selecting a host.")
+    cmd.add_argument("--backend", choices=("ssh_direct", "lsf", "slurm"), default="ssh_direct")
+    cmd.add_argument("--simulator", choices=("spectre", "ngspice"), default="spectre")
+    cmd.add_argument("--output-format", choices=("psfascii", "psfbin", "psfxl"), default="psfascii")
+    cmd.add_argument("--expected-version", help="Explicit expected simulator version token.")
+    cmd.add_argument("--no-pin-version", action="store_true", help="Do not auto-pin the last probed simulator version.")
+    cmd.add_argument("--cpus", type=int, default=1)
+    cmd.add_argument("--memory-gib", type=float, default=4.0)
+    cmd.add_argument("--wall-seconds", type=int, default=3600)
+    cmd.add_argument("--license-queue-seconds", type=int, default=120)
+    cmd.add_argument("--enforce-rlimit-as", action="store_true")
+    cmd.add_argument("--include-dir", action="append", default=[], help="Remote absolute include directory passed via -I (repeatable).")
+    cmd.add_argument("--remote-python", default="/usr/bin/python3")
+    cmd.add_argument("--remote-root", default=".spiceowl-runs")
+    cmd.add_argument("--license-env-json", help="Private JSON file with CDS_LIC_FILE / LM_LICENSE_FILE / CDS_AUTO_64BIT.")
+    cmd.add_argument("--source-commit", help="Optional lowercase 40-character Git SHA for provenance.")
+    cmd.add_argument("--queue", help="LSF queue name (required for --backend lsf).")
+    cmd.add_argument("--project", help="Optional LSF project name.")
+    cmd.add_argument("--job-group", help="Optional LSF job group path (e.g. /analog/sim).")
+    cmd.add_argument("--partition", help="Slurm partition name (required for --backend slurm).")
+    cmd.add_argument("--account", help="Optional Slurm account.")
+    cmd.add_argument("--qos", help="Optional Slurm QoS.")
+    cmd.add_argument("--exclusive", action="store_true", help="Request exclusive node allocation on LSF or Slurm.")
+    cmd.add_argument("--enable-recovery", action="store_true", help="Enable bounded M4 recovery policy for license/OOM operational failures.")
+    cmd.add_argument("--max-recovery-attempts", type=int, default=2)
+    cmd.add_argument("--max-memory-gib", type=float, default=64.0)
+    cmd.add_argument("--license-backoff-seconds", type=int, default=300)
+
+
+def _auto_run_key(netlist_path: str) -> str:
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(netlist_path).stem).strip(".-_")[:24] or "sim"
+    if not stem[0].isalnum():
+        stem = "r-" + stem
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    return f"{stem}-{stamp}-{secrets.token_hex(2)}"
+
+
+def _build_direct_prepare_kwargs(args: argparse.Namespace, *, run_key: str, host_id: str | None) -> dict:
+    if not 0 < args.memory_gib <= 16384:
+        raise DomainError("Memory must be a positive finite GiB value.")
+    netlist_text = Path(args.netlist).expanduser().read_text(encoding="utf-8")
+    support = {}
+    for entry in args.support:
+        if "=" not in entry:
+            raise DomainError("Support file must be formatted as RELATIVE_PATH=LOCAL_FILE.")
+        rel, local = entry.split("=", 1)
+        support[rel] = Path(local).expanduser().read_bytes()
+    license_env = None
+    if args.license_env_json:
+        from spiceowl.hosts import load_profile
+        license_env = load_profile(args.license_env_json)
+    scheduler = {}
+    if args.backend == "lsf":
+        scheduler = {"queue": args.queue, "exclusive": args.exclusive}
+        if args.project is not None:
+            scheduler["project"] = args.project
+        if args.job_group is not None:
+            scheduler["job_group"] = args.job_group
+    elif args.backend == "slurm":
+        scheduler = {"partition": args.partition, "exclusive": args.exclusive}
+        if args.account is not None:
+            scheduler["account"] = args.account
+        if args.qos is not None:
+            scheduler["qos"] = args.qos
+    limits = {
+        "cpu_count": args.cpus,
+        "memory_bytes": int(args.memory_gib * 2**30),
+        "wall_seconds": args.wall_seconds,
+        "license_queue_seconds": args.license_queue_seconds,
+        "enforce_rlimit_as": args.enforce_rlimit_as,
+    }
+    recovery_policy = {
+        "enabled": bool(args.enable_recovery),
+        "max_recovery_attempts": args.max_recovery_attempts,
+        "max_memory_bytes": int(round(max(float(args.max_memory_gib), float(args.memory_gib)) * 2**30)),
+        "license_backoff_seconds": args.license_backoff_seconds,
+        "candidate_host_ids": list(args.hosts) if args.hosts else [],
+    }
+    return {
+        "run_key": run_key,
+        "netlist_text": netlist_text,
+        "host_id": host_id,
+        "host_ids": args.hosts,
+        "scan_hosts": args.scan_hosts,
+        "backend": args.backend,
+        "simulator": args.simulator,
+        "expected_version": args.expected_version,
+        "pin_version": not args.no_pin_version,
+        "support_files": support or None,
+        "limits": limits,
+        "scheduler": scheduler or None,
+        "output_format": args.output_format,
+        "include_dirs": args.include_dir or None,
+        "remote_python": args.remote_python,
+        "remote_root": args.remote_root,
+        "license_environment": license_env,
+        "source_commit": args.source_commit,
+        "recovery_policy": recovery_policy,
+    }
+
+
+def _prompt_with_default(label: str, default: str = "") -> str:
+    suffix = f" [{default}]" if default else ""
+    raw = input(f"{label}{suffix}: ").strip()
+    return raw or default
+
+
+def _prompt_yes_no(label: str, *, default: bool = False) -> bool:
+    hint = "Y/n" if default else "y/N"
+    raw = input(f"{label} [{hint}]: ").strip().lower()
+    if not raw:
+        return default
+    return raw in ("y", "yes", "1", "true")
+
+
+def _run_interactive_init(env: dict, app, dm, *, default_simulator: str, default_backend: str) -> dict:
+    """Interactive terminal onboarding for pure-CLI users without touching any web UI."""
+    extras: dict = {}
+    aliases = env.get("ssh_aliases") or []
+    print("\n--- Interactive CLI Setup (press Enter to accept defaults or skip) ---")
+    if aliases:
+        print("Detected ~/.ssh/config aliases:")
+        for idx, item in enumerate(aliases[:12], start=1):
+            host_hint = f" ({item['user']}@{item['hostname']})" if item.get("hostname") and item.get("user") else (
+                f" ({item['hostname']})" if item.get("hostname") else ""
+            )
+            print(f"  {idx}. {item['alias']}{host_hint}")
+    try:
+        choice = input("Select alias number or type SSH alias to register (Enter to skip): ").strip()
+    except EOFError:
+        return extras
+    if not choice:
+        return extras
+
+    selected_alias = None
+    if choice.isdigit():
+        idx = int(choice) - 1
+        if 0 <= idx < len(aliases[:12]):
+            selected_alias = aliases[idx]
+            ssh_target = str(selected_alias["alias"])
+        else:
+            raise DomainError(f"Alias index {choice} is out of range.")
+    else:
+        ssh_target = choice
+        selected_alias = next((a for a in aliases if a.get("alias") == choice), None)
+
+    default_host_id = re.sub(r"[^A-Za-z0-9._-]+", "-", ssh_target).strip(".-_") or "eda-host"
+    default_expected_host = str((selected_alias or {}).get("hostname") or ssh_target).split(".")[0]
+    default_expected_user = str((selected_alias or {}).get("user") or getpass.getuser())
+
+    try:
+        host_id = _prompt_with_default("Stable host ID", default_host_id)
+        label = _prompt_with_default("Display label", host_id)
+        expected_host = _prompt_with_default("Expected remote hostname (`hostname`)", default_expected_host)
+        expected_user = _prompt_with_default("Expected remote username (`id -un`)", default_expected_user)
+        simulator = _prompt_with_default("Primary simulator (spectre/ngspice)", default_simulator).lower()
+        if simulator not in ("spectre", "ngspice"):
+            raise DomainError("Simulator must be 'spectre' or 'ngspice'.")
+        sim_path = _prompt_with_default("Optional remote simulator absolute path (Enter for default)", "")
+        do_probe = _prompt_yes_no("Probe SSH connectivity now?", default=True)
+        do_smoke = _prompt_yes_no("Freeze a zero-PDK RC smoke test locally?", default=False)
+    except EOFError:
+        return extras
+
+    from spiceowl.onboarding_wizard import prepare_first_simulation, quick_register_eda_host
+    host, created = quick_register_eda_host(
+        app.hosts,
+        host_id=host_id,
+        label=label,
+        ssh_target=ssh_target,
+        expected_host=expected_host,
+        expected_user=expected_user,
+        simulator=simulator,
+        simulator_executable=sim_path or None,
+    )
+    probe_res = app.hosts.probe(host["host_id"]) if do_probe else None
+    extras["registered_host"] = {
+        "host": app.hosts.inspect(host["host_id"]),
+        "created": created,
+        "probe": probe_res,
+    }
+    if do_smoke:
+        extras["first_simulation"] = prepare_first_simulation(
+            dm,
+            host_id=host["host_id"],
+            simulator=simulator,
+            backend=default_backend,
+        )
+    return extras
 
 
 def parser():
@@ -87,7 +303,8 @@ def parser():
     r_add.add_argument("--port", type=int, default=None, help="Optional explicit remote port (default: auto per-user port).")
     r_add.add_argument("--token", default=None, help="Persistent spw_... login token.")
     r_add.add_argument("--legacy-rsa", action="store_true", default=None, help="Optional: enable HostKeyAlgorithms=+ssh-rsa (also auto-detected on open).")
-    rem_sub.add_parser("list", help="List saved remote server profiles and cached API counts.")
+    r_list = rem_sub.add_parser("list", help="List saved remote server profiles and cached API counts.")
+    r_list.add_argument("--table", "--human", dest="table", action="store_true", help="Print a human-readable terminal table instead of JSON.")
     r_rm = rem_sub.add_parser("remove", help="Remove a saved remote server profile.")
     r_rm.add_argument("name")
     r_open = rem_sub.add_parser("open", help="Open SSH tunnel + auto-login browser for a saved remote server or connect code.")
@@ -140,6 +357,8 @@ def parser():
     init_cmd.add_argument("--queue", help="LSF queue name (if --backend lsf).")
     init_cmd.add_argument("--partition", help="Slurm partition name (if --backend slurm).")
     init_cmd.add_argument("--json", action="store_true", help="Print structured JSON output.")
+    init_cmd.add_argument("-i", "--interactive", action="store_true", help="Run the interactive terminal onboarding wizard.")
+    init_cmd.add_argument("--no-interactive", action="store_true", help="Skip interactive prompts even when stdin is a TTY.")
     na_cmd = commands.add_parser("next-action", help="Evaluate an experiment/run snapshot JSON with the deterministic next-action orchestrator.")
     na_cmd.add_argument("--state-json", required=True, help="JSON file describing experiment/dependencies/plan/run/measurement state.")
     ev_cmd = commands.add_parser("eval-agent", help="Run the frozen 10-case Agent end-to-end evaluation benchmark.")
@@ -149,39 +368,17 @@ def parser():
     direct = commands.add_parser("direct", help="Run simulations directly over SSH, LSF, or Slurm without a CircuitGit gateway.")
     direct_actions = direct.add_subparsers(dest="action", required=True)
     d_prep = direct_actions.add_parser("prepare", help="Freeze netlist, support files, and host/scheduler plan locally without launching.")
-    d_prep.add_argument("--run-key", required=True, help="Stable unique run/submission key.")
-    d_prep.add_argument("--netlist", required=True, help="Local Spectre or ngspice netlist file.")
-    d_prep.add_argument("--support", action="append", default=[], help="Optional support file as RELATIVE_PATH=LOCAL_FILE (repeatable).")
-    d_prep.add_argument("--host", help="Explicit registered host ID.")
-    d_prep.add_argument("--hosts", nargs="+", help="Registered host pool IDs for resource-aware host recommendation.")
-    d_prep.add_argument("--scan-hosts", action="store_true", help="Actively scan --hosts before selecting a host.")
-    d_prep.add_argument("--backend", choices=("ssh_direct", "lsf", "slurm"), default="ssh_direct")
-    d_prep.add_argument("--simulator", choices=("spectre", "ngspice"), default="spectre")
-    d_prep.add_argument("--output-format", choices=("psfascii", "psfbin", "psfxl"), default="psfascii")
-    d_prep.add_argument("--expected-version", help="Explicit expected simulator version token.")
-    d_prep.add_argument("--no-pin-version", action="store_true", help="Do not auto-pin the last probed simulator version.")
-    d_prep.add_argument("--cpus", type=int, default=1)
-    d_prep.add_argument("--memory-gib", type=float, default=4.0)
-    d_prep.add_argument("--wall-seconds", type=int, default=3600)
-    d_prep.add_argument("--license-queue-seconds", type=int, default=120)
-    d_prep.add_argument("--enforce-rlimit-as", action="store_true")
-    d_prep.add_argument("--include-dir", action="append", default=[], help="Remote absolute include directory passed via -I (repeatable).")
-    d_prep.add_argument("--remote-python", default="/usr/bin/python3")
-    d_prep.add_argument("--remote-root", default=".spiceowl-runs")
-    d_prep.add_argument("--license-env-json", help="Private JSON file with CDS_LIC_FILE / LM_LICENSE_FILE / CDS_AUTO_64BIT.")
-    d_prep.add_argument("--source-commit", help="Optional lowercase 40-character Git SHA for provenance.")
-    d_prep.add_argument("--queue", help="LSF queue name (required for --backend lsf).")
-    d_prep.add_argument("--project", help="Optional LSF project name.")
-    d_prep.add_argument("--job-group", help="Optional LSF job group path (e.g. /analog/sim).")
-    d_prep.add_argument("--partition", help="Slurm partition name (required for --backend slurm).")
-    d_prep.add_argument("--account", help="Optional Slurm account.")
-    d_prep.add_argument("--qos", help="Optional Slurm QoS.")
-    d_prep.add_argument("--exclusive", action="store_true", help="Request exclusive node allocation on LSF or Slurm.")
-    d_prep.add_argument("--enable-recovery", action="store_true", help="Enable bounded M4 recovery policy for license/OOM operational failures.")
-    d_prep.add_argument("--max-recovery-attempts", type=int, default=2)
-    d_prep.add_argument("--max-memory-gib", type=float, default=64.0)
-    d_prep.add_argument("--license-backoff-seconds", type=int, default=300)
-    direct_actions.add_parser("runs", help="List locally recorded direct-execution runs.")
+    _add_direct_prepare_arguments(d_prep, require_run_key=True)
+    d_run = direct_actions.add_parser("run", help="One-command CLI flow: prepare, stage, launch, watch, collect, and print the 5D simulation summary.")
+    _add_direct_prepare_arguments(d_run, require_run_key=False)
+    d_run.add_argument("--interval", type=float, default=5.0, help="Polling interval in seconds while watching (default: 5).")
+    d_run.add_argument("--max-wait", type=float, default=600.0, help="Maximum watch time in seconds before detaching cleanly (default: 600).")
+    d_run.add_argument("--no-watch", action="store_true", help="Return right after launch without polling; remote job keeps running.")
+    d_run.add_argument("--no-collect", action="store_true", help="Watch to terminal state without auto-collecting artifacts.")
+    d_run.add_argument("--skip-resource-recheck", action="store_true", help="Skip pre-launch host headroom recheck.")
+    d_run.add_argument("--json", action="store_true", help="Print structured JSON instead of a human summary.")
+    d_runs = direct_actions.add_parser("runs", help="List locally recorded direct-execution runs.")
+    d_runs.add_argument("--table", "--human", dest="table", action="store_true", help="Print a human-readable terminal table instead of JSON.")
     for name in ("inspect", "stage", "launch", "status", "cancel", "collect", "report", "watch", "recover"):
         cmd = direct_actions.add_parser(name, help={
             "inspect": "Read local run state without contacting the remote host.",
@@ -199,6 +396,8 @@ def parser():
             cmd.add_argument("--skip-resource-recheck", action="store_true", help="Skip pre-launch host headroom recheck.")
         elif name == "cancel":
             cmd.add_argument("--action-key", help="Explicit stable cancel action key.")
+        elif name == "report":
+            cmd.add_argument("--human", "--summary", dest="human", action="store_true", help="Print a human-readable 5D engineering verdict summary instead of JSON.")
         elif name == "watch":
             cmd.add_argument("--interval", type=float, default=15.0)
             cmd.add_argument("--max-wait", type=float, default=600.0)
@@ -244,7 +443,8 @@ def parser():
     d_wfc.add_argument("--context-cycles", type=int, default=0)
     d_wfc.add_argument("--overlay-cycles", type=int, default=10)
     d_wfc.add_argument("--max-points-per-cycle", type=int, default=2000)
-    direct_actions.add_parser("batches", help="List persisted PVT / Corner / Monte Carlo batch experiments.")
+    d_batches = direct_actions.add_parser("batches", help="List persisted PVT / Corner / Monte Carlo batch experiments.")
+    d_batches.add_argument("--table", "--human", dest="table", action="store_true", help="Print a human-readable terminal table instead of JSON.")
     d_bdemo = direct_actions.add_parser("batch-demo", help="Create a synthetic 27-corner PVT or 40-sample Monte Carlo demo batch.")
     d_bdemo.add_argument("--kind", choices=("pvt", "monte_carlo"), default="pvt")
     d_bdemo.add_argument("--batch-id", help="Optional custom demo batch ID.")
@@ -367,7 +567,8 @@ def parser():
         elif action == "lookup":
             command.add_argument("submission_key")
     hosts = commands.add_parser("hosts", help="Register private SSH profiles and explicitly probe connectivity.").add_subparsers(dest="action", required=True)
-    hosts.add_parser("list", help="List stored metadata; no network requests.")
+    h_list = hosts.add_parser("list", help="List stored metadata; no network requests.")
+    h_list.add_argument("--table", "--human", dest="table", action="store_true", help="Print a human-readable terminal table instead of JSON.")
     host_add = hosts.add_parser("add", help="Import a private JSON profile; no network requests.")
     host_add.add_argument("--file", required=True)
     pool = hosts.add_parser("import-pool", help="Register named hosts using an existing SSH route template; no network calls.")
@@ -375,12 +576,15 @@ def parser():
     pool.add_argument("--names", nargs="+", required=True)
     scan = hosts.add_parser("scan", help="Explicitly check selected hosts and their resources (two hosts at a time).")
     scan.add_argument("--hosts", nargs="+")
+    scan.add_argument("--table", "--human", dest="table", action="store_true", help="Print a human-readable terminal table instead of JSON.")
     resources = hosts.add_parser("resources", help="Read one host's current aggregate Linux resources.")
     resources.add_argument("host_id")
+    resources.add_argument("--table", "--human", dest="table", action="store_true", help="Print a human-readable summary instead of JSON.")
     recommend = hosts.add_parser("recommend", help="Evaluate stored resource snapshots; no network calls or reservation.")
     recommend.add_argument("--cpus", type=int, required=True)
     recommend.add_argument("--memory-gib", type=float, required=True)
     recommend.add_argument("--simulator", choices=("spectre", "ngspice"), default="spectre")
+    recommend.add_argument("--table", "--human", dest="table", action="store_true", help="Print a human-readable summary instead of JSON.")
     for name in ("inspect", "probe"):
         command = hosts.add_parser(name, help="Read stored profile." if name == "inspect" else "Check SSH identity and tool versions. Does not start a simulation.")
         command.add_argument("host_id")
@@ -476,7 +680,11 @@ def main(argv=None):
                 ))
                 return 0
             if args.rem_action == "list":
-                output(list_server_profiles())
+                profs = list_server_profiles()
+                if args.table:
+                    print(format_remote_profiles_table(profs))
+                else:
+                    output(profs)
                 return 0
             if args.rem_action == "remove":
                 output(remove_server_profile(args.name))
@@ -536,6 +744,20 @@ def main(argv=None):
                 result: dict = {"environment": diagnose_local_environment(
                     app.store.directory, hosts=app.hosts, direct_manager=dm, batch_manager=bm,
                 )}
+                has_explicit_action = any((
+                    args.check,
+                    args.demo,
+                    args.host_id,
+                    args.ssh_target,
+                    args.prepare_smoke,
+                    args.json,
+                ))
+                want_interactive = bool(args.interactive) or (
+                    not args.no_interactive
+                    and not has_explicit_action
+                    and sys.stdin is not None
+                    and bool(getattr(sys.stdin, "isatty", lambda: False)())
+                )
                 if args.demo:
                     result["demo"] = bootstrap_vivid_demo(app, dm, bm)
                 if args.host_id or args.ssh_target:
@@ -565,9 +787,7 @@ def main(argv=None):
                         queue=args.queue,
                         partition=args.partition,
                     )
-                if args.json:
-                    output(result)
-                else:
+                if want_interactive and not (args.host_id or args.ssh_target):
                     env = result["environment"]
                     print(f"SpiceOwl {__version__} Quickstart ({env['platform']['system']} / Python {env['platform']['python']})")
                     print(f"Workspace: {env['platform']['data_dir']}")
@@ -575,90 +795,137 @@ def main(argv=None):
                     for chk in env["checks"]:
                         tag = {"ok": "[OK]", "warning": "[WARN]", "missing": "[MISS]"}.get(chk["status"], "[?]")
                         print(f"  {tag:6s} {chk['label']}: {chk['detail']}")
-                    if env["ssh_aliases"]:
-                        names = ", ".join(a["alias"] for a in env["ssh_aliases"][:12])
-                        print(f"\nDetected ~/.ssh/config aliases: {names}")
+                    interactive_res = _run_interactive_init(
+                        env,
+                        app,
+                        dm,
+                        default_simulator=args.simulator,
+                        default_backend=args.backend,
+                    )
+                    result.update(interactive_res)
+                if args.json:
+                    output(result)
+                else:
+                    env = result["environment"]
+                    if not (want_interactive and not (args.host_id or args.ssh_target)):
+                        print(f"SpiceOwl {__version__} Quickstart ({env['platform']['system']} / Python {env['platform']['python']})")
+                        print(f"Workspace: {env['platform']['data_dir']}")
+                        print("-" * 64)
+                        for chk in env["checks"]:
+                            tag = {"ok": "[OK]", "warning": "[WARN]", "missing": "[MISS]"}.get(chk["status"], "[?]")
+                            print(f"  {tag:6s} {chk['label']}: {chk['detail']}")
+                        if env["ssh_aliases"]:
+                            names = ", ".join(a["alias"] for a in env["ssh_aliases"][:12])
+                            print(f"\nDetected ~/.ssh/config aliases: {names}")
                     if "demo" in result:
                         print("\nVivid demo workspace bootstrapped:")
                         for st in result["demo"]["stations"]:
                             print(f"  {st['step']}. {st['title']} ({st['badge']}) -> {st['route']}")
                     if "registered_host" in result:
                         h = result["registered_host"]["host"]
-                        print(f"\nRegistered EDA host: {h['host_id']} (alias={h['ssh_target']})")
+                        probe_info = result["registered_host"].get("probe")
+                        probe_tag = ""
+                        if isinstance(probe_info, dict):
+                            verified = bool((probe_info.get("identity") or {}).get("verified")) and not probe_info.get("error")
+                            probe_tag = " [probe OK]" if verified else f" [probe warning: {(probe_info.get('error') or {}).get('message', 'check SSH')}]"
+                        print(f"\nRegistered EDA host: {h['host_id']} (alias={h['ssh_target']}){probe_tag}")
                     if "first_simulation" in result:
                         fs = result["first_simulation"]["run"]
                         print(f"\nFirst smoke simulation frozen: {fs['run_id']} ({fs['simulator']} via {fs['backend']})")
                         print(f"  Next: spiceowl direct stage {fs['run_id']} && spiceowl direct launch {fs['run_id']}")
-                    print("\nStart the local web console & open #quickstart:")
+                    print("\nPure-CLI commands (no web UI required):")
+                    print("  spiceowl hosts list --table")
+                    print("  spiceowl direct run --netlist ./tb.scs --host <host_id>")
+                    print("  spiceowl direct runs --table")
+                    print("\nOptional local web console:")
                     print("  spiceowl serve")
             return 0
         if args.command == "direct":
             from spiceowl.direct import DirectExecutionManager
             manager = DirectExecutionManager(args.data_dir)
             if args.action == "prepare":
-                if not 0 < args.memory_gib <= 16384:
-                    raise DomainError("Memory must be a positive finite GiB value.")
-                netlist_text = Path(args.netlist).expanduser().read_text(encoding="utf-8")
-                support = {}
-                for entry in args.support:
-                    if "=" not in entry:
-                        raise DomainError("Support file must be formatted as RELATIVE_PATH=LOCAL_FILE.")
-                    rel, local = entry.split("=", 1)
-                    support[rel] = Path(local).expanduser().read_bytes()
-                license_env = None
-                if args.license_env_json:
-                    from spiceowl.hosts import load_profile
-                    license_env = load_profile(args.license_env_json)
-                scheduler = {}
-                if args.backend == "lsf":
-                    scheduler = {"queue": args.queue, "exclusive": args.exclusive}
-                    if args.project is not None:
-                        scheduler["project"] = args.project
-                    if args.job_group is not None:
-                        scheduler["job_group"] = args.job_group
-                elif args.backend == "slurm":
-                    scheduler = {"partition": args.partition, "exclusive": args.exclusive}
-                    if args.account is not None:
-                        scheduler["account"] = args.account
-                    if args.qos is not None:
-                        scheduler["qos"] = args.qos
-                limits = {
-                    "cpu_count": args.cpus,
-                    "memory_bytes": int(args.memory_gib * 2**30),
-                    "wall_seconds": args.wall_seconds,
-                    "license_queue_seconds": args.license_queue_seconds,
-                    "enforce_rlimit_as": args.enforce_rlimit_as,
+                prep_kwargs = _build_direct_prepare_kwargs(args, run_key=args.run_key, host_id=args.host)
+                output(manager.prepare(**prep_kwargs))
+            elif args.action == "run":
+                chosen_host = args.host
+                if not chosen_host and not args.hosts:
+                    from spiceowl.hosts import HostRegistry
+                    saved_hosts = HostRegistry(args.data_dir).list()
+                    if len(saved_hosts) == 1:
+                        chosen_host = saved_hosts[0]["host_id"]
+                    elif not saved_hosts:
+                        raise DomainError("No EDA host registered yet. Run 'spiceowl init' or pass --host <host_id>.")
+                    else:
+                        ids = ", ".join(h["host_id"] for h in saved_hosts[:10])
+                        raise DomainError(f"Multiple EDA hosts are registered ({ids}); specify --host <host_id> or --hosts ...")
+                run_key = args.run_key or _auto_run_key(args.netlist)
+                prep_kwargs = _build_direct_prepare_kwargs(args, run_key=run_key, host_id=chosen_host)
+                prepared = manager.prepare(**prep_kwargs)
+                run_id = prepared["run_id"]
+                staged = manager.stage(run_id)
+                recheck = False if args.skip_resource_recheck else None
+                launched = manager.launch(run_id, recheck_resources=recheck)
+                payload: dict = {
+                    "run_id": run_id,
+                    "prepare": prepared,
+                    "stage": staged,
+                    "launch": launched,
+                    "watched": False,
+                    "detached": False,
+                    "remote_cancelled": False,
+                    "monitor": None,
+                    "run": manager.read(run_id),
+                    "report": None,
                 }
-                recovery_policy = {
-                    "enabled": bool(args.enable_recovery),
-                    "max_recovery_attempts": args.max_recovery_attempts,
-                    "max_memory_bytes": int(round(max(float(args.max_memory_gib), float(args.memory_gib)) * 2**30)),
-                    "license_backoff_seconds": args.license_backoff_seconds,
-                    "candidate_host_ids": list(args.hosts) if args.hosts else [],
-                }
-                output(manager.prepare(
-                    run_key=args.run_key,
-                    netlist_text=netlist_text,
-                    host_id=args.host,
-                    host_ids=args.hosts,
-                    scan_hosts=args.scan_hosts,
-                    backend=args.backend,
-                    simulator=args.simulator,
-                    expected_version=args.expected_version,
-                    pin_version=not args.no_pin_version,
-                    support_files=support or None,
-                    limits=limits,
-                    scheduler=scheduler or None,
-                    output_format=args.output_format,
-                    include_dirs=args.include_dir or None,
-                    remote_python=args.remote_python,
-                    remote_root=args.remote_root,
-                    license_environment=license_env,
-                    source_commit=args.source_commit,
-                    recovery_policy=recovery_policy,
-                ))
+                if launched.get("state") in ("launch_outcome_unknown", "reconcile_required", "job_setup_failed"):
+                    if args.json:
+                        output(payload)
+                    else:
+                        print(format_direct_run_summary(payload))
+                    return 2
+                if not args.no_watch:
+                    payload["watched"] = True
+                    monitor = manager.monitor(
+                        interval_seconds=max(0.1, float(args.interval)),
+                        max_backoff_seconds=max(float(args.interval), 300.0),
+                    )
+                    monitor.watch(run_id, allow_collect=not args.no_collect)
+                    deadline = time.monotonic() + max(0.0, float(args.max_wait))
+                    receipt = None
+                    try:
+                        while True:
+                            receipt = monitor.poll_once(run_id)
+                            if receipt["watch_state"] != "armed" or time.monotonic() >= deadline:
+                                break
+                            sleep_for = min(float(args.interval), max(0.0, deadline - time.monotonic()))
+                            if sleep_for > 0:
+                                time.sleep(sleep_for)
+                    except KeyboardInterrupt:
+                        payload["detached"] = True
+                        receipt = monitor.snapshot(run_id)
+                    payload["monitor"] = receipt
+                    payload["run"] = manager.read(run_id)
+                    if not args.no_collect:
+                        try:
+                            payload["report"] = manager.report(run_id)
+                        except DomainError:
+                            payload["report"] = None
+                    if args.json:
+                        output(payload)
+                    else:
+                        print(format_direct_run_summary(payload))
+                    return 0 if (not payload["detached"] and receipt and receipt.get("watch_state") == "terminal") else 2
+                if args.json:
+                    output(payload)
+                else:
+                    print(format_direct_run_summary(payload))
+                return 0
             elif args.action == "runs":
-                output(manager.list())
+                runs_data = manager.list()
+                if args.table:
+                    print(format_direct_runs_table(runs_data))
+                else:
+                    output(runs_data)
             elif args.action == "inspect":
                 output(manager.read(args.run_id))
             elif args.action == "lookup":
@@ -681,7 +948,11 @@ def main(argv=None):
             elif args.action == "collect":
                 output(manager.collect(args.run_id))
             elif args.action == "report":
-                output(manager.report(args.run_id))
+                rep = manager.report(args.run_id)
+                if args.human:
+                    print(format_direct_report(rep))
+                else:
+                    output(rep)
             elif args.action == "recover":
                 res = manager.evaluate_and_recover(args.run_id, execute=not args.dry_run)
                 output(res)
@@ -721,7 +992,11 @@ def main(argv=None):
                 from spiceowl.batch import DirectBatchManager
                 bman = DirectBatchManager(manager.data_dir, manager)
                 if args.action == "batches":
-                    output({"batches": bman.list()})
+                    batches_data = bman.list()
+                    if args.table:
+                        print(format_batches_table(batches_data))
+                    else:
+                        output({"batches": batches_data})
                 elif args.action == "batch-demo":
                     res = bman.create_demo_batch(kind=args.kind, batch_id=args.batch_id)
                     output({"batch": res["batch"], "summary": res["summary"]})
@@ -869,19 +1144,35 @@ def main(argv=None):
             if args.action == "add":
                 output(registry.add(load_profile(args.file)))
             elif args.action == "list":
-                output(registry.list())
+                hosts_data = registry.list()
+                if args.table:
+                    print(format_hosts_table(hosts_data))
+                else:
+                    output(hosts_data)
             elif args.action == "inspect":
                 output(registry.inspect(args.host_id))
             elif args.action == "import-pool":
                 output(registry.import_pool(args.template, args.names))
             elif args.action == "scan":
-                output(registry.scan(args.hosts))
+                scan_res = registry.scan(args.hosts)
+                if args.table:
+                    print(format_host_scan_table(scan_res))
+                else:
+                    output(scan_res)
             elif args.action == "resources":
-                output(registry.resources(args.host_id))
+                res_data = registry.resources(args.host_id)
+                if args.table:
+                    print(format_host_resources(res_data))
+                else:
+                    output(res_data)
             elif args.action == "recommend":
                 if not 0 < args.memory_gib <= 1048576:
                     raise DomainError("Memory must be a positive finite GiB value.")
-                output(registry.recommend({"cpu_count": args.cpus, "memory_bytes": int(args.memory_gib * 2**30), "simulator": args.simulator}))
+                rec_data = registry.recommend({"cpu_count": args.cpus, "memory_bytes": int(args.memory_gib * 2**30), "simulator": args.simulator})
+                if args.table:
+                    print(format_host_recommend(rec_data))
+                else:
+                    output(rec_data)
             else:
                 result = registry.probe(args.host_id)
                 output(result)

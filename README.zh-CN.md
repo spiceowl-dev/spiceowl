@@ -6,7 +6,7 @@
 
 <p align="center"><strong>你去休息，仿真我盯。</strong></p>
 <p align="center">专为模拟 / 混合信号 IC 工程师打造的开源、Web 优先 AI Agent 仿真工作台。</p>
-<p align="center"><a href="README.md">English</a> · 简体中文 · <a href="docs/direct-execution.md">直连执行与有界恢复</a> · <a href="docs/cross-platform.md">跨平台与自动测试</a> · <a href="docs/architecture.md">架构设计</a> · <a href="docs/roadmap.md">开发路线</a> · <a href="CONTRIBUTING.md">参与贡献</a></p>
+<p align="center"><a href="README.md">English</a> · 简体中文 · <a href="docs/cli-guide.md">纯 CLI 轻量指南</a> · <a href="docs/direct-execution.md">直连执行与有界恢复</a> · <a href="docs/cross-platform.md">跨平台与自动测试</a> · <a href="docs/architecture.md">架构设计</a> · <a href="docs/roadmap.md">开发路线</a> · <a href="CONTRIBUTING.md">参与贡献</a></p>
 
 <p align="center"><a href="https://spiceowl-dev.github.io/spiceowl/"><strong>打开 SpiceOwl 正式网页工作台</strong></a> · <a href="https://spiceowl-dev.github.io/spiceowl/workflow.html#so-videos"><strong>观看完整宣传片与全流程实录</strong></a> · <a href="https://spiceowl-dev.github.io/spiceowl/workflow.html">产品展示页</a> · <a href="https://github.com/spiceowl-dev/spiceowl/releases/tag/demo-videos-v1">下载高清视频</a></p>
 
@@ -161,6 +161,34 @@ spiceowl/
 2. 点击右上角「**连接本机**」，按 30 秒向导双击安装一次无界面 Connector（macOS `.command` / Windows `.bat` / Linux 脚本）。
 3. 在「服务器资源」使用**可视化 SSH 向导**连上你的 EDA 集群，随后通过 AI 对话或**网页只读 Library Manager** 打开电路即可开跑。
 
+### 轻量化纯 CLI 模式（不开网页 · 无后台常驻）
+
+如果你只想在终端里轻量使用 SpiceOwl，**不需要网页界面、不需要注册 `spiceowl://` 协议、也不希望后台常驻连接器**，可直接一行命令安装纯 CLI（零第三方依赖，详见[纯 CLI 轻量指南](docs/cli-guide.md)）：
+
+```bash
+# macOS / Linux（独立虚拟环境安装到 ~/.local/bin；缺 Python 3.11+ 自动通过 uv 准备）
+curl -fsSL https://raw.githubusercontent.com/spiceowl-dev/spiceowl/main/scripts/install-cli.sh | sh
+
+# 或使用 uv / pipx / pip（需 Python 3.11+，无需 git）
+uv tool install https://github.com/spiceowl-dev/spiceowl/archive/refs/heads/main.zip
+```
+
+```powershell
+# Windows PowerShell（免管理员安装到用户 PATH，无后台常驻、不弹浏览器）
+irm https://raw.githubusercontent.com/spiceowl-dev/spiceowl/main/scripts/install-cli.ps1 | iex
+```
+
+```bash
+# 交互式初始化 + 一键提交/盯守/回收/五维报告（Ctrl-C 仅退出前台监控，绝不中断远端仿真）
+spiceowl init
+spiceowl hosts list --table
+spiceowl direct run --netlist ./amp.scs --host lab-sim --backend slurm --partition compute \
+  --enable-recovery --max-recovery-attempts 2 --max-memory-gib 32
+spiceowl direct runs --table
+spiceowl direct report <run_id> --human
+spiceowl direct recovery-report <run_id> --markdown
+```
+
 ### 开发者 / 本地源码运行
 
 克隆仓库后执行 `python3 scripts/setup_dev.py` 即可自动安装固定版本的完整开发环境，随后运行 `.venv/bin/spiceowl serve --demo`（详见[开发者环境说明](docs/developer-setup.md)）；或在 macOS / Linux / Windows 使用 Python 3.11+ 直接安装（见[跨平台指南](docs/cross-platform.md)）：
@@ -193,17 +221,18 @@ py -3 -m venv .venv
 .venv\Scripts\python.exe scripts\run_full_tests.py
 ```
 
-### CLI 原生直连执行（可选）
+### CLI 分步直连执行（脚本 / JSON 模式）
 
 ```bash
 # 冻结输入并开启 M4 有界自动恢复（许可证退避重提 + OOM 内存扩配/主机迁移）
-spiceowl direct prepare --run-key amp-tran-01 --netlist ./amp.scs --host lab-sim --backend slurm \
-  --enable-recovery --max-recovery-attempts 2 --max-memory-gb 32 --allow-host-relocation
+spiceowl direct prepare --run-key amp-tran-01 --netlist ./amp.scs --hosts lab-01 lab-02 --backend slurm \
+  --partition compute --enable-recovery --max-recovery-attempts 2 --max-memory-gib 32
 spiceowl direct stage amp-tran-01
 spiceowl direct launch amp-tran-01
-spiceowl direct watch amp-tran-01 --allow-collect --auto-resume-watch
+spiceowl direct watch amp-tran-01 --allow-collect
 
-# 搜索持久化恢复报告
+# 查看五维摘要或搜索持久化恢复报告
+spiceowl direct report amp-tran-01 --human
 spiceowl direct recovery-reports --query oom
 spiceowl direct recovery-report amp-tran-01 --markdown
 ```

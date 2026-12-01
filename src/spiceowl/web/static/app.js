@@ -1466,7 +1466,17 @@ function renderRemoteConnectFormHtml({bridgeMode = false} = {}) {
       </form>
       <p class="subtle-note" style="margin-top:8px">💡 若已在终端执行 <code>spiceowl open</code>，浏览器会自动弹出并免输密码进入工作台。</p>
     </div>
-    ${helperSection}`;
+    ${helperSection}
+    <details class="remote-connect-legacy" style="margin-top:10px">
+      <summary>只想在终端用命令行（纯 CLI 轻量化模式 · 无需网页与后台常驻）</summary>
+      <p class="subtle-note" style="margin-top:8px">零第三方依赖，不注册协议、不开机自启、不弹浏览器：</p>
+      <pre class="public-command" style="margin:8px 0"># macOS / Linux
+curl -fsSL https://raw.githubusercontent.com/spiceowl-dev/spiceowl/${escape(demoSource().branch)}/scripts/install-cli.sh | sh
+
+# Windows PowerShell
+irm https://raw.githubusercontent.com/spiceowl-dev/spiceowl/${escape(demoSource().branch)}/scripts/install-cli.ps1 | iex</pre>
+      <div class="dialog-actions"><a class="button secondary" href="#local" data-action="connector-close">查看完整纯 CLI 速查指南</a></div>
+    </details>`;
 }
 
 function renderConnectorDialog() {
@@ -2150,6 +2160,27 @@ function quickstartPage() {
       </div>
     </section>`;
 
+  const cliEntrySection = pub ? `
+    <details class="home-advanced" style="margin-top:14px" data-cli-quickstart="1">
+      <summary>只想用命令行（纯 CLI 轻量化入口 · 不开网页 · 无后台常驻）</summary>
+      <div style="padding-top:10px">
+        <p class="subtle-note" style="margin:0 0 8px">SpiceOwl 是零第三方依赖的 Python 3.11+ CLI 包，可直接一行安装到用户 <code>PATH</code>，无需连接器与浏览器：</p>
+        <pre class="public-command" style="margin:8px 0"># macOS / Linux
+curl -fsSL https://raw.githubusercontent.com/spiceowl-dev/spiceowl/${escape(demoSource().branch)}/scripts/install-cli.sh | sh
+
+# Windows PowerShell
+irm https://raw.githubusercontent.com/spiceowl-dev/spiceowl/${escape(demoSource().branch)}/scripts/install-cli.ps1 | iex
+
+# 初始化并一键运行仿真（Ctrl-C 仅退出前台监控，绝不杀远端任务）
+spiceowl init
+spiceowl direct run --netlist ./tb.scs --host &lt;host_id&gt;</pre>
+        <div class="direct-actions">
+          <a class="button secondary small" href="#local">查看完整 CLI 与连接器安装说明 →</a>
+          <a class="button secondary small" href="${demoDocument('docs/cli-guide.md')}" target="_blank" rel="noopener noreferrer">纯 CLI 指南 ↗</a>
+        </div>
+      </div>
+    </details>` : '';
+
   return `
     <div class="home-shell">
       <header class="home-hero">
@@ -2161,6 +2192,7 @@ function quickstartPage() {
       ${agentSection}
       ${serverSection}
       ${nextStepSection}
+      ${cliEntrySection}
     </div>`;
 }
 
@@ -5619,10 +5651,65 @@ function renderAgentEvalHtml(ev) {
 }
 
 function publicLocalPage() {
-  return heading('本机连接器 · LOCAL CONNECTOR', '安装一次无界面连接器，从此所有操作全在当前网页完成', '您不需要另开一套本地网页或每次敲命令行。在自己的电脑上安装一次 SpiceOwl Connector（注册 spiceowl:// 协议，免管理员权限），以后只需打开当前网页点「连接本机连接器」即可直连 SSH 服务器与本机 Codex Agent。') + `<section class="panel public-info" data-public-demo-info="local"><div class="panel-body"><span class="chip green">macOS · Linux · 原生 Windows（无需 WSL · 免管理员）</span><h2>一生只需安装一次本机连接器</h2><div class="direct-actions" style="margin-bottom:14px"><button type="button" class="button primary" data-action="connector-wake-legacy">🔌 立即检测 / 唤起本机连接器</button><a class="button secondary" href="${demoRepository}/archive/refs/heads/${escape(demoSource().branch)}.zip" target="_blank" rel="noopener noreferrer">下载安装压缩包 (.zip)</a></div><div class="public-feature-grid"><article><h3>Windows 一键安装</h3><p>解压后双击 <code>Install SpiceOwl Connector.bat</code>，自动写入当前用户注册表 <code>HKCU\\Software\\Classes\\spiceowl</code> 并静默启动后台连接器（无黑框）。首次双击如弹出 Windows SmartScreen 拦截，点击「更多信息 → 仍要运行」即可。</p></article><article><h3>macOS 一键安装</h3><p>解压后双击 <code>Install SpiceOwl Connector.command</code>，自动在 <code>~/Applications</code> 生成轻量 <code>SpiceOwl Connector.app</code> 并后台常驻。</p></article></div><details class="host-form-details"><summary>开发者命令行一键安装（需要 Python 3.11+）</summary><pre class="public-command">git clone --branch ${escape(demoSource().branch)} https://github.com/spiceowl-dev/spiceowl.git
+  const branch = escape(demoSource().branch);
+  const rawBase = `https://raw.githubusercontent.com/spiceowl-dev/spiceowl/${branch}`;
+  const zipUrl = `${demoRepository}/archive/refs/heads/${branch}.zip`;
+  return heading('本机连接器与纯 CLI · LOCAL & CLI', '两种本地使用方式：网页连接器或纯命令行（CLI-Only）', '喜欢图形界面与交互波形可安装一次无界面本机连接器；若只想在终端里轻量化提交/盯守仿真，可直接一行安装纯 CLI（不注册协议、无后台常驻、不弹网页）。')
+    + `<section class="panel public-info" data-public-demo-info="local"><div class="panel-body">
+      <span class="chip green">macOS · Linux · 原生 Windows（无需 WSL · 免管理员）</span>
+      <h2>方式一：网页工作台 + 本机连接器（完整图形界面）</h2>
+      <div class="direct-actions" style="margin-bottom:14px">
+        <button type="button" class="button primary" data-action="connector-wake-legacy">🔌 立即检测 / 唤起本机连接器</button>
+        <a class="button secondary" href="${zipUrl}" target="_blank" rel="noopener noreferrer">下载安装压缩包 (.zip)</a>
+      </div>
+      <div class="public-feature-grid">
+        <article><h3>Windows 一键安装</h3><p>解压后双击 <code>Install SpiceOwl Connector.bat</code>，自动写入当前用户注册表 <code>HKCU\\Software\\Classes\\spiceowl</code> 并静默启动后台连接器（无黑框）。首次双击如弹出 Windows SmartScreen 拦截，点击「更多信息 → 仍要运行」即可。</p></article>
+        <article><h3>macOS 一键安装</h3><p>解压后双击 <code>Install SpiceOwl Connector.command</code>，自动在 <code>~/Applications</code> 生成轻量 <code>SpiceOwl Connector.app</code> 并后台常驻。</p></article>
+        <article><h3>连接后即可删包</h3><p>安装完成后直接留在本网页点「检测 / 唤起本机连接器」，系统会通过 <code>spiceowl://start</code> 完成配对并解锁 SSH 集群向导与本机 Agent。</p></article>
+      </div>
+      <hr style="border:none;border-top:1px solid var(--line);margin:22px 0">
+      <div data-cli-install-card="1">
+        <span class="chip">CLI-ONLY · 零第三方依赖 · 无后台常驻 · 不开浏览器</span>
+        <h2 style="margin-top:8px">方式二：轻量化纯命令行入口（CLI 模式）</h2>
+        <p class="subtle-note">专为只需要终端提交/监控仿真或脚本集成的轻量用户设计：独立安装到用户 <code>PATH</code>，<strong>不注册 <code>spiceowl://</code>、不开机自启、不启后台服务</strong>，随时一行卸载。</p>
+        <div class="public-feature-grid">
+          <article>
+            <h3>macOS / Linux 一行安装</h3>
+            <pre class="public-command" style="margin:8px 0">curl -fsSL ${rawBase}/scripts/install-cli.sh | sh</pre>
+            <p>自动安装到 <code>~/.local/bin/spiceowl</code>（缺 Python 3.11+ 自动通过 <code>uv</code> 准备）。</p>
+          </article>
+          <article>
+            <h3>Windows PowerShell 一行安装</h3>
+            <pre class="public-command" style="margin:8px 0">irm ${rawBase}/scripts/install-cli.ps1 | iex</pre>
+            <p>免管理员安装到 <code>%LOCALAPPDATA%\\SpiceOwl-CLI</code> 并自动加入用户 <code>PATH</code>。</p>
+          </article>
+          <article>
+            <h3>uv / pipx / pip 直接安装</h3>
+            <pre class="public-command" style="margin:8px 0">uv tool install ${zipUrl}</pre>
+            <p>已有 Python 3.11+ 时也可直接 <code>pip install --user</code>（发布 PyPI 后支持 <code>pip install spiceowl</code> / <code>uvx spiceowl</code>）。</p>
+          </article>
+        </div>
+        <details class="host-form-details" open>
+          <summary>纯 CLI 60 秒速查命令（无需网页）</summary>
+          <pre class="public-command">spiceowl init                                         # 交互式检查环境并注册 SSH 主机
+spiceowl hosts list --table                           # 以表格查看已注册 EDA 主机与余量
+spiceowl direct run --netlist ./tb.scs --host lab-sim # 一键准备/上传/提交/监控/输出五维报告
+spiceowl direct runs --table                          # 查看历史仿真状态表
+spiceowl direct report &lt;run_id&gt; --human               # 打印五维工程结论摘要
+spiceowl remote api GET /api/direct/runs              # 直连远端 spiceowl-server API（给脚本/Agent 用）</pre>
+        </details>
+      </div>
+      <details class="host-form-details"><summary>开发者源码安装（需要 Git 与 Python 3.11+）</summary><pre class="public-command">git clone --branch ${branch} https://github.com/spiceowl-dev/spiceowl.git
 cd spiceowl
 python3 -m pip install -e .
-spiceowl connector install</pre></details><p class="subtle-note">安装完成后直接留在本网页点击「🔌 连接本机连接器」，系统会自动通过 <code>spiceowl://start</code> 唤起连接器并在本页解锁「✦ 新手步步教程 → 第 5 步」真实 SSH 服务器向导。</p><div class="public-info-links"><a class="button primary" href="#quickstart">回到 5 步网页教程</a><a class="button secondary" href="${demoDocument('docs/host-onboarding.md')}" target="_blank" rel="noopener noreferrer">SSH 服务器接入指南</a><a class="button secondary" href="#overview">返回仿真总览</a></div></div></section>`;
+spiceowl connector install</pre></details>
+      <div class="public-info-links">
+        <a class="button primary" href="#quickstart">回到首页与连接</a>
+        <a class="button secondary" href="${demoDocument('docs/cli-guide.md')}" target="_blank" rel="noopener noreferrer">完整纯 CLI 使用指南 ↗</a>
+        <a class="button secondary" href="${demoDocument('docs/host-onboarding.md')}" target="_blank" rel="noopener noreferrer">SSH 服务器接入指南 ↗</a>
+        <a class="button secondary" href="#overview">返回仿真总览</a>
+      </div>
+    </div></section>`;
 }
 
 function publicHostPage() {
