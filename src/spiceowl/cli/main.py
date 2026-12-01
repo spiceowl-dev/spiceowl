@@ -15,6 +15,34 @@ from spiceowl.service import Controller
 from spiceowl.storage.sqlite import Store
 
 
+def _ensure_headless_stdio(data_dir: str | Path):
+    """Ensure sys.stdout/sys.stderr are writable streams under Windows pythonw.exe.
+
+    When Windows HKCU Run autostart launches `pythonw.exe` without a console,
+    Python initializes `sys.stdout` and `sys.stderr` to `None`. Attaching them
+    to `<data_dir>/connector.log` (falling back to `os.devnull`) prevents
+    `AttributeError` inside `traceback.print_exc()` or `sys.stderr.write()` and
+    captures login-time startup diagnostics.
+    """
+    if sys.stdout is not None and sys.stderr is not None:
+        return None
+    log_fh = None
+    try:
+        state_root = Path(data_dir).expanduser().resolve()
+        state_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        log_fh = (state_root / "connector.log").open("a", encoding="utf-8", errors="replace")
+    except OSError:
+        try:
+            log_fh = open(os.devnull, "a", encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+    if sys.stdout is None:
+        sys.stdout = log_fh
+    if sys.stderr is None:
+        sys.stderr = log_fh
+    return log_fh
+
+
 def parser():
     result = argparse.ArgumentParser(prog="spiceowl", description="Simulation engine SDK/CLI with standalone Codex and embedded CircuitGit Agent modes.")
     result.add_argument("--version", action="version", version=f"SpiceOwl {__version__}")
@@ -928,6 +956,7 @@ def main(argv=None):
             return 0
         with Controller(args.data_dir, agent_mode=args.agent_mode if args.command == 'serve' else 'embedded_in_circuitgit') as app:
             if args.command == "serve":
+                headless_stdio_fh = _ensure_headless_stdio(app.store.directory) if args.headless else None
                 from spiceowl.connector import (
                     DEFAULT_CONNECTOR_PORT,
                     candidate_connector_ports,
@@ -996,6 +1025,15 @@ def main(argv=None):
                     finally:
                         if args.headless:
                             cleanup_connector_runtime_files(app.store.directory, bound_port)
+                        if headless_stdio_fh is not None:
+                            try:
+                                if sys.stdout is headless_stdio_fh:
+                                    sys.stdout = None
+                                if sys.stderr is headless_stdio_fh:
+                                    sys.stderr = None
+                                headless_stdio_fh.close()
+                            except OSError:
+                                pass
             elif args.command == "demo":
                 output(app.seed_demo())
             elif args.command == "connections":

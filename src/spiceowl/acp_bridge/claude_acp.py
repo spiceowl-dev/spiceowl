@@ -179,6 +179,8 @@ class _ClaudeSession:
             argv.extend(["--mcp-config", str(cfg_path)])
 
         env = augmented_path_env()
+        env.setdefault("PYTHONUTF8", "1")
+        env.setdefault("PYTHONIOENCODING", "utf-8")
         self._proc = subprocess.Popen(
             windows_batch_argv(argv),
             cwd=self.cwd,
@@ -807,6 +809,13 @@ class ClaudeAcpServer:
 
 
 def main() -> int:
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
     return ClaudeAcpServer().run_forever()
 
 

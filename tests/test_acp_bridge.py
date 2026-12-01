@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 from pathlib import Path
 import shlex
 import sys
@@ -799,9 +800,19 @@ class BuiltinClaudeAcpWrapperTests(unittest.TestCase):
             fake_claude = root / "fake_claude.py"
             fake_claude.write_text(FAKE_CLAUDE_CLI_SCRIPT.replace("__PYTHON__", sys.executable), encoding="utf-8")
             fake_claude.chmod(0o755)
-            wrapper_cmd = f"{shlex.quote(sys.executable)} -m spiceowl.acp_bridge.claude_acp"
+            fake_claude_bin = fake_claude
+            if os.name == "nt":
+                # Windows CreateProcess cannot execute .py shebangs directly; a .cmd shim
+                # mirrors real npm-installed `claude.cmd` and exercises windows_batch_argv.
+                fake_claude_cmd = root / "fake_claude.cmd"
+                fake_claude_cmd.write_text(
+                    f'@echo off\r\n"{sys.executable}" -X utf8 "%~dp0fake_claude.py" %*\r\n',
+                    encoding="utf-8",
+                )
+                fake_claude_bin = fake_claude_cmd
+            wrapper_cmd = f"{shlex.quote(sys.executable)} -X utf8 -m spiceowl.acp_bridge.claude_acp"
 
-            with patch.dict("os.environ", {"SPICEOWL_CLAUDE_EXECUTABLE": str(fake_claude)}):
+            with patch.dict("os.environ", {"SPICEOWL_CLAUDE_EXECUTABLE": str(fake_claude_bin)}):
                 bridge = AcpBridge(
                     root / "state",
                     mode="standalone",

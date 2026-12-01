@@ -28,11 +28,13 @@ if exist "%VENV_DIR%\Scripts\python.exe" (
 set "PY_CMD="
 set "PY_ARG="
 set "USE_UV="
+set "REUSE_VENV="
 
 if exist "%VENV_DIR%\Scripts\python.exe" (
   "%VENV_DIR%\Scripts\python.exe" -X utf8 -c "import ssl, sqlite3, sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
   if not errorlevel 1 (
     set "PY_CMD=%VENV_DIR%\Scripts\python.exe"
+    set "REUSE_VENV=1"
     goto :setup_venv
   )
 )
@@ -153,11 +155,11 @@ goto :copy_pkg
 
 :setup_venv
 echo [2/4] 创建永久独立虚拟环境并安装 SpiceOwl（%VENV_DIR%）…
-if not exist "%VENV_DIR%\Scripts\python.exe" (
+if not defined REUSE_VENV (
   if defined PY_ARG (
-    "%PY_CMD%" %PY_ARG% -m venv "%VENV_DIR%"
+    "%PY_CMD%" %PY_ARG% -m venv --clear "%VENV_DIR%"
   ) else (
-    "%PY_CMD%" -m venv "%VENV_DIR%"
+    "%PY_CMD%" -m venv --clear "%VENV_DIR%"
   )
   if errorlevel 1 (
     echo ❌ 创建独立虚拟环境失败，请检查 Python 安装或关闭杀毒软件拦截后重试。
@@ -205,30 +207,33 @@ if exist "%STATUS_TMP%" (
   set /p CONN_URL=<"%STATUS_TMP%"
   del /f /q "%STATUS_TMP%" >nul 2>&1
 )
-if defined CONN_URL (
-  echo.
-  echo ============================================================
-  echo ✅ 安装并启动全部完成！（安装目录：%APP_HOME%）
-  echo    • 后台连接器已就绪：%CONN_URL%/health
-  echo    • spiceowl:// 唤醒协议与无黑框开机静默自启已自动配置
-  echo    • 本次下载的压缩包和解压目录现在可以安全删除
-  echo ============================================================
-  if not defined SPICEOWL_NO_BROWSER (
-    start "" "https://spiceowl-dev.github.io/spiceowl/?connect=1#quickstart"
-  )
-) else (
-  echo.
-  echo ⚠️  协议已注册，但后台服务尚未就绪，请查看日志：%LOCALAPPDATA%\spiceowl\connector.log
-  if exist "%LOCALAPPDATA%\spiceowl\connector.log" (
-    echo ---- 最近日志（connector.log）----
-    "%PERM_PY%" -X utf8 -c "import os, pathlib; p = pathlib.Path(os.environ['LOCALAPPDATA']) / 'spiceowl' / 'connector.log'; lines = [l for l in p.read_text(encoding='utf-8', errors='replace').splitlines() if l.strip()]; print('\n'.join(lines[-10:]))"
-    echo ----------------------------------
-  )
-  echo 💡 Windows 常见排查：
-  echo    1. 如报错包含 WinError 10013，通常是 Hyper-V / WSL2 / Docker 保留了端口段，可运行：
-  echo       netsh interface ipv4 show excludedportrange protocol=tcp
-  echo    2. 如报错包含 WinError 10048，说明端口已被占用，可运行：
-  echo       netstat -ano ^| findstr 8765
+if not defined CONN_URL goto :install_not_ready
+echo.
+echo ============================================================
+echo ✅ 安装并启动全部完成！（安装目录：%APP_HOME%）
+echo    • 后台连接器已就绪：%CONN_URL%/health
+echo    • spiceowl:// 唤醒协议与无黑框开机静默自启已自动配置
+echo    • 本次下载的压缩包和解压目录现在可以安全删除
+echo ============================================================
+if not defined SPICEOWL_NO_BROWSER (
+  start "" "https://spiceowl-dev.github.io/spiceowl/?connect=1#quickstart"
 )
+goto :install_done
+
+:install_not_ready
+echo.
+echo ⚠️  协议已注册，但后台服务尚未就绪，请查看日志：%LOCALAPPDATA%\spiceowl\connector.log
+if exist "%LOCALAPPDATA%\spiceowl\connector.log" (
+  echo ---- 最近日志（connector.log）----
+  "%PERM_PY%" -X utf8 -c "import os, pathlib; p = pathlib.Path(os.environ['LOCALAPPDATA']) / 'spiceowl' / 'connector.log'; lines = [l for l in p.read_text(encoding='utf-8', errors='replace').splitlines() if l.strip()]; print('\n'.join(lines[-10:]))"
+  echo ----------------------------------
+)
+echo 💡 Windows 常见排查：
+echo    1. 如报错包含 WinError 10013，通常是 Hyper-V / WSL2 / Docker 保留了端口段，可运行：
+echo       netsh interface ipv4 show excludedportrange protocol=tcp
+echo    2. 如报错包含 WinError 10048，说明端口已被占用，可运行：
+echo       netstat -ano ^| findstr 8765
+
+:install_done
 echo.
 if not defined SPICEOWL_NO_PAUSE pause

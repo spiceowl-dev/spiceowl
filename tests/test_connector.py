@@ -11,6 +11,7 @@ import plistlib
 import re
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -353,6 +354,30 @@ class TestLocalConnectorAndPairing(unittest.TestCase):
             with web_server._LoopbackHTTPServer(("127.0.0.1", 0), web_server.BaseHTTPRequestHandler) as srv:
                 self.assertEqual(srv.server_name, "127.0.0.1")
                 self.assertEqual(srv.allow_reuse_address, not web_server.IS_WINDOWS)
+
+    def test_ensure_headless_stdio_handles_pythonw_none_streams(self):
+        from spiceowl.cli.main import _ensure_headless_stdio
+
+        with tempfile.TemporaryDirectory(prefix="spiceowl-pythonw-") as tmp:
+            root = Path(tmp)
+            orig_out, orig_err = sys.stdout, sys.stderr
+            fh = None
+            try:
+                sys.stdout = None
+                sys.stderr = None
+                fh = _ensure_headless_stdio(root)
+                self.assertIsNotNone(fh)
+                self.assertIs(sys.stdout, fh)
+                self.assertIs(sys.stderr, fh)
+                sys.stderr.write("pythonw diagnostic line\n")
+                sys.stderr.flush()
+            finally:
+                sys.stdout = orig_out
+                sys.stderr = orig_err
+                if fh is not None:
+                    fh.close()
+            log_text = (root / "connector.log").read_text(encoding="utf-8")
+            self.assertIn("pythonw diagnostic line", log_text)
 
 
 if __name__ == "__main__":
