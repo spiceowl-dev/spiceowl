@@ -1412,10 +1412,13 @@ def _run_oa_geometry_dump(work_dir, env_hint, skill_text):
     last_err = ''
     for tname, tcmd in tool_invocations:
         for argv in _build_env_cmds(tcmd):
+            devnull_fh = None
             try:
+                devnull_fh = open(os.devnull, 'rb')
                 proc = subprocess.Popen(
                     argv,
                     cwd=work_dir,
+                    stdin=devnull_fh,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                 )
@@ -1430,6 +1433,12 @@ def _run_oa_geometry_dump(work_dir, env_hint, skill_text):
                     last_err = '[%s] %s' % (tname, snippet)
             except Exception as exc:
                 last_err = '[%s] %s' % (tname, str(exc))
+            finally:
+                if devnull_fh is not None:
+                    try:
+                        devnull_fh.close()
+                    except Exception:
+                        pass
     return None, None, last_err or 'OA SKILL geometry extraction unavailable'
 
 
@@ -2122,13 +2131,29 @@ def export_remote_schematic(
     if not isinstance(file_name, str) or not isinstance(text, str) or not isinstance(support, dict):
         raise DomainError("Incomplete remote schematic export payload.")
     rnl_stats: dict[str, Any] = {"applied": False, "cells": 0, "placed": 0, "wires": 0, "ports": 0, "labels": 0}
+    warnings = list(data.get("warnings") or [])
     oa_geom = data.get("oa_geometry")
     if preserve_rnl and isinstance(oa_geom, dict) and oa_geom.get("ok"):
         annotated, rnl_stats = inject_rnl_geometry(text, oa_geom)
         if len(annotated.encode("utf-8")) <= MAX_FILE_BYTES:
             text = annotated
         else:
-            rnl_stats = {"applied": False, "reason": "exceeds_1mib_with_rnl", "cells": 0, "placed": 0, "wires": 0, "ports": 0, "labels": 0}
+            # Large hierarchical Virtuoso schematics can exceed 1 MiB when every child subcircuit's
+            # symbol graphics are embedded. Preserve exact top-level OA coordinates instead of dropping all.
+            top_name = str((oa_geom.get("top") or {}).get("cell") or "")
+            raw_cells = oa_geom.get("cells") or []
+            top_cells = [c for c in raw_cells if isinstance(c, dict) and c.get("cell") == top_name]
+            if not top_cells and raw_cells:
+                top_cells = [raw_cells[0]]
+            top_geom = {**oa_geom, "cells": top_cells}
+            top_annotated, top_stats = inject_rnl_geometry(text, top_geom)
+            if top_stats.get("applied") and len(top_annotated.encode("utf-8")) <= MAX_FILE_BYTES:
+                text = top_annotated
+                rnl_stats = {**top_stats, "partial_top_only": True}
+                warnings.append("Full hierarchical RNL exceeded 1 MiB; preserved exact top-level Virtuoso OA coordinates.")
+            else:
+                rnl_stats = {"applied": False, "reason": "exceeds_1mib_with_rnl", "cells": 0, "placed": 0, "wires": 0, "ports": 0, "labels": 0}
+                warnings.append("Exported schematic with RNL geometry exceeded 1 MiB limit; returned electrical netlist only.")
     if len(text.encode("utf-8")) > MAX_FILE_BYTES:
         raise DomainError("Exported schematic netlist exceeds 1 MiB import limit.", "too_large")
     return {
@@ -2150,7 +2175,7 @@ def export_remote_schematic(
         "rnl_stats": rnl_stats,
         "si_tool": str(data.get("si_tool") or "si"),
         "oa_tool": str(data.get("oa_tool") or "") or None,
-        "warnings": list(data.get("warnings") or [])[:16],
+        "warnings": warnings[:16],
     }
 
 
