@@ -1449,6 +1449,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     from spiceowl.onboarding.ssh_import import validate_circuitgit_entry
                     entry = validate_circuitgit_entry(self.body(max_bytes=2 * 1024 * 1024 + 65536))
                     circuitgit_entry_box["entry"] = entry
+                    _sync_workspace_source(entry, source_origin="circuitgit")
                     return self.reply({"active": True, "entry": entry})
                 if self.command == "DELETE":
                     circuitgit_entry_box["entry"] = None

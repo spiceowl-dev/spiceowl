@@ -527,6 +527,8 @@ def start_connector_background(
         "--port",
         str(int(target_port)),
         "--headless",
+        "--frame-ancestor",
+        "https://chipdock-dev.github.io",
     ]
     if enable_direct_exec:
         cmd.append("--enable-direct-exec")

@@ -1264,6 +1264,9 @@ def main(argv=None):
                 if args.allowed_origin:
                     from spiceowl.web.server import DEFAULT_WEB_ORIGINS
                     extra_origins = set(DEFAULT_WEB_ORIGINS) | set(args.allowed_origin)
+                frame_ancestors = list(args.frame_ancestor or ())
+                if args.headless and "https://chipdock-dev.github.io" not in frame_ancestors:
+                    frame_ancestors.append("https://chipdock-dev.github.io")
                 server_kwargs = dict(
                     live_client_config=args.live_client_config,
                     codex_executable=args.codex_executable,
@@ -1274,7 +1277,7 @@ def main(argv=None):
                     circuitgit_sdk_path=args.circuitgit_sdk_path,
                     enable_direct_exec=args.enable_direct_exec,
                     allowed_origins=extra_origins,
-                    frame_ancestors=args.frame_ancestor,
+                    frame_ancestors=frame_ancestors or None,
                 )
                 ports_to_try = (
                     candidate_connector_ports(args.port)
