@@ -139,5 +139,14 @@ assert.equal(requests.length, 0, 'Even a forged enabled button cannot submit a s
 run("setCodexStatus({mode:'embedded_in_circuitgit',state:'external',connected:false,cursor:8,pending_approvals:[]});");
 assert.equal(streams[0].closed, true);
 assert.doesNotMatch(run('nativeChat()'), /codex-connect-form|codex-message-form/);
+run("simSourceState.embedMode = true; state.agent_channel = {mode: 'embedded_in_circuitgit', connection_status: 'connected'};");
+const embeddedNative = run('nativeChat()');
+assert.match(embeddedNative, /data-action="circuitgit-ask-agent"/);
+assert.doesNotMatch(embeddedNative, /target="_blank"|codex-connect-form/);
+const embeddedQuickstart = run('quickstartPage()');
+assert.match(embeddedQuickstart, /data-agent-mode="embedded_in_circuitgit"/);
+assert.match(embeddedQuickstart, /data-action="circuitgit-ask-agent"/);
+assert.doesNotMatch(embeddedQuickstart, /home-connect-codex|home-agent-backend|target="_blank"/);
+run("simSourceState.embedMode = false;");
 assert.doesNotMatch(source, /spiceowl\.native-pending|pollNative|\/api\/native-agents|\/api\/agent-questions/);
 console.log('PASS: dual mode rendering, explicit-only connection, escaped SSE/tool/approval cards, cursor deduplication, uncertainty and legacy isolation.');

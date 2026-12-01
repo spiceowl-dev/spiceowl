@@ -1930,6 +1930,8 @@ function quickstartPage() {
         : `<button type="button" class="button primary" data-action="codex-inspect-recovery" ${codexPanelState.busy ? 'disabled' : ''}>检查中断详情并解锁</button>`}</div>`
     : `<button type="button" class="button primary" data-action="home-connect-codex" ${codexPanelState.busy ? 'disabled' : ''}>${codexPanelState.busy ? `正在连接 ${escape(agentLabel)}…` : `一键连接 ${escape(agentLabel)}`}</button>`;
 
+  const isEmbeddedCircuitGit = isCircuitGitEmbedded() || (!pub && state.agent_channel?.mode === 'embedded_in_circuitgit');
+
   const agentSection = isRemoteServerView ? `
     <section class="home-section" aria-label="服务端守夜与外部 Agent 接入">
       <div class="home-section-head">
@@ -1952,6 +1954,27 @@ function quickstartPage() {
             <p>算力机保持离线安全；在你个人电脑的 Codex / Claude Code 中用轻量命令 <code>spiceowl remote api GET /api/direct/runs</code> 即可按标准 API 读取状态并复用订阅。</p>
           </div>
           <a class="button secondary" href="#overview">查看仿真总览与报告 →</a>
+        </article>
+      </div>
+    </section>` : isEmbeddedCircuitGit ? `
+    <section class="home-section" aria-label="CircuitGit 统一 AI 助手" data-agent-channel="circuitgit" data-agent-mode="embedded_in_circuitgit">
+      <div class="home-section-head">
+        <h2><span class="home-step-num">1</span> CircuitGit 统一 AI 助手</h2>
+        <span class="home-status-tag ready">● 单一 AI 通道 · 不重复启动第二个 Agent</span>
+      </div>
+      <div class="home-agent-grid">
+        <article class="home-agent-card featured is-connected">
+          <div>
+            <div class="home-agent-top"><span class="home-agent-icon" aria-hidden="true">◉</span><span class="home-status-tag ready">● 由 CircuitGit 统一承载</span></div>
+            <h3>CircuitGit 统一 AI（ACP / MCP）</h3>
+            <p>所有 AI 对话（Codex · Claude · Gemini · DeepSeek · Cursor · OpenCode · Kimi）与仿真工具调用均通过 CircuitGit 唯一 AI 窗口与统一 MCP 入口完成，SpiceOwl 专注算力池、仿真执行、波形与夜间守夜。</p>
+          </div>
+          <div class="direct-actions">
+            ${isCircuitGitEmbedded()
+              ? '<button type="button" class="button primary" data-action="circuitgit-ask-agent" data-prompt="请结合当前 SpiceOwl 仿真上下文，协助我检查服务器池、配置并提交仿真。">✧ 在 CircuitGit AI 中继续</button>'
+              : `<a class="button primary" href="${circuitGitEntry}" target="_blank" rel="noopener noreferrer">前往 CircuitGit ↗</a>`}
+            <a class="button secondary" href="#direct">进入仿真与夜间值守 →</a>
+          </div>
         </article>
       </div>
     </section>` : `
@@ -8264,9 +8287,12 @@ function nativeChat() {
   const history = state.questions;
   if (!selectedQa || !history.some(q => q.qa_id === selectedQa)) selectedQa = history[0]?.qa_id || null;
   qaView = history.find(q => q.qa_id === selectedQa) || null;
+  const embeddedAgentAction = isCircuitGitEmbedded()
+    ? '<button type="button" class="button primary" data-action="circuitgit-ask-agent" data-prompt="请结合当前 SpiceOwl 仿真上下文，协助我排查配置、服务器池或波形问题。">✧ 回到 CircuitGit AI 面板</button>'
+    : `<a class="button primary" href="${circuitGitEntry}" target="_blank" rel="noopener noreferrer">Open CircuitGit</a>`;
   let html = isStandaloneAgent()
     ? heading('STANDALONE CODEX AGENT', 'Keep the conversation beside your runs.', 'Connect explicitly to use Codex in this local console.') + standaloneAgentPanel()
-    : heading('CIRCUITGIT AGENT CHANNEL', 'Continue in CircuitGit.', 'Embedded mode uses CircuitGit’s current Codex conversation.') + `<section class="panel public-info" data-agent-channel="circuitgit" data-agent-mode="embedded_in_circuitgit"><div class="panel-body"><h2>One conversation for your simulation work</h2><p>Continue in CircuitGit’s current Codex window. This embedded console does not create a second Agent connection or conversation.</p><a class="button primary" href="${circuitGitEntry}" target="_blank" rel="noopener noreferrer">Open CircuitGit</a><p class="subtle-note">CircuitGit channel status: ${escape(title(state.agent_channel?.connection_status || 'not_checked'))}. This entry link does not establish a connection.</p></div></section>`;
+    : heading('CIRCUITGIT AGENT CHANNEL', 'Continue in CircuitGit.', 'Embedded mode uses CircuitGit’s unified AI conversation.') + `<section class="panel public-info" data-agent-channel="circuitgit" data-agent-mode="embedded_in_circuitgit"><div class="panel-body"><h2>One conversation for your simulation work</h2><p>Continue in CircuitGit’s unified AI window. This embedded console does not create a second Agent connection or conversation.</p>${embeddedAgentAction}<p class="subtle-note">CircuitGit channel status: ${escape(title(state.agent_channel?.connection_status || 'not_checked'))}. This entry control does not establish a second Agent connection.</p></div></section>`;
   html += `<details class="panel native-history codex-legacy-history" ${isStandaloneAgent() ? '' : 'open'}><summary>Legacy question history · read only (${history.length})</summary><div class="panel-body"><p class="subtle-note">Previously saved requests and answers. Queued, running and unknown states are historical snapshots; this page does not resume or retry them.</p>${history.map(q => `<button class="question-history-row" data-action="native-select" data-id="${escape(q.qa_id)}"><span>${escape(q.question)}</span>${chip('saved ' + q.status, q.status === 'completed' ? 'green' : 'amber')}</button>`).join('') || '<p class="subtle-note">No legacy questions are saved in this workspace.</p>'}<div id="native-response" class="panel-body"></div></div></details>`;
   return html;
 }
