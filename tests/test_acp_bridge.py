@@ -371,6 +371,14 @@ class AcpPresetTests(unittest.TestCase):
         argv, meta = resolve_acp_command("acp_custom", custom_command=f"{shlex.quote(sys.executable)} -c pass")
         self.assertEqual(argv, [sys.executable, "-c", "pass"])
         self.assertEqual(meta["id"], "acp_custom")
+        # Windows posix=False quote stripping works for both single- and double-quoted paths with spaces
+        from spiceowl.acp_bridge import presets as acp_presets
+        with patch.object(acp_presets, "IS_WINDOWS", True), \
+                patch.object(acp_presets, "find_cli_executable", side_effect=lambda p: p if not p.startswith(('"', "'")) else None):
+            win_argv, _ = resolve_acp_command("acp_custom", custom_command='"C:\\Program Files\\My Agent\\agent.exe" --flag "hello world"')
+            self.assertEqual(win_argv, [r"C:\Program Files\My Agent\agent.exe", "--flag", "hello world"])
+            win_sq, _ = resolve_acp_command("acp_custom", custom_command="'C:\\Python312\\python.exe' -c pass")
+            self.assertEqual(win_sq, [r"C:\Python312\python.exe", "-c", "pass"])
         with self.assertRaises(DomainError) as ctx:
             resolve_acp_command("not_a_real_backend")
         self.assertEqual(ctx.exception.code, "acp_unknown_backend")

@@ -890,14 +890,24 @@ function normalizeRemoteServerUrl(raw) {
   if (parsed.username || parsed.password) {
     return {ok: false, error: '不要把账号密码写在 URL 里，请在下方口令框填写登录口令。'};
   }
-  const baseUrl = `${parsed.protocol}//${parsed.host}`;
   const isLoopback = ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname.toLowerCase());
+  const baseUrl = (isLoopback && parsed.protocol === 'http:' && parsed.port)
+    ? `http://127.0.0.1:${parsed.port}`
+    : `${parsed.protocol}//${parsed.host}`;
   if (location.protocol === 'https:' && parsed.protocol === 'http:' && !isLoopback) {
     return {
       ok: false,
       mixedContent: true,
       directUrl: baseUrl,
-      error: `当前网页是 HTTPS，浏览器会拦截对明文内网地址 ${baseUrl} 的直接请求。你可以直接在新标签页打开 ${baseUrl}（免装客户端），或在本机运行 ssh -N -L 8765:127.0.0.1:8765 user@server 后填 http://127.0.0.1:8765。`,
+      error: `当前网页是 HTTPS，浏览器会拦截对明文内网地址 ${baseUrl} 的直接请求。你可以直接在新标签页打开 ${baseUrl}（免装客户端），或在本机运行 ssh -N -L 18765:127.0.0.1:${parsed.port || '18765'} user@server 后填 http://127.0.0.1:18765。`,
+    };
+  }
+  if (isHostedPages() && isLoopback && parsed.protocol === 'http:' && !CONNECTOR_CANDIDATE_BASES.includes(baseUrl)) {
+    const portNum = parsed.port || '80';
+    return {
+      ok: false,
+      directUrl: baseUrl,
+      error: `为保障安全，当前官网页面仅放行 8765 / 18765 / 28765 / 38765 / 48765 这 5 个本机回环端口。点击下方按钮即可直接在新标签页打开 ${baseUrl}（无需任何插件）；若想留在本页，可把本地 SSH 转发端口设为 18765（ssh -N -L 18765:127.0.0.1:${portNum} user@server）。`,
     };
   }
   return {ok: true, baseUrl, isLoopback};
@@ -1066,6 +1076,7 @@ async function connectRemoteViaBridge({
 } = {}) {
   connectorState.serverBusy = true;
   connectorState.serverError = '';
+  connectorState.note = '';
   connectorState.directOpenHintUrl = '';
   connectorState.serverRemember = Boolean(remember);
   renderConnectorDialog();
@@ -1420,9 +1431,10 @@ function renderRemoteConnectFormHtml({bridgeMode = false} = {}) {
         </div>
         <button type="button" class="button secondary" data-action="connector-authorize-tunnel">启用跳板机自动打洞</button>
       </div>`
-    : `<details class="remote-connect-legacy">
+    : `<details class="remote-connect-legacy" ${connectorState.phase === 'not_installed' && connectorState.note ? 'open' : ''}>
         <summary>服务器在机房跳板机后、无法直接访问？启用本机隧道助手（可选）</summary>
-        <p class="subtle-note" style="margin-top:8px">直连或已在终端跑 <code>spiceowl open</code> 时无需安装任何本地程序；若希望纯网页一键穿透跳板机且免填端口，可装一次轻量本机隧道助手。</p>
+        ${connectorState.phase === 'not_installed' && connectorState.note ? `<p class="error-text" style="margin:8px 0 4px">${escape(connectorState.note)}</p>` : ''}
+        <p class="subtle-note" style="margin-top:8px">直连或已在终端跑 <code>spiceowl open</code> 时无需安装任何本地程序；若希望纯网页一键穿透跳板机且免填端口，可装一次轻量本机隧道助手（Windows 解压后双击 <code>Install SpiceOwl Connector.bat</code>，如遇 SmartScreen 提示点「更多信息 → 仍要运行」）。</p>
         <div class="dialog-actions">
           <a class="button secondary" href="${demoRepository}/archive/refs/heads/${escape(demoSource().branch)}.zip" target="_blank" rel="noopener noreferrer">下载安装包 (.zip)</a>
           <button type="button" class="button secondary" data-action="connector-wake-legacy">检测 / 唤起本机助手</button>
@@ -1441,7 +1453,7 @@ function renderRemoteConnectFormHtml({bridgeMode = false} = {}) {
         <input id="remote-connect-code" name="connect_code" type="text" value="${escapeAttr(connectorState.connectCodeInput || '')}" placeholder="粘贴 spwlink1_... 或点右侧导入 connection-info.txt / server.token" ${connectorState.serverBusy ? 'disabled' : ''}>
         ${parsedNoteHtml}
         <label for="remote-server-url">服务器地址</label>
-        <input id="remote-server-url" name="url" type="text" required value="${escapeAttr(connectorState.serverUrlInput || DEFAULT_CONNECTOR_BASE)}" placeholder="http://127.0.0.1:21234 或内网服务器地址" ${connectorState.serverBusy ? 'disabled' : ''}>
+        <input id="remote-server-url" name="url" type="text" required value="${escapeAttr(connectorState.serverUrlInput || DEFAULT_CONNECTOR_BASE)}" placeholder="http://127.0.0.1:18765 或内网服务器地址" ${connectorState.serverBusy ? 'disabled' : ''}>
         <label for="remote-server-token">登录密码 / 8 位配对码 / Token</label>
         <input id="remote-server-token" name="token" type="password" required value="${escapeAttr(connectorState.serverTokenInput || '')}" placeholder="输入自定义密码或 8 位短配对码（如 K7M9-P4QX）" ${connectorState.serverBusy ? 'disabled' : ''}>
         <label class="server-login-check"><input id="remote-server-remember" type="checkbox" ${connectorState.serverRemember ? 'checked' : ''}> 在此浏览器记住登录会话（仅存会话令牌，不存明文密码）</label>
@@ -1496,6 +1508,31 @@ function renderConnectorDialog() {
     box.innerHTML = `<div class="direct-rec-integrity"><strong>✓ 已检测到本机 SpiceOwl Connector 在线！</strong><span>·</span><code>${escape(connectorState.baseUrl)}</code></div><p class="subtle-note">点击下方按钮完成一次性网页授权后，即可在本网页内全自动配置并穿透跳板机连接任意远程 EDA 服务器。</p><div class="dialog-actions"><button type="button" class="button secondary" data-action="connector-close">稍后再连</button><button type="button" class="button primary" data-action="connector-authorize">确认授权连接</button></div>`;
     return;
   }
+  if (connectorState.phase === 'not_installed' && ['codex', 'ssh', 'ssh_setup'].includes(connectorState.afterConnect)) {
+    const zipUrl = `${demoRepository}/archive/refs/heads/${escape(demoSource().branch)}.zip`;
+    const needLabel = connectorState.afterConnect === 'codex'
+      ? '连接本机 AI Agent（Codex / Gemini / Claude Code 等）'
+      : '读取本机 ~/.ssh/config 并接入 EDA 服务器';
+    box.innerHTML = `<div class="remote-connect-card">
+      <h3>安装一次 SpiceOwl 本机连接器（免管理员）</h3>
+      <p class="subtle-note">${escape(needLabel)}需要先安装轻量本机连接器（仅 3.4 MB，之后永远留在本网页操作，无需再敲命令）：</p>
+      ${connectorState.note ? `<p class="error-text" style="margin:6px 0">${escape(connectorState.note)}</p>` : ''}
+      <div class="public-feature-grid" style="margin:10px 0">
+        <article><strong>Windows：</strong>解压后双击 <code>Install SpiceOwl Connector.bat</code>（首次如遇 SmartScreen 拦截，点「更多信息 → 仍要运行」）。</article>
+        <article><strong>macOS：</strong>解压后双击 <code>Install SpiceOwl Connector.command</code>（自动配置后台常驻）。</article>
+      </div>
+      <div class="dialog-actions">
+        <a class="button primary" href="${zipUrl}" target="_blank" rel="noopener noreferrer">下载安装包 (.zip)</a>
+        <button type="button" class="button secondary" data-action="connector-wake-legacy">我已安装，重新检测 / 唤起</button>
+        <button type="button" class="button secondary" data-action="connector-close">取消</button>
+      </div>
+    </div>
+    <details class="remote-connect-legacy" style="margin-top:10px">
+      <summary>已有远程 SpiceOwl Server？免装本机助手直接登录</summary>
+      <div style="margin-top:10px">${renderRemoteConnectFormHtml({bridgeMode: false})}</div>
+    </details>`;
+    return;
+  }
   box.innerHTML = renderRemoteConnectFormHtml({bridgeMode: hasLocalTunnelBridge()});
 }
 
@@ -1518,6 +1555,7 @@ async function startConnectorFlow({openModal = true, wakeLegacy = false} = {}) {
     return;
   }
   connectorState.serverError = '';
+  connectorState.note = '';
   connectorState.directOpenHintUrl = '';
   connectorState.localHelperDetected = false;
   connectorState.localHelperBaseUrl = '';
@@ -1547,7 +1585,7 @@ async function startConnectorFlow({openModal = true, wakeLegacy = false} = {}) {
     renderConnectorDialog();
     return;
   }
-  if (wakeLegacy) {
+  if (wantsLocalPair) {
     connectorState.phase = 'waking';
     renderConnectorDialog();
     triggerConnectorUriScheme();
@@ -1572,6 +1610,7 @@ async function startConnectorFlow({openModal = true, wakeLegacy = false} = {}) {
         return;
       }
     }
+    connectorState.note = '未检测到本机 SpiceOwl Connector（已尝试通过 spiceowl://start 唤醒）。若尚未安装，请先下载安装包并双击安装脚本；若已安装，请确认系统未拦截端口或重新运行安装脚本。';
   }
   connectorState.phase = 'not_installed';
   renderConnectorDialog();
@@ -5579,7 +5618,7 @@ function renderAgentEvalHtml(ev) {
 }
 
 function publicLocalPage() {
-  return heading('本机连接器 · LOCAL CONNECTOR', '安装一次无界面连接器，从此所有操作全在当前网页完成', '您不需要另开一套本地网页或每次敲命令行。在自己的电脑上安装一次 SpiceOwl Connector（注册 spiceowl:// 协议，免管理员权限），以后只需打开当前网页点「连接本机连接器」即可直连 SSH 服务器与本机 Codex Agent。') + `<section class="panel public-info" data-public-demo-info="local"><div class="panel-body"><span class="chip green">macOS · Linux · 原生 Windows（无需 WSL · 免管理员）</span><h2>一生只需安装一次本机连接器</h2><div class="direct-actions" style="margin-bottom:14px"><button type="button" class="button primary" data-action="connector-open">🔌 立即检测 / 唤起本机连接器</button><a class="button secondary" href="${demoRepository}/archive/refs/heads/${escape(demoSource().branch)}.zip" target="_blank" rel="noopener noreferrer">下载安装压缩包 (.zip)</a></div><div class="public-feature-grid"><article><h3>Windows 一键安装</h3><p>解压后双击 <code>Install SpiceOwl Connector.bat</code>，自动写入当前用户注册表 <code>HKCU\\Software\\Classes\\spiceowl</code> 并静默启动后台连接器（无黑框）。</p></article><article><h3>macOS 一键安装</h3><p>解压后双击 <code>Install SpiceOwl Connector.command</code>，自动在 <code>~/Applications</code> 生成轻量 <code>SpiceOwl Connector.app</code> 并后台常驻。</p></article></div><details class="host-form-details"><summary>开发者命令行一键安装（需要 Python 3.11+）</summary><pre class="public-command">git clone --branch ${escape(demoSource().branch)} https://github.com/spiceowl-dev/spiceowl.git
+  return heading('本机连接器 · LOCAL CONNECTOR', '安装一次无界面连接器，从此所有操作全在当前网页完成', '您不需要另开一套本地网页或每次敲命令行。在自己的电脑上安装一次 SpiceOwl Connector（注册 spiceowl:// 协议，免管理员权限），以后只需打开当前网页点「连接本机连接器」即可直连 SSH 服务器与本机 Codex Agent。') + `<section class="panel public-info" data-public-demo-info="local"><div class="panel-body"><span class="chip green">macOS · Linux · 原生 Windows（无需 WSL · 免管理员）</span><h2>一生只需安装一次本机连接器</h2><div class="direct-actions" style="margin-bottom:14px"><button type="button" class="button primary" data-action="connector-wake-legacy">🔌 立即检测 / 唤起本机连接器</button><a class="button secondary" href="${demoRepository}/archive/refs/heads/${escape(demoSource().branch)}.zip" target="_blank" rel="noopener noreferrer">下载安装压缩包 (.zip)</a></div><div class="public-feature-grid"><article><h3>Windows 一键安装</h3><p>解压后双击 <code>Install SpiceOwl Connector.bat</code>，自动写入当前用户注册表 <code>HKCU\\Software\\Classes\\spiceowl</code> 并静默启动后台连接器（无黑框）。首次双击如弹出 Windows SmartScreen 拦截，点击「更多信息 → 仍要运行」即可。</p></article><article><h3>macOS 一键安装</h3><p>解压后双击 <code>Install SpiceOwl Connector.command</code>，自动在 <code>~/Applications</code> 生成轻量 <code>SpiceOwl Connector.app</code> 并后台常驻。</p></article></div><details class="host-form-details"><summary>开发者命令行一键安装（需要 Python 3.11+）</summary><pre class="public-command">git clone --branch ${escape(demoSource().branch)} https://github.com/spiceowl-dev/spiceowl.git
 cd spiceowl
 python3 -m pip install -e .
 spiceowl connector install</pre></details><p class="subtle-note">安装完成后直接留在本网页点击「🔌 连接本机连接器」，系统会自动通过 <code>spiceowl://start</code> 唤起连接器并在本页解锁「✦ 新手步步教程 → 第 5 步」真实 SSH 服务器向导。</p><div class="public-info-links"><a class="button primary" href="#quickstart">回到 5 步网页教程</a><a class="button secondary" href="${demoDocument('docs/host-onboarding.md')}" target="_blank" rel="noopener noreferrer">SSH 服务器接入指南</a><a class="button secondary" href="#overview">返回仿真总览</a></div></div></section>`;
@@ -5752,7 +5791,7 @@ async function refresh() {
         params.delete('connect');
         const nextUrl = location.pathname + (params.toString() ? `?${params.toString()}` : '') + (location.hash || '#quickstart');
         history.replaceState(null, '', nextUrl);
-        setTimeout(() => { void startConnectorFlow({openModal: true}); }, 50);
+        setTimeout(() => { void startConnectorFlow({openModal: true, wakeLegacy: true}); }, 50);
       }
     } catch { /* ignore */ }
   }

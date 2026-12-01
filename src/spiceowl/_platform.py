@@ -214,11 +214,33 @@ def fsync_dir(path: str | Path) -> None:
 # Subprocess isolation, process-tree termination, and bounded pipe I/O
 # ---------------------------------------------------------------------------
 
-def popen_isolation_kwargs(*, windows: bool | None = None) -> dict:
+def windows_no_window_kwargs(*, windows: bool | None = None) -> dict:
+    """Return Windows creationflags suppressing flashing console windows for background processes."""
+    use_windows = IS_WINDOWS if windows is None else windows
+    if not use_windows:
+        return {}
+    no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    return {"creationflags": int(no_window)} if no_window else {}
+
+
+def windows_batch_argv(argv: list[str] | tuple[str, ...], *, windows: bool | None = None) -> list[str]:
+    """Wrap Windows .cmd/.bat shims via ``cmd.exe /d /c call`` so spaces + quoted args never strip quotes."""
+    cmd = list(argv)
+    use_windows = IS_WINDOWS if windows is None else windows
+    if use_windows and cmd and str(cmd[0]).lower().endswith((".cmd", ".bat")):
+        comspec = os.environ.get("COMSPEC") or "cmd.exe"
+        return [comspec, "/d", "/c", "call", *cmd]
+    return cmd
+
+
+def popen_isolation_kwargs(*, windows: bool | None = None, no_window: bool = True) -> dict:
     """Return Popen keyword arguments that isolate a child into its own group."""
     use_windows = IS_WINDOWS if windows is None else windows
     if use_windows:
-        return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)}
+        flags = int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200))
+        if no_window:
+            flags |= int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+        return {"creationflags": flags}
     return {"start_new_session": True}
 
 
@@ -243,6 +265,7 @@ def terminate_process_tree(process: subprocess.Popen, *, force: bool = True,
                 ["taskkill", "/F", "/T", "/PID", str(process.pid)],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                **windows_no_window_kwargs(),
             )
             try:
                 killer.wait(timeout=5)

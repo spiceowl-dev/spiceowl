@@ -24,7 +24,7 @@ import shlex
 import subprocess
 from typing import Any
 
-from spiceowl._platform import resolve_ssh_executable
+from spiceowl._platform import resolve_ssh_executable, windows_no_window_kwargs
 from spiceowl.adapters.executors.ssh import is_local_ssh_target
 from spiceowl.adapters.hosts import validate_host_profile
 from spiceowl.adapters.resources import parse_resource_sample
@@ -500,6 +500,7 @@ def _run_ssh_live_probe(profile: dict, script_bytes: bytes, *, timeout: int = LI
         stderr=subprocess.PIPE,
         timeout=timeout,
         check=False,
+        **windows_no_window_kwargs(),
     )
     out = (proc.stdout or b"")[:MAX_STDOUT_BYTES].decode("utf-8", errors="replace")
     err = (proc.stderr or b"")[:4096].decode("utf-8", errors="replace")

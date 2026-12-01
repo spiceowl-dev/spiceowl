@@ -12,7 +12,7 @@ import stat
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from spiceowl._platform import IS_WINDOWS
 from spiceowl.domain.common import DomainError
@@ -304,6 +304,56 @@ class TestSshHostKeysDeployAndDiagnostics(unittest.TestCase):
                 helper = ssh_setup._create_askpass_helper(Path(wtmp), "win-secret")
                 self.assertEqual(helper.suffix, ".cmd")
                 self.assertIn("askpass.py", helper.read_text(encoding="utf-8"))
+
+    def test_windows_askpass_uses_console_python_utf8_and_relative_unicode_paths(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="spiceowl-中文目录-") as tmp:
+            root = Path(tmp)
+            fake_scripts = root / "venv" / "Scripts"
+            fake_scripts.mkdir(parents=True)
+            fake_py = fake_scripts / "python.exe"
+            fake_pyw = fake_scripts / "pythonw.exe"
+            fake_py.write_bytes(b"")
+            fake_pyw.write_bytes(b"")
+
+            ask_dir = root / "用户路径"
+            ask_dir.mkdir()
+            with patch.object(ssh_setup, "IS_WINDOWS", True), \
+                    patch.object(ssh_setup.sys, "executable", str(fake_pyw)):
+                helper = ssh_setup._create_askpass_helper(ask_dir, "P@ss中文!123")
+            self.assertEqual(helper.name, "askpass.cmd")
+            raw = helper.read_bytes()
+            self.assertIn(b"\r\n", raw)
+            text = raw.decode("utf-8", errors="replace")
+            self.assertIn("SPICEOWL_ASKPASS_PY", text)
+            self.assertIn('"%~dp0askpass.py" "%~dp0pw.txt"', text)
+            self.assertIn("python.exe", text)
+            self.assertNotIn("pythonw.exe", text)
+            self.assertEqual((ask_dir / "pw.txt").read_text(encoding="utf-8"), "P@ss中文!123")
+            if IS_WINDOWS:
+                real_ask_dir = root / "用户 路径"
+                real_ask_dir.mkdir()
+                real_helper = ssh_setup._create_askpass_helper(real_ask_dir, "P@ss中文!123")
+                env = dict(os.environ, SPICEOWL_ASKPASS_PY=ssh_setup._windows_console_python())
+                run_res = ssh_setup.subprocess.run(
+                    ["cmd.exe", "/d", "/c", "call", str(real_helper)],
+                    capture_output=True,
+                    env=env,
+                    check=False,
+                    timeout=10,
+                )
+                self.assertEqual(run_res.returncode, 0, msg=run_res.stderr.decode("utf-8", errors="replace"))
+                self.assertEqual(run_res.stdout.decode("utf-8"), "P@ss中文!123")
+
+    def test_run_bounded_translates_bounded_io_error_kind_cleanly(self) -> None:
+        from spiceowl._platform import BoundedIOError
+
+        fake_proc = Mock()
+        with patch.object(ssh_setup.subprocess, "Popen", return_value=fake_proc), \
+                patch.object(ssh_setup, "communicate_bounded", side_effect=BoundedIOError("timeout", "timed out")), \
+                patch.object(ssh_setup, "terminate_process_tree"):
+            with self.assertRaises(DomainError) as ctx:
+                ssh_setup._run_bounded(["ssh", "example"], timeout=1.0)
+        self.assertEqual(ctx.exception.code, "ssh_timeout")
 
     def test_diagnose_connection_staged_outcomes(self) -> None:
         with tempfile.TemporaryDirectory(prefix="spiceowl-ssh-diag-") as tmp:

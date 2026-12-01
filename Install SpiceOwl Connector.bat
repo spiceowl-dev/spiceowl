@@ -20,19 +20,24 @@ echo.
 echo [1/4] 准备独立 Python 3.11+ 运行环境…
 if not exist "%APP_HOME%" mkdir "%APP_HOME%"
 
+rem Stop any running Connector first so Windows releases file locks in site-packages before upgrading.
+if exist "%VENV_DIR%\Scripts\python.exe" (
+  "%VENV_DIR%\Scripts\python.exe" -X utf8 -m spiceowl connector stop >nul 2>&1
+)
+
 set "PY_CMD="
 set "PY_ARG="
 set "USE_UV="
 
 if exist "%VENV_DIR%\Scripts\python.exe" (
-  "%VENV_DIR%\Scripts\python.exe" -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
+  "%VENV_DIR%\Scripts\python.exe" -X utf8 -c "import ssl, sqlite3, sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
   if not errorlevel 1 (
     set "PY_CMD=%VENV_DIR%\Scripts\python.exe"
     goto :setup_venv
   )
 )
 if exist "%SRC_DIR%\.venv\Scripts\python.exe" (
-  "%SRC_DIR%\.venv\Scripts\python.exe" -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
+  "%SRC_DIR%\.venv\Scripts\python.exe" -X utf8 -c "import ssl, sqlite3, sys, venv; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
   if not errorlevel 1 (
     set "PY_CMD=%SRC_DIR%\.venv\Scripts\python.exe"
     goto :setup_venv
@@ -41,7 +46,7 @@ if exist "%SRC_DIR%\.venv\Scripts\python.exe" (
 where py >nul 2>&1
 if %ERRORLEVEL%==0 (
   for %%V in (3.14 3.13 3.12 3.11 3) do (
-    py -%%V -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
+    py -%%V -X utf8 -c "import ssl, sqlite3, sys, venv; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
     if not errorlevel 1 (
       set "PY_CMD=py"
       set "PY_ARG=-%%V"
@@ -52,7 +57,7 @@ if %ERRORLEVEL%==0 (
 for %%C in (python3.exe python.exe) do (
   where %%C >nul 2>&1
   if not errorlevel 1 (
-    %%C -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
+    %%C -X utf8 -c "import ssl, sqlite3, sys, venv; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
     if not errorlevel 1 (
       set "PY_CMD=%%C"
       goto :setup_venv
@@ -68,11 +73,9 @@ for %%P in (
   "%ProgramFiles%\Python313\python.exe"
   "%ProgramFiles%\Python312\python.exe"
   "%ProgramFiles%\Python311\python.exe"
-  "%USERPROFILE%\miniconda3\python.exe"
-  "%USERPROFILE%\anaconda3\python.exe"
 ) do (
   if exist %%P (
-    %%P -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
+    %%P -X utf8 -c "import ssl, sqlite3, sys, venv; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
     if not errorlevel 1 (
       set "PY_CMD=%%~P"
       goto :setup_venv
@@ -80,14 +83,20 @@ for %%P in (
   )
 )
 
-echo       本机未检测到 Python 3.11+，正在自动下载轻量独立的 Python 3.12 运行时（免管理员）…
+echo       本机未检测到标准 Python 3.11+，正在准备独立 Python 3.12 运行时（免管理员）…
 if not exist "%UV_DIR%" mkdir "%UV_DIR%"
+if exist "%UV_EXE%" (
+  set "USE_UV=%UV_EXE%"
+  goto :bootstrap_uv
+)
 where uv >nul 2>&1
 if %ERRORLEVEL%==0 (
   set "USE_UV=uv"
   goto :bootstrap_uv
 )
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$env:UV_UNMANAGED_INSTALL='%UV_DIR%'; irm https://astral.sh/uv/install.ps1 | iex" >nul 2>&1
+echo       正在下载轻量运行时工具 uv（如网络较慢请耐心等待，或改用 winget / 官网安装 Python 3.12）…
+set "UV_UNMANAGED_INSTALL=%UV_DIR%"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://astral.sh/uv/install.ps1 | iex"
 if exist "%UV_EXE%" (
   set "USE_UV=%UV_EXE%"
   goto :bootstrap_uv
@@ -101,26 +110,46 @@ if %ERRORLEVEL%==0 (
     goto :setup_venv
   )
 )
+for %%P in (
+  "%USERPROFILE%\miniconda3\python.exe"
+  "%USERPROFILE%\anaconda3\python.exe"
+) do (
+  if exist %%P (
+    %%P -X utf8 -c "import ssl, sqlite3, sys, venv; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
+    if not errorlevel 1 (
+      set "PY_CMD=%%~P"
+      goto :setup_venv
+    )
+  )
+)
 
-echo ❌ [安装未完成] 自动下载 Python 3.12 失败（可能无网络连接）。
+echo ❌ [安装未完成] 自动下载 Python 3.12 失败（可能处于离线或受限网络环境）。
 echo    请联网后重新双击，或从官网安装 Python 3.12：https://www.python.org/downloads/windows/
-pause
+if not defined SPICEOWL_NO_PAUSE pause
 exit /b 1
 
 :bootstrap_uv
 echo [2/4] 使用独立运行时创建永久虚拟环境并安装 SpiceOwl（%VENV_DIR%）…
 "%USE_UV%" python install 3.12
-"%USE_UV%" venv --python 3.12 --clear "%VENV_DIR%"
 if errorlevel 1 (
-  echo ❌ 创建独立虚拟环境失败，请检查网络后重试。
-  pause
+  echo ❌ 自动下载独立 Python 3.12 失败，请检查网络连接后重试。
+  if not defined SPICEOWL_NO_PAUSE pause
   exit /b 1
 )
-"%USE_UV%" pip install --python "%VENV_DIR%\Scripts\python.exe" --force-reinstall --no-build-isolation --no-deps "%SRC_DIR%" >nul 2>&1
+"%USE_UV%" venv --python 3.12 --seed --clear "%VENV_DIR%" >nul 2>&1
 if errorlevel 1 (
-  "%VENV_DIR%\Scripts\python.exe" -c "import os, pathlib, shutil, sysconfig; dst = pathlib.Path(sysconfig.get_path('purelib')) / 'spiceowl'; shutil.rmtree(dst, ignore_errors=True); shutil.copytree(pathlib.Path(os.environ['SRC_DIR']) / 'src' / 'spiceowl', dst)"
+  "%USE_UV%" venv --python 3.12 --clear "%VENV_DIR%"
+  if errorlevel 1 (
+    echo ❌ 创建独立虚拟环境失败，请检查网络后重试。
+    if not defined SPICEOWL_NO_PAUSE pause
+    exit /b 1
+  )
 )
-goto :ensure_pkg
+"%USE_UV%" pip install --python "%VENV_DIR%\Scripts\python.exe" --force-reinstall --no-deps "%SRC_DIR%" >nul 2>&1
+if not errorlevel 1 goto :ensure_pkg
+"%USE_UV%" pip install --python "%VENV_DIR%\Scripts\python.exe" --force-reinstall --no-build-isolation --no-deps "%SRC_DIR%" >nul 2>&1
+if not errorlevel 1 goto :ensure_pkg
+goto :copy_pkg
 
 :setup_venv
 echo [2/4] 创建永久独立虚拟环境并安装 SpiceOwl（%VENV_DIR%）…
@@ -130,27 +159,52 @@ if not exist "%VENV_DIR%\Scripts\python.exe" (
   ) else (
     "%PY_CMD%" -m venv "%VENV_DIR%"
   )
+  if errorlevel 1 (
+    echo ❌ 创建独立虚拟环境失败，请检查 Python 安装或关闭杀毒软件拦截后重试。
+    if not defined SPICEOWL_NO_PAUSE pause
+    exit /b 1
+  )
 )
 "%VENV_DIR%\Scripts\python.exe" -m pip install --force-reinstall --no-deps --no-build-isolation --quiet "%SRC_DIR%" >nul 2>&1
+if not errorlevel 1 goto :ensure_pkg
+"%VENV_DIR%\Scripts\python.exe" -m pip install --force-reinstall --no-deps --quiet "%SRC_DIR%" >nul 2>&1
+if not errorlevel 1 goto :ensure_pkg
+
+:copy_pkg
+"%VENV_DIR%\Scripts\python.exe" -X utf8 -c "import os, pathlib, shutil, sysconfig; src = pathlib.Path(os.environ['SRC_DIR']) / 'src' / 'spiceowl'; dst = pathlib.Path(sysconfig.get_path('purelib')) / 'spiceowl'; shutil.rmtree(dst, ignore_errors=True); shutil.copytree(src, dst, dirs_exist_ok=True); assert (dst / '__init__.py').is_file()"
 if errorlevel 1 (
-  "%VENV_DIR%\Scripts\python.exe" -c "import os, pathlib, shutil, sysconfig; dst = pathlib.Path(sysconfig.get_path('purelib')) / 'spiceowl'; shutil.rmtree(dst, ignore_errors=True); shutil.copytree(pathlib.Path(os.environ['SRC_DIR']) / 'src' / 'spiceowl', dst)"
+  echo ❌ 复制 SpiceOwl 程序文件到 %VENV_DIR% 失败，请关闭正在运行的 SpiceOwl 进程后重试。
+  if not defined SPICEOWL_NO_PAUSE pause
+  exit /b 1
 )
 
 :ensure_pkg
 set "PERM_PY=%VENV_DIR%\Scripts\python.exe"
+"%PERM_PY%" -X utf8 -c "import spiceowl, spiceowl.connector, spiceowl.web.server" >nul 2>&1
+if errorlevel 1 (
+  echo ❌ 虚拟环境安装校验失败（无法导入 spiceowl 模块）。
+  if not defined SPICEOWL_NO_PAUSE pause
+  exit /b 1
+)
 
 echo [3/4] 注册 spiceowl:// 协议并启动后台无界面连接器…
-"%PERM_PY%" -m spiceowl connector install --restart
+"%PERM_PY%" -X utf8 -m spiceowl connector install --restart
 if errorlevel 1 (
   echo.
   echo ❌ [安装失败] 请查看上方错误信息。
-  pause
+  if not defined SPICEOWL_NO_PAUSE pause
   exit /b 1
 )
 
 echo [4/4] 核验本机连接器健康状态…
 set "CONN_URL="
-for /f "usebackq delims=" %%U in (`"%PERM_PY%" -c "import json, subprocess, sys; r = subprocess.run([sys.executable, '-m', 'spiceowl', 'connector', 'status'], capture_output=True, text=True); d = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else {}; print(d.get('url', '')) if d.get('running') else None" 2^>nul`) do set "CONN_URL=%%U"
+set "STATUS_TMP=%APP_HOME%\.install-status.tmp"
+if exist "%STATUS_TMP%" del /f /q "%STATUS_TMP%" >nul 2>&1
+"%PERM_PY%" -X utf8 -c "import json, pathlib, subprocess, sys; r = subprocess.run([sys.executable, '-X', 'utf8', '-m', 'spiceowl', 'connector', 'status'], capture_output=True, text=True); d = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else {}; u = str(d.get('url') or '').strip() if d.get('running') else ''; pathlib.Path(sys.argv[1]).write_text(u, encoding='utf-8')" "%STATUS_TMP%" >nul 2>&1
+if exist "%STATUS_TMP%" (
+  set /p CONN_URL=<"%STATUS_TMP%"
+  del /f /q "%STATUS_TMP%" >nul 2>&1
+)
 if defined CONN_URL (
   echo.
   echo ============================================================
@@ -159,13 +213,15 @@ if defined CONN_URL (
   echo    • spiceowl:// 唤醒协议与无黑框开机静默自启已自动配置
   echo    • 本次下载的压缩包和解压目录现在可以安全删除
   echo ============================================================
-  start "" "https://spiceowl-dev.github.io/spiceowl/?connect=1#quickstart"
+  if not defined SPICEOWL_NO_BROWSER (
+    start "" "https://spiceowl-dev.github.io/spiceowl/?connect=1#quickstart"
+  )
 ) else (
   echo.
   echo ⚠️  协议已注册，但后台服务尚未就绪，请查看日志：%LOCALAPPDATA%\spiceowl\connector.log
   if exist "%LOCALAPPDATA%\spiceowl\connector.log" (
     echo ---- 最近日志（connector.log）----
-    "%PERM_PY%" -c "import os, pathlib; p = pathlib.Path(os.environ['LOCALAPPDATA']) / 'spiceowl' / 'connector.log'; lines = [l for l in p.read_text(encoding='utf-8', errors='replace').splitlines() if l.strip()]; print('\n'.join(lines[-10:]))"
+    "%PERM_PY%" -X utf8 -c "import os, pathlib; p = pathlib.Path(os.environ['LOCALAPPDATA']) / 'spiceowl' / 'connector.log'; lines = [l for l in p.read_text(encoding='utf-8', errors='replace').splitlines() if l.strip()]; print('\n'.join(lines[-10:]))"
     echo ----------------------------------
   )
   echo 💡 Windows 常见排查：
@@ -175,4 +231,4 @@ if defined CONN_URL (
   echo       netstat -ano ^| findstr 8765
 )
 echo.
-pause
+if not defined SPICEOWL_NO_PAUSE pause

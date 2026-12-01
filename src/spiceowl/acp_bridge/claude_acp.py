@@ -23,7 +23,7 @@ import time
 from uuid import uuid4
 
 from spiceowl import __version__
-from spiceowl._platform import popen_isolation_kwargs, terminate_process_tree
+from spiceowl._platform import popen_isolation_kwargs, terminate_process_tree, windows_batch_argv
 from spiceowl.acp_bridge.presets import augmented_path_env, find_cli_executable
 
 
@@ -180,7 +180,7 @@ class _ClaudeSession:
 
         env = augmented_path_env()
         self._proc = subprocess.Popen(
-            argv,
+            windows_batch_argv(argv),
             cwd=self.cwd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

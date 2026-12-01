@@ -811,6 +811,29 @@ def pick_free_loopback_port(*, prefer_ports: tuple[int, ...] = ()) -> int:
             pass
 
 
+def _quote_proxy_command_parts(parts: list[str], *, windows: bool | None = None) -> str:
+    """Quote OpenSSH ProxyCommand argv safely for POSIX sh or native Windows CreateProcess."""
+    use_windows = IS_WINDOWS if windows is None else windows
+    if use_windows:
+        return subprocess.list2cmdline(parts)
+    return " ".join(shlex.quote(p) for p in parts)
+
+
+def _managed_identity_files(*, legacy_rsa: bool = False) -> list[str]:
+    """Return existing SpiceOwl managed private key paths so tunnel SSH can offer them automatically."""
+    ssh_dir = Path.home() / ".ssh"
+    names = ("id_rsa_spiceowl", "id_ed25519_spiceowl") if legacy_rsa else ("id_ed25519_spiceowl", "id_rsa_spiceowl")
+    found: list[str] = []
+    for name in names:
+        priv = ssh_dir / name
+        try:
+            if priv.is_file() and not priv.is_symlink():
+                found.append(str(priv))
+        except OSError:
+            continue
+    return found
+
+
 def build_ssh_tunnel_argv(
     profile: dict,
     local_port: int,
@@ -830,6 +853,7 @@ def build_ssh_tunnel_argv(
     jump = profile.get("jump_host")
     tunnel_mode = profile.get("tunnel_mode") or ("jump_direct" if jump else "direct_ssh")
     legacy_rsa = bool(profile.get("legacy_rsa"))
+    managed_keys = _managed_identity_files(legacy_rsa=legacy_rsa)
 
     base_opts: list[str] = [
         "ExitOnForwardFailure=yes",
@@ -855,6 +879,8 @@ def build_ssh_tunnel_argv(
         rsa_opts.append("KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group-exchange-sha1")
 
     argv = [ssh_bin, "-N"]
+    for key_path in managed_keys:
+        argv.extend(["-i", key_path])
     for opt in ssh_client_options(tuple(base_opts + rsa_opts)):
         argv.extend(["-o", opt])
 
@@ -865,6 +891,8 @@ def build_ssh_tunnel_argv(
 
     if jump and tunnel_mode == "proxy_jump":
         proxy_parts = [ssh_bin]
+        for key_path in managed_keys:
+            proxy_parts.extend(["-i", key_path])
         for opt in ssh_client_options(tuple(
             (["BatchMode=yes"] if batch_mode is True else [])
             + (["StrictHostKeyChecking=accept-new"] if accept_new_host_key else [])
@@ -872,7 +900,7 @@ def build_ssh_tunnel_argv(
         )):
             proxy_parts.extend(["-o", opt])
         proxy_parts.extend(["-W", "%h:%p", str(jump)])
-        proxy_cmd = " ".join(shlex.quote(p) for p in proxy_parts)
+        proxy_cmd = _quote_proxy_command_parts(proxy_parts)
         argv.extend(["-o", f"ProxyCommand={proxy_cmd}"])
         argv.extend(["-L", f"127.0.0.1:{int(local_port)}:127.0.0.1:{remote_port}", target])
         return argv
@@ -1198,13 +1226,15 @@ def _start_ssh_tunnel_attempt(
     tmp_dir: Path | None = None
     env = dict(os.environ)
     if password is not None:
-        from spiceowl.onboarding.ssh_setup import _create_askpass_helper
+        from spiceowl.onboarding.ssh_setup import _create_askpass_helper, _windows_console_python
         tmp_dir = Path(tempfile.mkdtemp(prefix="spiceowl-tunnel-ap-"))
         chmod_private(tmp_dir, 0o700)
         helper = _create_askpass_helper(tmp_dir, password)
         env["SSH_ASKPASS"] = str(helper)
         env["SSH_ASKPASS_REQUIRE"] = "force"
         env["DISPLAY"] = env.get("DISPLAY") or "spiceowl:0"
+        if IS_WINDOWS:
+            env["SPICEOWL_ASKPASS_PY"] = _windows_console_python()
         env.pop("SSH_AUTH_SOCK", None)
 
     stderr_chunks: list[bytes] = []
@@ -1402,7 +1432,7 @@ class RemoteTunnelManager:
         prof_name = spec["name"]
         secret = str(spec["token"])
         exp_user = spec.get("expected_user")
-        csp_local_ports = CONNECTOR_FALLBACK_PORTS[1:] if prefer_loopback else ()
+        csp_local_ports = (*CONNECTOR_FALLBACK_PORTS[1:], CONNECTOR_FALLBACK_PORTS[0]) if prefer_loopback else ()
         auto_notes: list[str] = []
 
         # 1. Reuse existing live connector-managed tunnel if port & target match
@@ -1667,14 +1697,20 @@ class RemoteTunnelManager:
         key_deployed = False
         if deploy_key and use_password:
             try:
-                from spiceowl.onboarding.ssh_setup import deploy_public_key, ensure_ed25519_keypair
+                from spiceowl.onboarding.ssh_setup import deploy_public_key, ensure_managed_key
                 auth_target = str(working_spec.get("jump_host") or working_spec.get("ssh_target"))
                 auth_user = _extract_user_part(auth_target) or getpass.getuser()
                 auth_host = _extract_host_part(auth_target)
-                kp = ensure_ed25519_keypair(None)
-                deploy_public_key(
+                auth_port = 22
+                if ":" in auth_host:
+                    h_part, p_part = auth_host.rsplit(":", 1)
+                    if p_part.isdigit():
+                        auth_host, auth_port = h_part, int(p_part)
+                kp = ensure_managed_key(None, key_type="rsa" if legacy_rsa_flag else "ed25519")
+                dep_res = deploy_public_key(
                     ssh_dir=None,
                     hostname=auth_host,
+                    port=auth_port,
                     username=auth_user,
                     public_key=kp["public_key"],
                     password=ssh_password or "",
@@ -1682,8 +1718,11 @@ class RemoteTunnelManager:
                     legacy_rsa=legacy_rsa_flag,
                     legacy_kex=legacy_kex_flag,
                 )
-                key_deployed = True
-                auto_notes.append(f"已顺手为 {auth_target} 配置免密公钥，下次连接免输密码")
+                if isinstance(dep_res, dict) and dep_res.get("ok"):
+                    key_deployed = True
+                    auto_notes.append(f"已顺手为 {auth_target} 配置免密公钥，下次连接免输密码")
+                else:
+                    auto_notes.append("隧道已打通（自动部署免密公钥未成功，不影响当前使用）")
             except Exception:
                 auto_notes.append("隧道已打通（自动部署免密公钥未成功，不影响当前使用）")
 

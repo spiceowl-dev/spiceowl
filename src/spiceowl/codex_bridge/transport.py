@@ -8,7 +8,7 @@ import subprocess
 import threading
 import time
 
-from .._platform import IS_WINDOWS
+from .._platform import IS_WINDOWS, windows_batch_argv, windows_no_window_kwargs
 from ..domain.common import DomainError
 
 MAX_LINE = 2 * 1024 * 1024
@@ -47,8 +47,11 @@ class StdioTransport:
             if self.process is not None:
                 raise BridgeError('This transport was already started.', 'codex_transport_used')
             try:
-                self.process = subprocess.Popen(self.argv, cwd=self.cwd, stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                self.process = subprocess.Popen(
+                    windows_batch_argv(self.argv), cwd=self.cwd, stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    **windows_no_window_kwargs(),
+                )
                 if not IS_WINDOWS:
                     os.set_blocking(self.process.stdin.fileno(), False)
             except (OSError, ValueError):

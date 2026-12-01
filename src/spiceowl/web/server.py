@@ -904,7 +904,12 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 entry = pairing_nonces.pop(nonce, None) if isinstance(nonce, str) else None
                 if entry is None or entry[0] != target or entry[1] < time.monotonic():
                     raise DomainError("Pairing session expired or invalid; reopen from SpiceOwl Web.", "forbidden")
-                return self.reply({"authorized": True, "token": token, "version": __version__, "capabilities": dict(CONNECTOR_CAPABILITIES)})
+                return self.reply({
+                    "authorized": True,
+                    "token": token,
+                    "version": __version__,
+                    "capabilities": dict(CONNECTOR_CAPABILITIES) | {"remote_tunnel": not is_remote_server},
+                })
             if self.command == "GET" and path == "/ssh/setup":
                 from spiceowl.onboarding.ssh_setup_ui import build_ssh_setup_state, ssh_setup_csp, ssh_setup_html
                 query = parse_qs(url.query, keep_blank_values=True)

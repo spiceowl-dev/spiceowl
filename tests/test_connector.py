@@ -83,7 +83,9 @@ class TestLocalConnectorAndPairing(unittest.TestCase):
             # Windows HKCU registry key generation (dry_run works on all OSes)
             win = install_connector(port=8765, data_dir=data, autostart=True, home_dir=home, platform_override="windows", dry_run=True)
             self.assertIn(r"HKCU\Software\Classes\spiceowl\shell\open\command", win["registry_keys"])
+            self.assertIn("-X utf8", win["registry_keys"][r"HKCU\Software\Classes\spiceowl\shell\open\command"])
             self.assertIn("connector handle-uri", win["registry_keys"][r"HKCU\Software\Classes\spiceowl\shell\open\command"])
+            self.assertIn("-X utf8", win["autostart_command"])
             self.assertIn("--headless", win["autostart_command"])
 
     def test_connector_health_cors_and_pairing_security_boundary(self) -> None:
@@ -158,8 +160,10 @@ class TestLocalConnectorAndPairing(unittest.TestCase):
                     {"origin": OFFICIAL_ORIGIN, "nonce": nonce},
                 )
                 self.assertEqual(st, 200)
-                token = json.loads(appr_raw.decode("utf-8"))["token"]
+                appr_data = json.loads(appr_raw.decode("utf-8"))
+                token = appr_data["token"]
                 self.assertTrue(len(token) >= 20)
+                self.assertTrue(appr_data.get("capabilities", {}).get("remote_tunnel"))
 
                 # Replaying the one-time nonce must fail!
                 self.assertEqual(

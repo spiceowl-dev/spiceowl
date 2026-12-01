@@ -182,6 +182,7 @@ class McpConfigInstallerTests(unittest.TestCase):
         fake_proc.wait.return_value = 0
         with (
             mock.patch("spiceowl.acp_bridge.mcp_connector.sys.platform", "darwin"),
+            mock.patch("spiceowl.acp_bridge.mcp_connector.shutil.which", return_value="/usr/bin/open"),
             mock.patch("spiceowl.acp_bridge.mcp_connector.subprocess.Popen", return_value=fake_proc) as popen_mock,
             mock.patch.dict("os.environ", {"BROWSER": "/fake/hijacked/script %s"}),
         ):
@@ -190,6 +191,16 @@ class McpConfigInstallerTests(unittest.TestCase):
             cmd = popen_mock.call_args.args[0]
             self.assertEqual(cmd[-1], "http://127.0.0.1:8765/#direct")
             self.assertTrue(cmd[0].endswith("open"))
+
+    def test_open_system_browser_uses_startfile_on_windows(self):
+        opened: list[str] = []
+        with (
+            mock.patch("spiceowl.acp_bridge.mcp_connector.sys.platform", "win32"),
+            mock.patch("spiceowl.acp_bridge.mcp_connector.IS_WINDOWS", True),
+            mock.patch("spiceowl.acp_bridge.mcp_connector.os.startfile", side_effect=opened.append, create=True),
+        ):
+            self.assertTrue(_open_system_browser("http://127.0.0.1:8765/#direct"))
+        self.assertEqual(opened, ["http://127.0.0.1:8765/#direct"])
 
 
 class McpHttpServerTests(unittest.TestCase):

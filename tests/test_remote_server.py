@@ -14,7 +14,7 @@ import tarfile
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from spiceowl import remote_client, server_cli
 from spiceowl._platform import IS_WINDOWS
@@ -268,6 +268,18 @@ class TestRemoteSpiceOwlServer(unittest.TestCase):
             self.assertTrue(any(arg.startswith("ProxyCommand=") and "ssh-rsa" in arg for arg in argv_2hop))
             self.assertIn("127.0.0.1:54321:127.0.0.1:18765", argv_2hop)
             self.assertEqual(argv_2hop[-1], "alice@10.20.30.40")
+
+            # On Windows, ProxyCommand MUST use Windows double-quoting (never POSIX single quotes `'...'`)
+            with patch.object(remote_client, "IS_WINDOWS", True):
+                argv_win_2hop = remote_client.build_ssh_tunnel_argv(
+                    prof_2hop,
+                    54321,
+                    ssh_executable=r"C:\Program Files\Git\usr\bin\ssh.exe",
+                )
+            proxy_opt = next(arg for arg in argv_win_2hop if arg.startswith("ProxyCommand="))
+            self.assertNotIn("'", proxy_opt)
+            self.assertIn('"C:\\Program Files\\Git\\usr\\bin\\ssh.exe"', proxy_opt)
+            self.assertIn("%h:%p", proxy_opt)
 
             # Ephemeral port picker returns a free non-privileged port
             ephemeral = remote_client.pick_free_loopback_port()
@@ -542,6 +554,56 @@ class TestRemoteSpiceOwlServer(unittest.TestCase):
                 self.assertTrue(pw_res["needs_password"])
                 self.assertTrue(pw_res["legacy_rsa"])
                 self.assertEqual(pw_res["auth_target"], "bob@10.99.0.1")
+
+                # Password submit with deploy_key=True uses ensure_managed_key(key_type='rsa' when legacy_rsa)
+                # and only marks key_deployed=True when deploy_public_key returns ok=True.
+                deploy_calls: list[dict] = []
+                fake_proc = Mock()
+                fake_proc.poll.return_value = None
+                fake_proc.pid = 42424
+                fake_proc.stderr = None
+
+                def fake_ok_tunnel(prof, **kwargs):
+                    return {
+                        "ok": True,
+                        "proc": fake_proc,
+                        "local_port": rem_port,
+                        "local_url": f"http://127.0.0.1:{rem_port}",
+                        "health": rem_health,
+                    }
+
+                def fake_ensure_key(ssh_dir=None, *, key_name=None, key_type="ed25519"):
+                    deploy_calls.append({"ensure_key_type": key_type})
+                    return {"public_key": "ssh-rsa AAAA test-key"}
+
+                def fake_deploy_key(**kwargs):
+                    deploy_calls.append({"deploy_kwargs": kwargs})
+                    return {"ok": True, "code": "deployed"}
+
+                with patch.object(remote_client, "_find_direct_reachable_url", return_value=None), \
+                        patch.object(remote_client, "_start_ssh_tunnel_attempt", side_effect=fake_ok_tunnel), \
+                        patch("spiceowl.onboarding.ssh_setup.ensure_managed_key", side_effect=fake_ensure_key), \
+                        patch("spiceowl.onboarding.ssh_setup.deploy_public_key", side_effect=fake_deploy_key):
+                    ok_pw_res = remote_client.call_remote_api(
+                        f"http://127.0.0.1:{loc_port}",
+                        "POST",
+                        "/api/remote-connect/connect",
+                        token=loc_tok,
+                        body={
+                            "ssh_target": "eda-box",
+                            "remote_port": 18765,
+                            "token": remote_tok,
+                            "legacy_rsa": True,
+                            "ssh_password": "one-time-jump-password",
+                            "deploy_key": True,
+                        },
+                    )
+                self.assertTrue(ok_pw_res["ok"])
+                self.assertTrue(ok_pw_res["key_deployed"])
+                self.assertEqual(deploy_calls[0]["ensure_key_type"], "rsa")
+                self.assertEqual(deploy_calls[1]["deploy_kwargs"]["hostname"], "10.99.0.1")
+                self.assertEqual(deploy_calls[1]["deploy_kwargs"]["username"], "bob")
+                self.assertTrue(deploy_calls[1]["deploy_kwargs"]["legacy_rsa"])
 
                 # Disconnect endpoint cleanly closes tunnels
                 disc_res = remote_client.call_remote_api(

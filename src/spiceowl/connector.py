@@ -29,7 +29,7 @@ import urllib.error
 from urllib.parse import urlsplit
 import urllib.request
 
-from spiceowl._platform import IS_MACOS, IS_WINDOWS, default_state_dir, popen_isolation_kwargs, resolve_codex_executable, resolve_ssh_executable
+from spiceowl._platform import IS_MACOS, IS_WINDOWS, default_state_dir, popen_isolation_kwargs, resolve_codex_executable, resolve_ssh_executable, windows_no_window_kwargs
 from spiceowl.domain.common import DomainError
 
 
@@ -324,6 +324,7 @@ def _terminate_pid(pid: int) -> bool:
             stderr=subprocess.DEVNULL,
             check=False,
             timeout=5,
+            **windows_no_window_kwargs(),
         )
         return res.returncode == 0
     try:
@@ -516,6 +517,8 @@ def start_connector_background(
 
     cmd = [
         _python_for_background(),
+        "-X",
+        "utf8",
         "-m",
         "spiceowl",
         "--data-dir",
@@ -748,8 +751,8 @@ def _install_windows(
     dry_run: bool = False,
 ) -> dict:
     py = _python_for_background()
-    command = f'"{py}" -m spiceowl --data-dir "{data_dir}" connector handle-uri "%1" --port {int(port)}'
-    autostart_cmd = f'"{py}" -m spiceowl --data-dir "{data_dir}" serve --port {int(port)} --headless --enable-direct-exec'
+    command = f'"{py}" -X utf8 -m spiceowl --data-dir "{data_dir}" connector handle-uri "%1" --port {int(port)}'
+    autostart_cmd = f'"{py}" -X utf8 -m spiceowl --data-dir "{data_dir}" serve --port {int(port)} --headless --enable-direct-exec'
     reg_entries = {
         r"HKCU\Software\Classes\spiceowl": "URL:SpiceOwl Connector Protocol",
         r"HKCU\Software\Classes\spiceowl\URL Protocol": "",

@@ -47,6 +47,74 @@ class PlatformPrimitivesTests(unittest.TestCase):
         win_iso = _platform.popen_isolation_kwargs(windows=True)
         self.assertIn("creationflags", win_iso)
         self.assertNotIn("start_new_session", win_iso)
+        self.assertTrue(win_iso["creationflags"] & 0x08000000)
+        self.assertEqual(_platform.windows_no_window_kwargs(windows=False), {})
+        self.assertTrue(_platform.windows_no_window_kwargs(windows=True)["creationflags"] & 0x08000000)
+        self.assertEqual(
+            _platform.windows_batch_argv([r"C:\Users\John Doe\AppData\Roaming\npm\codex.cmd", "app-server"], windows=True)[1:4],
+            ["/d", "/c", "call"],
+        )
+        self.assertEqual(
+            _platform.windows_batch_argv([r"C:\Python312\python.exe", "-V"], windows=True),
+            [r"C:\Python312\python.exe", "-V"],
+        )
+
+    def test_windows_connector_bat_avoids_cmd_quote_stripping_and_stops_before_upgrade(self):
+        bat_path = ROOT / "Install SpiceOwl Connector.bat"
+        raw = bat_path.read_bytes()
+        text = raw.decode("utf-8")
+        # Never use `for /f "usebackq" ... (`"%PERM_PY%" -c "..."`)`, which triggers cmd.exe /c quote stripping.
+        self.assertNotIn('for /f "usebackq', text.lower())
+        # Must pre-stop running Connector before overwriting site-packages on Windows.
+        self.assertLess(text.index("connector stop"), text.index("copytree"))
+        # Must tolerate locked dirs with dirs_exist_ok=True and verify package import.
+        self.assertIn("dirs_exist_ok=True", text)
+        self.assertIn("chcp 65001", text)
+        self.assertIn("-X utf8", text)
+        self.assertIn("SPICEOWL_NO_PAUSE", text)
+        self.assertIn("SPICEOWL_NO_BROWSER", text)
+        if _platform.IS_WINDOWS:
+            with tempfile.TemporaryDirectory(prefix="spiceowl-win-cmd-") as tmp:
+                spaced = Path(tmp) / "My Tools"
+                spaced.mkdir()
+                shim = spaced / "echo_args.cmd"
+                shim.write_bytes(b'@echo off\r\necho %1^|%~2\r\n')
+                res = subprocess.run(
+                    _platform.windows_batch_argv([str(shim), "--flag", "hello world"]),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=10,
+                    **_platform.windows_no_window_kwargs(),
+                )
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+                self.assertEqual(res.stdout.strip(), "--flag|hello world")
+
+                # Exercise the exact status-file capture pattern used in Install SpiceOwl Connector.bat
+                u_dir = Path(tmp) / "用户 测试"
+                u_dir.mkdir()
+                probe_bat = u_dir / "probe_status.bat"
+                probe_bat.write_bytes(
+                    b"@echo off\r\n"
+                    b"setlocal EnableExtensions\r\n"
+                    b'set "STATUS_TMP=%~dp0.install-status.tmp"\r\n'
+                    b'"%PERM_PY%" -X utf8 -c "import pathlib, sys; pathlib.Path(sys.argv[1]).write_text(\'http://127.0.0.1:18765\', encoding=\'utf-8\')" "%STATUS_TMP%"\r\n'
+                    b'set "CONN_URL="\r\n'
+                    b'if exist "%STATUS_TMP%" set /p CONN_URL=<"%STATUS_TMP%"\r\n'
+                    b'echo CAPTURED=%CONN_URL%\r\n'
+                )
+                probe_res = subprocess.run(
+                    ["cmd.exe", "/d", "/c", "call", str(probe_bat)],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    env={**os.environ, "PERM_PY": sys.executable},
+                    check=False,
+                    timeout=10,
+                    **_platform.windows_no_window_kwargs(),
+                )
+                self.assertEqual(probe_res.returncode, 0, msg=probe_res.stderr)
+                self.assertIn("CAPTURED=http://127.0.0.1:18765", probe_res.stdout)
 
     def test_default_state_dir_respects_xdg_and_windows_localappdata(self):
         with patch.dict(os.environ, {"XDG_STATE_HOME": "/custom/state", "LOCALAPPDATA": r"C:\Users\u\AppData\Local"}, clear=False):

@@ -407,7 +407,7 @@ def _run_bounded(argv: list[str], *, stdin_bytes: bytes | None = None,
         )
     except BoundedIOError as exc:
         terminate_process_tree(proc, force=True)
-        raise DomainError(f"OpenSSH command timed out or exceeded output limit ({exc.code}).", f"ssh_{exc.code}") from None
+        raise DomainError(f"OpenSSH command timed out or exceeded output limit ({exc.kind}).", f"ssh_{exc.kind}") from None
     except BaseException:
         terminate_process_tree(proc, force=True)
         raise
@@ -962,22 +962,43 @@ def trust_host_keys(ssh_dir: str | Path | None, entries: list[str]) -> dict:
 # One-time password public key deployment (zero password persistence)
 # ---------------------------------------------------------------------------
 
+def _windows_console_python() -> str:
+    """Resolve console python.exe even when the headless Connector runs under pythonw.exe."""
+    exe = Path(sys.executable)
+    if exe.name.lower() == "pythonw.exe":
+        console_py = exe.with_name("python.exe")
+        if console_py.is_file():
+            return str(console_py)
+    return str(exe)
+
+
 def _create_askpass_helper(temp_dir: Path, password: str) -> Path:
     """Write a short-lived ``SSH_ASKPASS`` helper inside a ``0700`` temporary directory."""
     secret_file = temp_dir / "pw.txt"
     secret_file.write_bytes(password.encode("utf-8"))
     chmod_private(secret_file, 0o600)
     if IS_WINDOWS:
+        py_exe = _windows_console_python()
         reader_py = temp_dir / "askpass.py"
         reader_py.write_text(
             "import pathlib, sys\n"
-            "sys.stdout.write(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))\n",
+            "data = pathlib.Path(sys.argv[1]).read_bytes()\n"
+            "sys.stdout.buffer.write(data)\n"
+            "sys.stdout.buffer.flush()\n",
             encoding="utf-8",
         )
         helper = temp_dir / "askpass.cmd"
-        helper.write_text(
-            f'@echo off\r\n"{sys.executable}" "{reader_py}" "{secret_file}"\r\n',
-            encoding="utf-8",
+        # Use UTF-16 env var SPICEOWL_ASKPASS_PY + %~dp0 so Unicode/Chinese Windows usernames
+        # work reliably even under CREATE_NO_WINDOW (where chcp 65001 has no console to switch).
+        try:
+            fallback_enc = "mbcs" if os.name == "nt" else "utf-8"
+            fallback_line = f'if not defined SPICEOWL_ASKPASS_PY set "SPICEOWL_ASKPASS_PY={py_exe}"\r\n'.encode(fallback_enc)
+        except UnicodeEncodeError:
+            fallback_line = f'if not defined SPICEOWL_ASKPASS_PY set "SPICEOWL_ASKPASS_PY={py_exe}"\r\n'.encode("utf-8")
+        helper.write_bytes(
+            b"@echo off\r\n"
+            + fallback_line
+            + b'"%SPICEOWL_ASKPASS_PY%" -X utf8 "%~dp0askpass.py" "%~dp0pw.txt"\r\n'
         )
         return helper
     helper = temp_dir / "askpass.sh"
@@ -1060,6 +1081,8 @@ def deploy_public_key(
         env["SSH_ASKPASS"] = str(helper)
         env["SSH_ASKPASS_REQUIRE"] = "force"
         env["DISPLAY"] = env.get("DISPLAY") or "spiceowl:0"
+        if IS_WINDOWS:
+            env["SPICEOWL_ASKPASS_PY"] = _windows_console_python()
         env.pop("SSH_AUTH_SOCK", None)
 
         argv = [resolve_ssh_executable()]

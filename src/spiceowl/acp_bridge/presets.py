@@ -175,6 +175,11 @@ def _parse_operator_custom_command(custom_command: str | list[str] | tuple[str, 
         custom_command = env_raw
     if isinstance(custom_command, str):
         parts = shlex.split(custom_command.strip(), posix=not IS_WINDOWS)
+        if IS_WINDOWS:
+            parts = [
+                w[1:-1] if len(w) >= 2 and w[0] == w[-1] and w[0] in ('"', "'") else w
+                for w in parts
+            ]
     elif isinstance(custom_command, (list, tuple)) and all(isinstance(p, str) for p in custom_command):
         parts = [p for p in custom_command if p]
     else:

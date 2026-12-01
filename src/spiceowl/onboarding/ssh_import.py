@@ -22,6 +22,7 @@ import secrets
 import subprocess
 from typing import Any
 
+from spiceowl._platform import windows_no_window_kwargs
 from spiceowl.adapters.executors.ssh import is_local_ssh_target, resolve_ssh_executable
 from spiceowl.domain.common import DomainError
 from spiceowl.onboarding.virtuoso_rnl import REMOTE_OA_DUMP_SKILL, inject_rnl_geometry
@@ -1882,12 +1883,14 @@ def _run_remote(
     argv = _build_ssh_argv(ssh_target, ssh_config, ssh_hostname=ssh_hostname)
     shell_script, begin, end = _build_remote_shell(payload)
     exec_fn = runner or subprocess.run
+    extra_run_kwargs = windows_no_window_kwargs() if runner is None else {}
     try:
         completed = exec_fn(
             argv,
             input=shell_script.encode("utf-8"),
             capture_output=True,
             timeout=timeout,
+            **extra_run_kwargs,
         )
     except subprocess.TimeoutExpired as exc:
         raise DomainError(f"SSH operation on {ssh_target} timed out after {timeout}s.") from exc

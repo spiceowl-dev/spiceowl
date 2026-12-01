@@ -10,7 +10,7 @@ import subprocess
 import threading
 import time
 
-from spiceowl._platform import IS_WINDOWS, popen_isolation_kwargs, terminate_process_tree
+from spiceowl._platform import IS_WINDOWS, popen_isolation_kwargs, terminate_process_tree, windows_batch_argv
 from spiceowl.codex_bridge.transport import BridgeError
 
 
@@ -72,13 +72,9 @@ class AcpStdioTransport:
             if self.process is not None:
                 raise BridgeError("ACP transport was already started.", "acp_transport_used")
             kwargs = popen_isolation_kwargs()
-            if IS_WINDOWS:
-                no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                if no_window:
-                    kwargs["creationflags"] = int(kwargs.get("creationflags", 0)) | int(no_window)
             try:
                 self.process = subprocess.Popen(
-                    self.argv,
+                    windows_batch_argv(self.argv),
                     cwd=self.cwd,
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
