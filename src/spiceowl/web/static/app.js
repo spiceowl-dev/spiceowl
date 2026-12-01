@@ -16,6 +16,8 @@ let requestedCpus = 4, requestedMemory = 8, requestedSimulator = 'spectre';
 let plannedKind = 'standalone', plannedReference = '', plannedHost = '';
 let selectedQa = null, qaView = null;
 const codexPanelState = {loaded: false, loading: false, busy: false, interrupting: false, status: null, error: null,
+  backends: [], backendsLoaded: false, selectedBackend: '',
+  connectMode: 'acp', mcpSetup: null, mcpLoaded: false, mcpBusy: false, mcpOpenUiInAgent: true, mcpPatchTimer: null,
   stream: null, streamState: 'idle', cursor: 0, statusCursor: 0, threads: [], selectedThread: null,
   approvals: new Map(), profile: '', model: '', reasoningEffort: '', draft: '', pending: null, pendingLoaded: false,
   models: [], defaultModel: '', modelsLoaded: false, authAccount: null, settingsOpen: false,
@@ -1042,6 +1044,12 @@ function disconnectConnector({keepLocalBridge = false} = {}) {
   wizardState.loaded = false;
   live.loaded = false;
   codexPanelState.loaded = false;
+  codexPanelState.backendsLoaded = false;
+  codexPanelState.backends = [];
+  codexPanelState.selectedBackend = '';
+  codexPanelState.mcpLoaded = false;
+  codexPanelState.mcpSetup = null;
+  if (codexPanelState.mcpPatchTimer) { clearInterval(codexPanelState.mcpPatchTimer); codexPanelState.mcpPatchTimer = null; }
   if (codexPanelState.stream) { try { codexPanelState.stream.close(); } catch {} codexPanelState.stream = null; }
 }
 
@@ -1736,13 +1744,14 @@ window.addEventListener('message', async event => {
       await refreshWizard();
       if (isStandaloneAgent()) {
         await refreshCodexStatus();
+        await loadAgentBackends({force: true});
         if (intent === 'codex' && !codexPanelState.status?.connected) {
           try {
-            await api('/api/codex/connect', {method: 'POST', body: {}});
+            await api('/api/codex/connect', {method: 'POST', body: buildAgentConnectPayload()});
             await refreshCodexStatus();
-            toast('🟢 本机连接器与 Codex 已全部连好！');
+            toast(`🟢 本机连接器与 ${activeAgentLabel()} 已全部连好！`);
           } catch (codexErr) {
-            toast('🟢 本机连接器已连好；Codex 连接未完成：' + codexErr.message);
+            toast(`🟢 本机连接器已连好；${activeAgentLabel()} 连接未完成：` + codexErr.message);
           }
           render();
           return;
@@ -1901,15 +1910,25 @@ function quickstartPage() {
     ? '<span class="home-status-tag">网页一键授权</span>'
     : '<span class="home-status-tag">待连接</span>';
 
+  const agentLabel = activeAgentLabel();
+  const selBackendId = effectiveAgentBackendId();
+  const selBackendMeta = agentBackendMeta(selBackendId);
+  const isMcpMode = !pub && codexPanelState.connectMode === 'mcp';
+  const homeBackendPicker = (!pub && !codexNeedsRecovery && codexPanelState.backends.length > 0 && (!codexConnected || isMcpMode))
+    ? `<div class="home-agent-picker"><select id="home-agent-backend" aria-label="选择本机 AI Agent" ${codexPanelState.busy || codexPanelState.mcpBusy ? 'disabled' : ''}>${renderAgentBackendOptions(selBackendId)}</select>${renderAgentProtocolToggle()}${!isMcpMode && selBackendMeta && !selBackendMeta.installed && selBackendMeta.install_hint ? `<small class="subtle-note">未检测到本机 CLI，可先安装：<code>${escape(selBackendMeta.install_hint)}</code></small>` : ''}</div>`
+    : (!pub && codexConnected && !codexNeedsRecovery ? renderAgentProtocolToggle() : '');
+
   const recSnap = codexNeedsRecovery ? codexPanelState.recoverySnapshot : null;
   const recTools = (recSnap?.unresolved_approvals || []).map(a => a?.params?.tool || a?.method).filter(Boolean);
-  const codexBtn = codexConnected
+  const codexBtn = isMcpMode
+    ? renderMcpModePanel({compact: true})
+    : codexConnected
     ? '<a class="button primary" href="#direct">打开 Agent 仿真助手 →</a>'
     : codexNeedsRecovery
     ? `<div class="home-recovery-box">${recSnap
-        ? `<p class="subtle-note">挂起记录：${recTools.length ? `未完成审批 <code>${escape(recTools.join(', '))}</code>` : `受影响请求 ${recSnap.interrupted_requests.length} 条`}（未自动重放）。</p>${recSnap.has_possible_side_effects ? `<label class="direct-check-row" style="margin:6px 0"><input id="codex-rec-confirm" type="checkbox" ${codexPanelState.recoveryConfirmed ? 'checked' : ''}> 我已核对远端无重复任务，确认归档旧会话</label>` : ''}<button type="button" class="button primary" data-action="codex-reconcile" data-reconnect="1" ${codexPanelState.busy || (recSnap.has_possible_side_effects && !codexPanelState.recoveryConfirmed) ? 'disabled' : ''}>归档旧会话并重新连接 Codex</button>`
-        : `<button type="button" class="button primary" data-action="codex-inspect-recovery" ${codexPanelState.busy ? 'disabled' : ''}>检查中断详情并解锁 Codex</button>`}</div>`
-    : `<button type="button" class="button primary" data-action="home-connect-codex" ${codexPanelState.busy ? 'disabled' : ''}>${codexPanelState.busy ? '正在连接 Codex…' : '一键连接 Codex'}</button>`;
+        ? `<p class="subtle-note">挂起记录：${recTools.length ? `未完成审批 <code>${escape(recTools.join(', '))}</code>` : `受影响请求 ${recSnap.interrupted_requests.length} 条`}（未自动重放）。</p>${recSnap.has_possible_side_effects ? `<label class="direct-check-row" style="margin:6px 0"><input id="codex-rec-confirm" type="checkbox" ${codexPanelState.recoveryConfirmed ? 'checked' : ''}> 我已核对远端无重复任务，确认归档旧会话</label>` : ''}<button type="button" class="button primary" data-action="codex-reconcile" data-reconnect="1" ${codexPanelState.busy || (recSnap.has_possible_side_effects && !codexPanelState.recoveryConfirmed) ? 'disabled' : ''}>归档旧会话并重新连接</button>`
+        : `<button type="button" class="button primary" data-action="codex-inspect-recovery" ${codexPanelState.busy ? 'disabled' : ''}>检查中断详情并解锁</button>`}</div>`
+    : `<button type="button" class="button primary" data-action="home-connect-codex" ${codexPanelState.busy ? 'disabled' : ''}>${codexPanelState.busy ? `正在连接 ${escape(agentLabel)}…` : `一键连接 ${escape(agentLabel)}`}</button>`;
 
   const agentSection = isRemoteServerView ? `
     <section class="home-section" aria-label="服务端守夜与外部 Agent 接入">
@@ -1939,14 +1958,15 @@ function quickstartPage() {
     <section class="home-section" aria-label="连接 AI Agent">
       <div class="home-section-head">
         <h2><span class="home-step-num">1</span> 连接你的 AI Agent</h2>
-        <span class="home-status-tag ${codexConnected ? 'ready' : ''}">${codexConnected ? '● Codex 已就绪，可接收夜间异常交接' : codexNeedsRecovery ? '上次重启/断线有未决请求，先归档解锁即可恢复连接' : '只需点选你正在用的 Agent，零 API Key 手填'}</span>
+        <span class="home-status-tag ${codexConnected ? 'ready' : ''}">${codexConnected ? `● ${escape(agentLabel)} 已就绪，可接收夜间异常交接` : codexNeedsRecovery ? '上次重启/断线有未决请求，先归档解锁即可恢复连接' : '支持 Codex 原生与 Gemini / Claude / Kimi 等 ACP Agent，复用本机订阅'}</span>
       </div>
       <div class="home-agent-grid">
         <article class="home-agent-card featured ${codexConnected ? 'is-connected' : ''}">
           <div>
             <div class="home-agent-top"><span class="home-agent-icon" aria-hidden="true">✧</span>${codexStatusTag}</div>
-            <h3>Codex</h3>
-            <p>${codexNeedsRecovery ? '上次连接器重启或断线时有一条未完成的 Agent 请求被安全挂起（防止自动重放），归档解锁后即可重新连接。' : '直接授权本机已登录的 Codex，排队超时或 OOM 时自动交给它查资源并重提。'}</p>
+            <h3>${escape(pub ? 'Codex / Gemini (ACP)' : agentLabel)}</h3>
+            <p>${codexNeedsRecovery ? '上次连接器重启或断线时有一条未完成的 Agent 请求被安全挂起（防止自动重放），归档解锁后即可重新连接。' : '直接复用本机已登录的 Codex 或 ACP Agent（Gemini、Claude Code、Kimi、OpenCode 等），零 API Key 手填并自动挂载 SpiceOwl 仿真工具。'}</p>
+            ${homeBackendPicker}
           </div>
           ${codexBtn}
         </article>
@@ -3024,6 +3044,232 @@ function buildSimAgentWorkspaceContext() {
   return `${SIM_CTX_OPEN}\n${lines.join('\n')}\n${SIM_CTX_CLOSE}`;
 }
 
+function agentBackendMeta(id) {
+  const target = String(id || '').trim().toLowerCase();
+  if (!target) return null;
+  return (codexPanelState.backends || []).find(b => b.id === target) || null;
+}
+
+function effectiveAgentBackendId() {
+  if (codexPanelState.status?.connected && codexPanelState.status?.backend) {
+    return codexPanelState.status.backend;
+  }
+  return codexPanelState.selectedBackend || codexPanelState.status?.backend || 'codex';
+}
+
+function activeAgentLabel() {
+  if (codexPanelState.status?.connected && codexPanelState.status?.backend_label) {
+    return codexPanelState.status.backend_label;
+  }
+  const meta = agentBackendMeta(effectiveAgentBackendId());
+  if (meta?.label) return meta.label;
+  return effectiveAgentBackendId() === 'gemini' ? 'Gemini (ACP)' : 'Codex';
+}
+
+function buildAgentConnectPayload({includeModel = false, includeProfile = false} = {}) {
+  const payload = {};
+  const backend = codexPanelState.selectedBackend || '';
+  if (backend && backend !== 'codex') payload.backend = backend;
+  if (includeModel && codexPanelState.model.trim()) payload.model = codexPanelState.model.trim();
+  if (includeProfile && (!backend || backend === 'codex') && codexPanelState.profile.trim()) {
+    payload.profile = codexPanelState.profile.trim();
+  }
+  return payload;
+}
+
+function renderAgentBackendOptions(selectedId) {
+  const list = codexPanelState.backends || [];
+  if (!list.length) {
+    return `<option value="codex" selected>Codex（原生）</option>`;
+  }
+  return list.map(b => {
+    const prefix = b.installed ? '✓ ' : '';
+    const suffix = b.installed ? '' : '（未安装）';
+    return `<option value="${escape(b.id)}" ${b.id === selectedId ? 'selected' : ''}>${escape(prefix + b.label + suffix)}</option>`;
+  }).join('');
+}
+
+async function loadAgentBackends({force = false} = {}) {
+  if (!isStandaloneAgent()) return;
+  if (codexPanelState.backendsLoaded && !force) return;
+  codexPanelState.backendsLoaded = true;
+  try {
+    const res = await api('/api/codex/backends');
+    if (res && Array.isArray(res.backends)) {
+      codexPanelState.backends = res.backends;
+      if (res.active_backend) {
+        codexPanelState.selectedBackend = res.active_backend;
+      } else if (!codexPanelState.selectedBackend || !res.backends.some(b => b.id === codexPanelState.selectedBackend)) {
+        codexPanelState.selectedBackend = res.recommended || res.backends[0]?.id || 'codex';
+      }
+      if (!location.hash || ['#quickstart', '#direct', '#agents'].includes(location.hash)) render();
+    }
+  } catch { /* older connectors or minimal mocks may not expose /api/codex/backends */ }
+}
+
+async function copyTextToClipboard(text, successMsg) {
+  const val = String(text || '');
+  if (!val) return;
+  try {
+    await navigator.clipboard.writeText(val);
+    toast(successMsg || '已复制到剪贴板。');
+  } catch {
+    toast('浏览器未开放自动剪贴板，请手动选中展开的文本复制。');
+  }
+}
+
+async function loadMcpSetup({force = false} = {}) {
+  if (!isStandaloneAgent() || isPublicDemo()) return;
+  if (codexPanelState.mcpLoaded && !force) return;
+  codexPanelState.mcpLoaded = true;
+  try {
+    const res = await api('/api/mcp/status');
+    if (res && res.schema === 'spiceowl.mcp-setup.v1') {
+      codexPanelState.mcpSetup = res;
+      if (!location.hash || ['#quickstart', '#direct'].includes(location.hash)) render();
+    }
+  } catch { /* older connectors may not expose /api/mcp/status */ }
+}
+
+function syncMcpLiveUiPoller() {
+  const shouldPoll = !isPublicDemo() && isStandaloneAgent() && codexPanelState.connectMode === 'mcp' && location.hash === '#direct';
+  if (shouldPoll && !codexPanelState.mcpPatchTimer && typeof setInterval === 'function') {
+    codexPanelState.mcpPatchTimer = setInterval(() => {
+      if (codexPanelState.connectMode !== 'mcp' || location.hash !== '#direct') {
+        clearInterval(codexPanelState.mcpPatchTimer);
+        codexPanelState.mcpPatchTimer = null;
+        return;
+      }
+      void syncAgentUiPatches();
+    }, 3000);
+  } else if (!shouldPoll && codexPanelState.mcpPatchTimer) {
+    clearInterval(codexPanelState.mcpPatchTimer);
+    codexPanelState.mcpPatchTimer = null;
+  }
+}
+
+function renderAgentProtocolToggle() {
+  if (isPublicDemo() || !isStandaloneAgent()) return '';
+  const mode = codexPanelState.connectMode === 'mcp' ? 'mcp' : 'acp';
+  return `<div class="agent-proto-toggle" role="group" aria-label="选择 Agent 连接方式">
+    <button type="button" class="agent-proto-btn${mode === 'acp' ? ' is-active' : ''}" data-action="agent-set-mode" data-mode="acp" aria-pressed="${mode === 'acp' ? 'true' : 'false'}">ACP · 网页对话</button>
+    <button type="button" class="agent-proto-btn${mode === 'mcp' ? ' is-active' : ''}" data-action="agent-set-mode" data-mode="mcp" aria-pressed="${mode === 'mcp' ? 'true' : 'false'}">MCP · 接入原客户端</button>
+  </div>`;
+}
+
+function renderMcpModePanel({compact = false} = {}) {
+  const setup = codexPanelState.mcpSetup;
+  const bid = effectiveAgentBackendId();
+  const label = activeAgentLabel().replace(/\s*\(ACP[^)]*\)|\s*（原生）/g, '');
+  if (!setup) {
+    if (!codexPanelState.mcpLoaded) void loadMcpSetup();
+    return `<div class="mcp-mode-panel"><span class="subtle-note">正在读取本地 MCP 网关与 ${escape(label)} 配置状态…</span></div>`;
+  }
+  if (!setup.enabled) {
+    return `<div class="mcp-mode-panel"><span class="subtle-note">当前模式未启用本地 MCP 网关。</span></div>`;
+  }
+  const client = (setup.clients || {})[bid] || Object.values(setup.clients || {})[0];
+  if (!client) {
+    return `<div class="mcp-mode-panel"><span class="subtle-note">本地 MCP 地址：<code>${escape(setup.mcp_url)}</code></span></div>`;
+  }
+  const openUiHint = client.inline_preview_hint
+    ? escape(client.inline_preview_hint)
+    : (client.supports_inline_browser_preview
+      ? `开启后，在 ${escape(label)} 内发送下方指令（或触发 <code>spiceowl_open_ui</code>）即可优先在客户端内置浏览器预览面板中打开 SpiceOwl 界面并实时同步网表与报告。`
+      : `${escape(label)} 为终端客户端；调用 <code>spiceowl_open_ui</code> 将一键唤起系统默认浏览器并精准跳到当前仿真页或报告。`);
+  const starterPrompt = codexPanelState.mcpOpenUiInAgent
+    ? client.starter_prompt
+    : '请通过 spiceowl MCP 工具读取当前已连接的 EDA 服务器与仿真任务状态。';
+
+  return `<div class="mcp-mode-panel" data-mcp-backend="${escape(bid)}">
+    <div class="mcp-mode-head">
+      <strong>🔌 SpiceOwl 本地 MCP 网关（${escape(label)}）</strong>
+      ${client.configured ? chip('已写入配置 ✓', 'green') : chip('待配置', 'amber')}
+    </div>
+    <div class="mcp-mode-endpoint">
+      <span>端点 <code>${escape(setup.mcp_url)}</code></span>
+      <span>· ${Number(setup.tool_count || 0)} 个仿真工具</span>
+      <span>· 网页实时联动</span>
+    </div>
+    <div class="mcp-mode-actions">
+      ${client.can_install
+        ? `<button type="button" class="button primary small" data-action="mcp-install" data-backend="${escape(bid)}" ${codexPanelState.mcpBusy ? 'disabled' : ''}>${codexPanelState.mcpBusy ? '正在写入…' : (client.configured ? `🔄 更新 ${escape(label)} MCP 配置` : `⚡ 一键写入 ${escape(label)} MCP 配置`)}</button>`
+        : ''}
+      ${client.can_install && client.configured
+        ? `<button type="button" class="button secondary small" data-action="mcp-uninstall" data-backend="${escape(bid)}" ${codexPanelState.mcpBusy ? 'disabled' : ''}>移除</button>`
+        : ''}
+      <button type="button" class="button secondary small" data-action="mcp-copy-config" data-backend="${escape(bid)}">📋 复制配置</button>
+      ${client.cli_snippet ? `<button type="button" class="button secondary small" data-action="mcp-copy-cli" data-backend="${escape(bid)}">📋 复制 CLI 命令</button>` : ''}
+    </div>
+    <div class="mcp-ui-bridge-box">
+      <label class="direct-check-row" style="margin:0">
+        <input id="mcp-open-ui-toggle" type="checkbox" ${codexPanelState.mcpOpenUiInAgent ? 'checked' : ''}>
+        <span><strong>一键在 Agent 内打开 SpiceOwl 浏览器界面</strong>（<code>spiceowl_open_ui</code>）</span>
+      </label>
+      <small class="subtle-note">${openUiHint}</small>
+      <div class="mcp-mode-actions">
+        ${client.can_launch_app ? `<button type="button" class="button primary small" data-action="mcp-launch-app" data-backend="${escape(bid)}" ${codexPanelState.mcpBusy ? 'disabled' : ''}>🚀 打开 ${escape(client.desktop_app_name || label)}</button>` : ''}
+        <button type="button" class="button secondary small" data-action="mcp-copy-open-ui-prompt" data-backend="${escape(bid)}">📋 复制「在 Agent 内打开界面」指令</button>
+        ${compact ? '<a class="button secondary small" href="#direct">进入工作台 →</a>' : '<button type="button" class="button secondary small" data-action="mcp-test-open-ui">🌐 测试唤起浏览器界面</button>'}
+      </div>
+    </div>
+    ${!setup.writes_allowed
+      ? `<small class="subtle-note">🔒 当前为「安全托管」：外部 MCP 支持只读查库、打开原理图、调网页配置、快速报告与 <code>spiceowl_open_ui</code>；如需从外部 Agent 直接提交远端仿真，请将上方权限切至「满血受控」或「满血全权」。</small>`
+      : `<small class="subtle-note">⚡ 当前为「${setup.permission_mode === 'full_access' ? '满血全权' : '满血受控'}」：外部 MCP 已开放完整仿真提交与控制工具，操作结果将实时同步到右侧工作台。</small>`}
+    <details class="mcp-snippet-box"${compact ? '' : ' open'}>
+      <summary>配置文件路径 <code>${escape(client.config_path)}</code> · 展开查看配置片段与开场指令</summary>
+      <pre>${escape(client.config_snippet)}</pre>
+      ${client.cli_snippet ? `<pre>${escape(client.cli_snippet)}</pre>` : ''}
+      <pre>${escape(starterPrompt)}</pre>
+    </details>
+  </div>`;
+}
+
+async function switchAgentBackend(nextBackend) {
+  const target = String(nextBackend || '').trim().toLowerCase();
+  if (!target || codexPanelState.busy || codexActiveTurn()) return;
+  codexPanelState.selectedBackend = target;
+  codexPanelState.model = '';
+  codexPanelState.reasoningEffort = '';
+  codexPanelState.defaultModel = '';
+  codexPanelState.models = [];
+  codexPanelState.modelsLoaded = false;
+  codexPanelState.authAccount = null;
+  if (!codexPanelState.status?.connected) {
+    render();
+    return;
+  }
+  if (codexPanelState.status?.backend === target) {
+    render();
+    return;
+  }
+  codexPanelState.busy = true;
+  codexPanelState.error = null;
+  render();
+  try {
+    closeCodexEvents();
+    await api('/api/codex/disconnect', {method: 'POST'});
+    codexPanelState.selectedThread = null;
+    await api('/api/codex/connect', {method: 'POST', body: buildAgentConnectPayload()});
+    await refreshCodexStatus();
+    if (codexPanelState.status?.connected && !codexPanelState.status?.thread_id) {
+      const th = await api('/api/codex/thread', {method: 'POST'});
+      codexPanelState.selectedThread = th.thread_id || null;
+      await refreshCodexStatus();
+    }
+    openCodexEvents();
+    void loadCodexCatalogAndAuth({force: true});
+    toast(`🟢 已切换到 ${activeAgentLabel()}。`);
+  } catch (error) {
+    codexPanelState.error = formatCodexErrorMessage(error);
+    toast(codexPanelState.error);
+    await refreshCodexStatus().catch(() => {});
+  } finally {
+    codexPanelState.busy = false;
+    render();
+  }
+}
+
 async function loadCodexCatalogAndAuth({force = false} = {}) {
   if (!isStandaloneAgent() || !codexPanelState.status?.connected) return;
   if (codexPanelState.modelsLoaded && !force) return;
@@ -3045,14 +3291,19 @@ async function loadCodexCatalogAndAuth({force = false} = {}) {
 }
 
 function formatCodexAccountLabel(account) {
-  if (!account) return '使用本机 Codex 登录与配置';
+  if (!account) return `使用本机 ${activeAgentLabel()} 登录与配置`;
+  if (account.account_type === 'acp') {
+    const label = account.backend_label || activeAgentLabel();
+    const detail = account.plan_type && account.plan_type !== label ? ` · ${account.plan_type}` : '';
+    return `${label}${detail} · 已就绪`;
+  }
   if (account.account_type === 'chatgpt' || account.account_type === 'chatgptAuthTokens') {
     return `Codex 已登录 · ${account.plan_type && account.plan_type !== 'unknown' ? account.plan_type : '订阅已就绪'}`;
   }
   if (account.login_status === 'signed_out') return 'Codex 尚未登录（请先在本机完成 Codex 登录）';
   if (account.requires_openai_auth === false) return '使用本机已配置的模型服务';
   if (account.login_status === 'signed_in') return '使用本机已有登录';
-  return '使用本机 Codex 配置';
+  return `使用本机 ${activeAgentLabel()} 配置`;
 }
 
 function simAgentStatusChip(status) {
@@ -3078,11 +3329,12 @@ function simAgentPermissionChip(mode = codexPermissionMode()) {
 }
 
 function codexComposerHint(mode = codexPermissionMode()) {
+  const who = activeAgentLabel();
   if (mode === 'full_access') {
-    return '🚀 满血全权已开启：Codex 可直接运行本机 Shell/Python 与一键仿真提交（随时可点「⏹ 停止」急停）。';
+    return `🚀 满血全权已开启：${who} 可直接运行本机工具与一键仿真提交（随时可点「⏹ 停止」急停）。`;
   }
   if (mode === 'supervised') {
-    return '⚡ 满血受控已开启：开放原生 Shell/Python/Skill 与网页联动，高危写入/提交需人工批准。';
+    return `⚡ 满血受控已开启：开放 ${who} 读写与网页联动，高危写入/提交需人工批准。`;
   }
   return '已自动附带当前电路、Maestro 与实时服务器余量；仅远程变更需人工批准。';
 }
@@ -3274,10 +3526,7 @@ async function sendPromptToSimAgent(promptText) {
       ]);
     }
     if (!codexPanelState.status?.connected) {
-      await api('/api/codex/connect', {method: 'POST', body: {
-        ...(codexPanelState.model.trim() ? {model: codexPanelState.model.trim()} : {}),
-        ...(codexPanelState.profile.trim() ? {profile: codexPanelState.profile.trim()} : {}),
-      }});
+      await api('/api/codex/connect', {method: 'POST', body: buildAgentConnectPayload({includeModel: true, includeProfile: true})});
       await refreshCodexStatus();
       void loadCodexCatalogAndAuth({force: true});
     }
@@ -3484,24 +3733,39 @@ function directAgentSetupPanel(hostsList) {
   const circuitGitManaged = isCircuitGitManagedEntry();
   const activeThread = codexPanelState.threads.find(item => item.id === codexPanelState.selectedThread);
   const hasChatMessages = Boolean((activeThread?.items || []).length || codexPanelState.pending);
-  const effLabels = [['', '沿用会话'], ['low', '低'], ['medium', '中'], ['high', '高'], ['xhigh', '很高']];
+  const effortNameMap = {off: '关闭', none: '关闭', minimal: '极简', low: '低', medium: '中', high: '高', xhigh: '很高', max: '极高'};
+  const activeModelObj = (codexPanelState.models || []).find(m => m.id === codexPanelState.model) || (codexPanelState.models || [])[0];
+  const dynamicEfforts = Array.isArray(activeModelObj?.supportedReasoningEfforts) && activeModelObj.supportedReasoningEfforts.length
+    ? activeModelObj.supportedReasoningEfforts
+    : ['low', 'medium', 'high', 'xhigh'];
+  const effLabels = [['', '沿用会话'], ...dynamicEfforts.map(v => [v, effortNameMap[v] || v])];
   const modelOptions = [
     `<option value="" ${!codexPanelState.model ? 'selected' : ''}>跟随默认${codexPanelState.defaultModel ? ' · ' + escape(codexPanelState.defaultModel) : ''}</option>`,
     ...(codexPanelState.models || []).map(m => `<option value="${escape(m.id)}" ${codexPanelState.model === m.id ? 'selected' : ''}>${escape(m.displayName || m.id)}</option>`),
   ].join('');
+  const currentBackendId = effectiveAgentBackendId();
+  const currentAgentTitle = activeAgentLabel();
+  const backendSwitcherHtml = codexPanelState.backends.length > 0
+    ? `<label>Agent 后端<select id="sim-agent-backend-switch" ${codexPanelState.busy || codexActiveTurn() ? 'disabled' : ''}>${renderAgentBackendOptions(currentBackendId)}</select></label>`
+    : '';
 
+  const isMcpMode = codexPanelState.connectMode === 'mcp';
+  syncMcpLiveUiPoller();
   const agentCard = (isStandaloneAgent() && !circuitGitManaged) ? `
     <section class="sim-agent-card" data-sim-agent-mode="standalone">
       <div class="sim-card-head">
-        <h2>✧ Agent 仿真配置助手 <span id="codex-runtime-state">${simAgentStatusChip(status)}</span><span id="codex-perm-chip">${simAgentPermissionChip(codexPermissionMode())}</span></h2>
+        <h2>✧ Agent 仿真配置助手 ${isMcpMode ? chip('MCP 联动', 'green') : `<span id="codex-runtime-state">${simAgentStatusChip(status)}</span>${agentReady ? chip(currentAgentTitle, 'blue') : ''}`}<span id="codex-perm-chip">${simAgentPermissionChip(codexPermissionMode())}</span></h2>
         <div class="direct-actions">
-          ${agentReady
-            ? `<button type="button" class="button secondary small sim-ai-gear" data-action="sim-agent-settings" aria-label="AI 设置与连接" aria-expanded="${codexPanelState.settingsOpen ? 'true' : 'false'}" title="模型、思考强度与本机 Codex 连接">⚙</button><button type="button" class="button secondary small" data-action="codex-thread">新对话</button>`
-            : `<button type="button" class="button primary small" data-action="sim-agent-connect" ${codexPanelState.busy ? 'disabled' : ''}>${codexPanelState.busy ? '连接中…' : '连接本机 Codex'}</button>`}
+          ${isMcpMode
+            ? `${codexPanelState.backends.length > 0 ? `<select id="sim-agent-backend" class="sim-agent-backend-select" aria-label="选择目标 MCP 客户端" ${codexPanelState.mcpBusy ? 'disabled' : ''}>${renderAgentBackendOptions(currentBackendId)}</select>` : ''}`
+            : agentReady
+            ? `<button type="button" class="button secondary small sim-ai-gear" data-action="sim-agent-settings" aria-label="AI 设置与连接" aria-expanded="${codexPanelState.settingsOpen ? 'true' : 'false'}" title="Agent 后端、模型与思考强度">⚙</button><button type="button" class="button secondary small" data-action="codex-thread">新对话</button>`
+            : `${codexPanelState.backends.length > 0 ? `<select id="sim-agent-backend" class="sim-agent-backend-select" aria-label="选择 Agent 后端" ${codexPanelState.busy ? 'disabled' : ''}>${renderAgentBackendOptions(currentBackendId)}</select>` : ''}<button type="button" class="button primary small" data-action="sim-agent-connect" ${codexPanelState.busy ? 'disabled' : ''}>${codexPanelState.busy ? '连接中…' : `连接 ${escape(currentAgentTitle)}`}</button>`}
         </div>
       </div>
+      ${renderAgentProtocolToggle()}
       ${!isPublicDemo() ? `<div id="codex-permission-slot" class="sim-perm-slot">${renderCodexPermissionBar()}</div>` : ''}
-      ${agentReady && codexPanelState.settingsOpen ? `
+      ${isMcpMode ? renderMcpModePanel({compact: false}) : `${agentReady && codexPanelState.settingsOpen ? `
         <div class="sim-ai-settings" role="group" aria-label="AI 设置与连接">
           <div class="sim-ai-settings-account">
             <span>${escape(formatCodexAccountLabel(codexPanelState.authAccount))}</span>
@@ -3511,6 +3775,7 @@ function directAgentSetupPanel(hostsList) {
             </div>
           </div>
           <div class="sim-ai-settings-grid">
+            ${backendSwitcherHtml}
             <label>模型
               <select id="sim-ai-model" ${codexPanelState.busy || codexActiveTurn() ? 'disabled' : ''}>${modelOptions}</select>
             </label>
@@ -3518,7 +3783,7 @@ function directAgentSetupPanel(hostsList) {
               <select id="sim-ai-effort" ${codexPanelState.busy || codexActiveTurn() ? 'disabled' : ''}>${effLabels.map(([v, l]) => `<option value="${v}" ${codexPanelState.reasoningEffort === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
             </label>
           </div>
-          <small class="subtle-note">与 CircuitGit 复用同一本机 Codex 登录与人工审批安全策略。</small>
+          <small class="subtle-note">支持原生 Codex 与通用 ACP 协议（Gemini、Claude Code、DeepSeek、Cursor、OpenCode、Kimi），已内置 SpiceOwl 5 大加速 Skill；日常查库/改参推荐选 Low/Medium 或 Flash 档响应更快。</small>
         </div>` : ''}
       <div id="sim-agent-guide" class="sim-agent-guide" ${hasChatMessages ? 'hidden' : ''}>
         <p class="subtle-note">直接用自然语言描述你想跑的仿真，或点下方快捷指令；对话开始后引导会自动收起。</p>
@@ -3559,7 +3824,7 @@ function directAgentSetupPanel(hostsList) {
             <button id="codex-send" class="button primary small" type="submit" ${codexPanelState.busy || codexActiveTurn() ? 'disabled' : ''}>发送</button>
           </div>
         </div>
-      </form>
+      </form>`}
     </section>` : `
     <section class="sim-agent-card" data-sim-agent-mode="circuitgit">
       <div class="sim-card-head"><h2>✧ CircuitGit 协同 Agent</h2>${chip('已复用 CircuitGit 对话', 'green')}</div>
@@ -7204,14 +7469,22 @@ function formatTurnSeconds(ms) {
 }
 
 function friendlyCodexToolName(name) {
+  const cleaned = String(name || '').trim()
+    .replace(/^Run\s+/i, '')
+    .replace(/^(?:mcp_spiceowl_|mcp__spiceowl__|spiceowl[:/])/, '');
   const map = {
     spiceowl_library_browse: '查找/浏览远端电路库',
     spiceowl_library_open: '打开网表 / 导出原理图',
     spiceowl_ui_configure: '更新网页仿真配置',
+    spiceowl_open_ui: '打开 SpiceOwl 浏览器界面',
+    spiceowl_status: '读取工作区状态',
     spiceowl_list_hosts: '读取服务器列表',
+    spiceowl_probe_host: 'SSH 探测服务器',
+    spiceowl_scan_resources: '扫描服务器池资源',
     spiceowl_recommend_hosts: '评估最优服务器',
     spiceowl_direct_read: '读取仿真记录与波形',
     spiceowl_direct_control: '执行仿真控制',
+    spiceowl_adctools: '执行确定性 ADC/波形分析',
     spiceowl_inspect_agent_source: '解析电路网表',
     spiceowl_netlist_requirements: '分析器件与模型依赖',
     spiceowl_diagnose_spectre: '诊断仿真日志',
@@ -7220,7 +7493,7 @@ function friendlyCodexToolName(name) {
     shell_tool: '运行终端命令',
     apply_patch: '编辑文件',
   };
-  return map[name] || name || '工具';
+  return map[cleaned] || map[name] || cleaned || name || '工具';
 }
 
 function syncCodexTurnTimer() {
@@ -7687,6 +7960,11 @@ async function refreshCodexStatus() {
   let ok = false;
   try {
     setCodexStatus(await api('/api/codex/status'));
+    if (codexPanelState.status?.connected && codexPanelState.status?.backend) {
+      codexPanelState.selectedBackend = codexPanelState.status.backend;
+    }
+    if (!codexPanelState.backendsLoaded) void loadAgentBackends();
+    if (codexPanelState.connectMode === 'mcp') void loadMcpSetup({force: true});
     codexPanelState.error = null;
     ok = true;
     openCodexEvents();
@@ -7722,6 +8000,9 @@ function formatDirectApprovalTitle(approval) {
   }
   if (method === 'item/fileChange/requestApproval' || p.tool === 'item/fileChange/requestApproval') {
     return '修改本机文件';
+  }
+  if (method === 'session/request_permission') {
+    return `ACP 工具授权 · ${String(p.tool || '工具调用').slice(0, 80)}`;
   }
   const tool = p.tool || method || '操作';
   const args = p.arguments && typeof p.arguments === 'object' ? p.arguments : {};
@@ -7963,13 +8244,19 @@ function renderCodexActivity() {
   const connect = $('#codex-connect-form [type="submit"]');
   if (connect) {
     connect.disabled = codexPanelState.busy || !!status?.connected || !!status?.recovery_required;
-    connect.textContent = status?.connected ? 'Codex connected' : codexPanelState.busy ? 'Connecting…' : 'Connect Codex';
+    const isAcp = codexPanelState.selectedBackend && codexPanelState.selectedBackend !== 'codex';
+    connect.textContent = status?.connected
+      ? (isAcp ? `${activeAgentLabel()} connected` : 'Codex connected')
+      : codexPanelState.busy ? 'Connecting…' : (isAcp ? `Connect ${activeAgentLabel()}` : 'Connect Codex');
   }
 }
 
 function standaloneAgentPanel() {
   const status = codexPanelState.status;
-  return `<div class="codex-panel" data-agent-mode="standalone"><section class="panel codex-connection"><div class="panel-head"><h2>Codex connection</h2><span class="codex-head-chips"><span id="codex-perm-chip">${simAgentPermissionChip(codexPermissionMode())}</span><span id="codex-runtime-state">${chip(status?.state || 'disconnected')}</span></span></div><div class="panel-body"><p>Connect to the Codex app-server on this computer. It uses your existing Codex authentication and configuration.</p><form id="codex-connect-form" class="codex-connect-form"><div><label for="codex-profile">Codex profile · optional</label><input id="codex-profile" maxlength="128" autocomplete="off" value="${escape(codexPanelState.profile)}" placeholder="Configured default"></div><div><label for="codex-model">Model · optional</label><input id="codex-model" maxlength="128" autocomplete="off" value="${escape(codexPanelState.model)}" placeholder="Configured default"></div><button class="button primary" type="submit" ${status?.connected ? 'disabled' : ''}>Connect Codex</button></form><p class="subtle-note">The executable comes from this server’s <code>--codex-executable /absolute/path/to/codex</code> setting or local PATH. Opening this page does not start Codex.</p><div class="codex-connection-actions"><button class="button secondary small" data-action="codex-refresh">Refresh status</button><button class="button secondary small" data-action="codex-disconnect" ${status?.connected ? '' : 'disabled'}>Disconnect Agent</button></div><p class="subtle-note">Disconnect ends the Agent connection. It does not cancel or restart a simulation.</p></div></section><section class="panel codex-chat"><div class="panel-head codex-chat-heading"><div><h2>Conversation</h2><span id="codex-stream-state" class="subtle-note">No live event stream</span></div><div class="codex-session-controls"><label class="sr-only" for="codex-session">Conversation history</label><select id="codex-session"><option>No conversation yet</option></select><button class="button secondary small" data-action="codex-thread">New conversation</button></div></div>${!isPublicDemo() ? `<div id="codex-permission-slot" class="codex-permission-slot">${renderCodexPermissionBar()}</div>` : ''}<div id="codex-notices" class="codex-notices"></div><div id="codex-timeline" class="codex-timeline" role="log" aria-live="polite" aria-label="Agent messages and tool calls"></div><div id="codex-approvals" class="codex-approvals"></div><form id="codex-message-form" class="codex-composer"><label for="codex-message">Message Codex</label><textarea id="codex-message" maxlength="4000" rows="3" placeholder="Ask about your simulation workflow…" disabled>${escape(codexPanelState.draft)}</textarea><div><p id="codex-composer-hint" class="subtle-note">${escape(codexComposerHint(codexPermissionMode()))}</p><div class="sim-ai-composer-actions"><button id="codex-stop" class="button secondary small sim-ai-stop" type="button" data-action="codex-interrupt" hidden>Stop AI</button><button id="codex-send" class="button primary" type="submit" disabled>Send message</button></div></div></form></section></div><details class="panel native-history"><summary>Agent 端到端闭环评测与确定性 Next-Action 基准（10 项冻结测试）</summary><div class="panel-body"><div class="direct-actions"><button type="button" class="button primary small" data-action="codex-run-eval" ${codexPanelState.evalBusy ? 'disabled' : ''}>${codexPanelState.evalBusy ? '评测运行中…' : '运行 10 项 Agent 闭环安全评测'}</button></div><div id="codex-eval-output" style="margin-top:10px"></div></div></details>`;
+  const backendField = codexPanelState.backends.length > 0
+    ? `<div><label for="codex-backend">Agent backend (Codex / ACP)</label><select id="codex-backend" ${status?.connected ? 'disabled' : ''}>${renderAgentBackendOptions(effectiveAgentBackendId())}</select></div>`
+    : '';
+  return `<div class="codex-panel" data-agent-mode="standalone"><section class="panel codex-connection"><div class="panel-head"><h2>Codex / ACP connection</h2><span class="codex-head-chips"><span id="codex-perm-chip">${simAgentPermissionChip(codexPermissionMode())}</span><span id="codex-runtime-state">${chip(status?.state || 'disconnected')}</span></span></div><div class="panel-body"><p>Connect to local Codex app-server or any ACP-compatible Agent (Gemini, Claude Code, OpenCode, Kimi, etc.) using your existing local login.</p><form id="codex-connect-form" class="codex-connect-form">${backendField}<div><label for="codex-profile">Codex profile · optional</label><input id="codex-profile" maxlength="128" autocomplete="off" value="${escape(codexPanelState.profile)}" placeholder="Configured default"></div><div><label for="codex-model">Model · optional</label><input id="codex-model" maxlength="128" autocomplete="off" value="${escape(codexPanelState.model)}" placeholder="Configured default"></div><button class="button primary" type="submit" ${status?.connected ? 'disabled' : ''}>Connect Codex</button></form><p class="subtle-note">Uses local CLI on PATH, <code>--codex-executable</code>, or <code>--acp-command</code>. Opening this page does not start an Agent.</p><div class="codex-connection-actions"><button class="button secondary small" data-action="codex-refresh">Refresh status</button><button class="button secondary small" data-action="codex-disconnect" ${status?.connected ? '' : 'disabled'}>Disconnect Agent</button></div><p class="subtle-note">Disconnect ends the Agent connection. It does not cancel or restart a simulation.</p></div></section><section class="panel codex-chat"><div class="panel-head codex-chat-heading"><div><h2>Conversation</h2><span id="codex-stream-state" class="subtle-note">No live event stream</span></div><div class="codex-session-controls"><label class="sr-only" for="codex-session">Conversation history</label><select id="codex-session"><option>No conversation yet</option></select><button class="button secondary small" data-action="codex-thread">New conversation</button></div></div>${!isPublicDemo() ? `<div id="codex-permission-slot" class="codex-permission-slot">${renderCodexPermissionBar()}</div>` : ''}<div id="codex-notices" class="codex-notices"></div><div id="codex-timeline" class="codex-timeline" role="log" aria-live="polite" aria-label="Agent messages and tool calls"></div><div id="codex-approvals" class="codex-approvals"></div><form id="codex-message-form" class="codex-composer"><label for="codex-message">Message Agent</label><textarea id="codex-message" maxlength="4000" rows="3" placeholder="Ask about your simulation workflow…" disabled>${escape(codexPanelState.draft)}</textarea><div><p id="codex-composer-hint" class="subtle-note">${escape(codexComposerHint(codexPermissionMode()))}</p><div class="sim-ai-composer-actions"><button id="codex-stop" class="button secondary small sim-ai-stop" type="button" data-action="codex-interrupt" hidden>Stop AI</button><button id="codex-send" class="button primary" type="submit" disabled>Send message</button></div></div></form></section></div><details class="panel native-history"><summary>Agent 端到端闭环评测与确定性 Next-Action 基准（10 项冻结测试）</summary><div class="panel-body"><div class="direct-actions"><button type="button" class="button primary small" data-action="codex-run-eval" ${codexPanelState.evalBusy ? 'disabled' : ''}>${codexPanelState.evalBusy ? '评测运行中…' : '运行 10 项 Agent 闭环安全评测'}</button></div><div id="codex-eval-output" style="margin-top:10px"></div></div></details>`;
 }
 
 function nativeChat() {
@@ -8157,6 +8444,111 @@ document.addEventListener('click', async event => {
     finally { codexPanelState.evalBusy = false; render(); }
     return;
   }
+  if (action === 'agent-set-mode') {
+    const mode = button.dataset.mode === 'mcp' ? 'mcp' : 'acp';
+    codexPanelState.connectMode = mode;
+    if (mode === 'mcp') void loadMcpSetup({force: true});
+    syncMcpLiveUiPoller();
+    render();
+    return;
+  }
+  if (action === 'mcp-install') {
+    const bid = button.dataset.backend || effectiveAgentBackendId();
+    if (codexPanelState.mcpBusy || !bid) return;
+    codexPanelState.mcpBusy = true; render();
+    try {
+      const res = await api('/api/mcp/install', {method: 'POST', body: {backend: bid}});
+      if (res?.setup) codexPanelState.mcpSetup = res.setup;
+      toast(`🟢 已将 SpiceOwl MCP 写入 ${res.config_path}${res.backup_file ? '（已自动备份原文件）' : ''}！`);
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      codexPanelState.mcpBusy = false; render();
+    }
+    return;
+  }
+  if (action === 'mcp-uninstall') {
+    const bid = button.dataset.backend || effectiveAgentBackendId();
+    if (codexPanelState.mcpBusy || !bid) return;
+    codexPanelState.mcpBusy = true; render();
+    try {
+      const res = await api('/api/mcp/uninstall', {method: 'POST', body: {backend: bid}});
+      if (res?.setup) codexPanelState.mcpSetup = res.setup;
+      toast(res.removed ? `已从 ${res.config_path} 移除 SpiceOwl MCP 条目。` : '配置文件中未找到 SpiceOwl MCP 条目。');
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      codexPanelState.mcpBusy = false; render();
+    }
+    return;
+  }
+  if (action === 'mcp-copy-config' || action === 'mcp-copy-cli' || action === 'mcp-copy-open-ui-prompt') {
+    const bid = button.dataset.backend || effectiveAgentBackendId();
+    const client = (codexPanelState.mcpSetup?.clients || {})[bid];
+    if (!client) return;
+    if (action === 'mcp-copy-config') {
+      await copyTextToClipboard(client.config_snippet, `已复制 ${client.config_path} 配置片段！`);
+    } else if (action === 'mcp-copy-cli') {
+      await copyTextToClipboard(client.cli_snippet, '已复制 CLI 注册命令！');
+    } else {
+      const prompt = codexPanelState.mcpOpenUiInAgent
+        ? client.starter_prompt
+        : '请通过 spiceowl MCP 工具读取当前已连接的 EDA 服务器与仿真任务状态。';
+      await copyTextToClipboard(prompt, '已复制开场指令，粘贴到你的 Agent 客户端即可一键联动 SpiceOwl 界面！');
+    }
+    return;
+  }
+  if (action === 'mcp-launch-app') {
+    const bid = button.dataset.backend || effectiveAgentBackendId();
+    if (codexPanelState.mcpBusy || !bid) return;
+    codexPanelState.mcpBusy = true; render();
+    try {
+      let setup = codexPanelState.mcpSetup;
+      let client = setup?.clients?.[bid];
+      let autoInstalled = false;
+      if (client && client.can_install && !client.configured) {
+        const inst = await api('/api/mcp/install', {method: 'POST', body: {backend: bid}});
+        if (inst.setup) {
+          codexPanelState.mcpSetup = inst.setup;
+          setup = inst.setup;
+          client = setup?.clients?.[bid];
+        }
+        autoInstalled = true;
+      }
+      const prompt = codexPanelState.mcpOpenUiInAgent && client?.starter_prompt
+        ? client.starter_prompt
+        : '请通过 spiceowl MCP 工具读取当前已连接的 EDA 服务器与仿真任务状态。';
+      try {
+        if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(prompt);
+      } catch {}
+      const res = await api('/api/mcp/launch', {method: 'POST', body: {backend: bid}});
+      const prefix = autoInstalled ? '已自动写入 MCP 配置并' : '已';
+      if (bid === 'deepseek') {
+        const uiTarget = `${setup?.ui_url || 'http://127.0.0.1:8765'}/#direct`;
+        toast(`🚀 ${prefix}打开 DeepSeek Harness 并复制开场指令！在会话中 Cmd+V 发送，点击回复链接即可在右侧内置浏览器打开 SpiceOwl（或按 Cmd+T 输入 ${uiTarget}）。`);
+      } else {
+        toast(`🚀 ${prefix}打开 ${res.app_name || bid} 并复制开场指令！在对话中 Cmd+V 发送即可联动 SpiceOwl 界面。`);
+      }
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      codexPanelState.mcpBusy = false; render();
+    }
+    return;
+  }
+  if (action === 'mcp-test-open-ui') {
+    try {
+      const res = await api('/api/mcp/open-ui', {method: 'POST', body: {view: 'direct', open_browser: true}});
+      if (res.browser_opened) {
+        toast(`🌐 已通过 spiceowl_open_ui 在系统浏览器打开 ${res.url}。`);
+      } else {
+        toast(`⚠️ 未能自动拉起系统浏览器（${res.browser_error || '当前环境无图形界面'}），请手动访问 ${res.url}。`);
+      }
+    } catch (error) {
+      toast(error.message);
+    }
+    return;
+  }
   if (action === 'home-connect-codex') {
     if (isPublicDemo()) {
       connectorState.afterConnect = 'codex';
@@ -8170,9 +8562,10 @@ document.addEventListener('click', async event => {
     if (codexPanelState.busy) return;
     codexPanelState.busy = true; render();
     try {
-      await api('/api/codex/connect', {method: 'POST', body: {}});
+      await api('/api/codex/connect', {method: 'POST', body: buildAgentConnectPayload()});
       await refreshCodexStatus();
-      toast('🟢 已一键连接本机 Codex Agent！');
+      void loadCodexCatalogAndAuth({force: true});
+      toast(`🟢 已一键连接本机 ${activeAgentLabel()}！`);
     } catch (error) {
       toast(error.message);
     } finally {
@@ -8324,7 +8717,7 @@ document.addEventListener('click', async event => {
       codexPanelState.busy = true;
       renderCodexActivity();
       try {
-        await api('/api/codex/connect', {method: 'POST', body: {}});
+        await api('/api/codex/connect', {method: 'POST', body: buildAgentConnectPayload({includeModel: true})});
         await refreshCodexStatus();
         if (codexPanelState.status?.connected && !codexPanelState.status?.thread_id) {
           const th = await api('/api/codex/thread', {method: 'POST'});
@@ -8333,7 +8726,10 @@ document.addEventListener('click', async event => {
         }
         openCodexEvents();
         void loadCodexCatalogAndAuth({force: true});
-        toast('🟢 已连接本机 Codex Agent。');
+        toast(`🟢 已连接本机 ${activeAgentLabel()}。`);
+      } catch (error) {
+        codexPanelState.error = formatCodexErrorMessage(error);
+        toast(codexPanelState.error);
       } finally {
         codexPanelState.busy = false;
         renderCodexActivity();
@@ -8886,6 +9282,24 @@ document.addEventListener('change', event => {
     codexPanelState.selectedThread = event.target.value;
     renderCodexActivity();
   }
+  if (event.target.id === 'mcp-open-ui-toggle') {
+    codexPanelState.mcpOpenUiInAgent = event.target.checked;
+    render();
+    return;
+  }
+  if (event.target.id === 'home-agent-backend' || event.target.id === 'sim-agent-backend' || event.target.id === 'codex-backend') {
+    codexPanelState.selectedBackend = event.target.value;
+    codexPanelState.model = '';
+    codexPanelState.defaultModel = '';
+    codexPanelState.models = [];
+    codexPanelState.modelsLoaded = false;
+    render();
+    return;
+  }
+  if (event.target.id === 'sim-agent-backend-switch') {
+    void switchAgentBackend(event.target.value);
+    return;
+  }
   if (event.target.id === 'sim-ai-model') {
     codexPanelState.model = event.target.value;
   }
@@ -9242,10 +9656,9 @@ document.addEventListener('submit', async event => {
   renderCodexActivity();
   try {
     if (connecting) {
-      await api('/api/codex/connect', {method: 'POST', body: {
-        ...(codexPanelState.model.trim() ? {model: codexPanelState.model.trim()} : {}),
-        ...(codexPanelState.profile.trim() ? {profile: codexPanelState.profile.trim()} : {})}});
+      await api('/api/codex/connect', {method: 'POST', body: buildAgentConnectPayload({includeModel: true, includeProfile: true})});
       await refreshCodexStatus();
+      void loadCodexCatalogAndAuth({force: true});
     } else {
       const request = {thread_id: codexPanelState.status.thread_id, text: codexPanelState.draft.trim(),
         request_key: `codex-${crypto.randomUUID()}`};

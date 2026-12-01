@@ -27,6 +27,7 @@ def parser():
                        help='Standalone owns one explicitly connected Codex window; embedded starts no Agent.')
     serve.add_argument('--codex-executable', help='Operator-selected local Codex executable; otherwise resolve codex on PATH at Connect.')
     serve.add_argument('--codex-model', help='Optional explicit native model; no provider/model fallback.')
+    serve.add_argument('--acp-command', help='Optional operator-configured custom ACP Agent command (also configurable via SPICEOWL_ACP_COMMAND).')
     serve.add_argument('--pdk-lut', help='Operator-selected existing private PDK SQLite LUT for read-only Agent queries.')
     serve.add_argument('--circuitgit-client-config', help='Explicit existing CircuitGit client.json; reuse its Service and human review.')
     serve.add_argument('--circuitgit-sdk-path', help='Explicit parent of ic_gateway when it is not installed in this Python environment.')
@@ -947,6 +948,7 @@ def main(argv=None):
                     live_client_config=args.live_client_config,
                     codex_executable=args.codex_executable,
                     codex_model=args.codex_model,
+                    acp_custom_command=args.acp_command,
                     pdk_lut_path=args.pdk_lut,
                     circuitgit_client_config=args.circuitgit_client_config,
                     circuitgit_sdk_path=args.circuitgit_sdk_path,

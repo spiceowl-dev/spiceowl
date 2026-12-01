@@ -66,7 +66,7 @@ def _live_request(body):
 
 
 DEFAULT_WEB_ORIGINS = frozenset({"https://spiceowl-dev.github.io", "https://circuitgit-dev.github.io"})
-CONNECTOR_CAPABILITIES = {"ssh_setup": True, "embed": True}
+CONNECTOR_CAPABILITIES = {"ssh_setup": True, "embed": True, "acp": True, "mcp_server": True}
 _ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9._-]+(?::\d{1,5})?$")
 _HOST_HEADER_RE = re.compile(r"^(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9._-]+)(?::\d{1,5})?$")
 
@@ -154,7 +154,7 @@ button{{border:0;border-radius:6px;padding:10px 16px;font:600 14px/1 inherit;cur
   <ul>
     <li>读取本机 <code>~/.ssh/config</code> 别名并校验远端 EDA 服务器</li>
     <li>按您的操作提交 SSH / LSF / Slurm 仿真与流式读取远端大波形</li>
-    <li>连接本机已安装的 Codex Agent 并接收夜间值守事件</li>
+    <li>连接本机已安装的 Codex / Gemini 等 ACP Agent 并接收夜间值守事件</li>
   </ul>
   <p style="font-size:12px">授权仅保存在当前浏览器标签页，关闭标签页或点击“断开连接”后立即失效。</p>
   <div id="err" class="err"></div>
@@ -196,7 +196,8 @@ document.getElementById('approve').onclick = async () => {{
 
 
 def make_server(controller, port=0, live_client_config=None, *, codex_executable=None,
-                codex_model=None, pdk_lut_path=None, circuitgit_client_config=None,
+                codex_model=None, acp_custom_command=None, pdk_lut_path=None,
+                circuitgit_client_config=None,
                 circuitgit_sdk_path=None, enable_direct_exec=False, allowed_origins=None,
                 frame_ancestors=None, ssh_dir=None, bind_host="127.0.0.1",
                 auth_token=None, remote_server=False, remote_registry_path=None,
@@ -252,7 +253,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
     direct_manager = DirectExecutionManager(controller.store.directory, hosts=getattr(controller, "hosts", None))
     batch_manager = DirectBatchManager(controller.store.directory, direct_manager)
     handoff_manager = WatchHandoffManager(controller.store.directory)
-    from spiceowl.codex_bridge import CodexBridge
+    from spiceowl.acp_bridge import UnifiedAgentBridge
     agent_ui_lock = threading.Lock()
     agent_ui_state: dict[str, object] = {"revision": 0, "patches": []}
     workspace_source_box: dict = {}
@@ -418,6 +419,18 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 pass
 
     definitions, dispatcher = [], None
+    ui_base_url_box: dict[str, str] = {"url": f"http://127.0.0.1:{port}"}
+    mcp_token_lock = threading.Lock()
+    mcp_token_box: dict[str, str | None] = {"token": None}
+
+    def _get_mcp_token() -> str:
+        with mcp_token_lock:
+            if mcp_token_box["token"] is None:
+                from spiceowl.acp_bridge.mcp_connector import ensure_mcp_token
+                tok, _ = ensure_mcp_token(controller.store.directory)
+                mcp_token_box["token"] = tok
+            return str(mcp_token_box["token"])
+
     if controller.agent_mode == 'standalone':
         from spiceowl.standalone_agent import build_standalone_dispatcher
         dispatcher = build_standalone_dispatcher(controller, live_client=live_client,
@@ -427,13 +440,15 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
             handoff_manager=handoff_manager,
             ui_patch_sink=record_ui_patch, ssh_dir=ssh_dir,
             active_source_box=workspace_source_box,
-            on_run_launched=on_run_launched)
+            on_run_launched=on_run_launched,
+            ui_base_url_box=ui_base_url_box)
         definitions = [{key: row[key] for key in ('name', 'description', 'inputSchema')}
                        for row in dispatcher.definitions()]
-    controller.codex = CodexBridge(controller.store.directory / 'codex', mode=controller.agent_mode,
+    controller.codex = UnifiedAgentBridge(controller.store.directory / 'codex', mode=controller.agent_mode,
         dispatch_tool=dispatcher.dispatch if dispatcher else None,
         tool_policy=dispatcher.policy if dispatcher else None, tool_definitions=definitions,
-        executable=codex_executable, model=codex_model)
+        codex_executable=codex_executable, codex_model=codex_model,
+        acp_custom_command=acp_custom_command)
     agent_pusher = build_codex_bridge_pusher(controller.codex)
     direct_supervisor = DirectRecoverySupervisor(
         direct_manager,
@@ -610,6 +625,8 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     return
                 if self.command == "POST" and path in ("/api/auth/verify", "/ssh/setup/action"):
                     return
+                if path == "/mcp":
+                    return
                 supplied = self._extract_token(path=path, allow_query=True)
                 if not supplied:
                     raise DomainError("请先输入 SpiceOwl Server 登录密码或配对码完成身份验证。", "auth_required")
@@ -638,6 +655,10 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
             if path == "/health" and self.command == "GET":
                 return
             if path == "/api/auth/verify" and self.command == "POST":
+                return
+            if path == "/mcp":
+                if is_web_origin:
+                    raise DomainError("External web origins cannot invoke the local MCP endpoint directly.", "forbidden")
                 return
             if path in ("/connect", "/connect/approve", "/ssh/setup", "/ssh/setup/action"):
                 if is_web_origin:
@@ -717,7 +738,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
 
         def codex_control(self, action, body):
             fields = {
-                'connect': ({'model', 'profile', 'permission_mode', 'confirmed_full_access'}, set()),
+                'connect': ({'backend', 'auth_method', 'model', 'profile', 'permission_mode', 'confirmed_full_access'}, set()),
                 'permission': ({'permission_mode', 'confirmed_full_access'}, {'permission_mode'}),
                 'thread': ({'permission_mode'}, set()),
                 'message': ({'thread_id', 'text', 'request_key', 'model', 'reasoning_effort'}, {'thread_id', 'text', 'request_key'}),
@@ -1015,6 +1036,103 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                         raise DomainError("remote-connect disconnect accepts only optional name.")
                     return self.reply(remote_tunnel_manager.disconnect(req.get("name")))
                 raise DomainError("Unknown remote-connect operation.", "not_found")
+            if path == "/mcp":
+                if controller.agent_mode != "standalone" or dispatcher is None:
+                    raise DomainError("Local MCP server is only available in standalone mode.", "not_found")
+                supplied_mcp = self.headers.get("X-SpiceOwl-MCP-Token", "")
+                if not supplied_mcp:
+                    auth_hdr = self.headers.get("Authorization", "")
+                    if isinstance(auth_hdr, str) and auth_hdr.lower().startswith("bearer "):
+                        supplied_mcp = auth_hdr[7:].strip()
+                expected_mcp = _get_mcp_token()
+                authed = bool(supplied_mcp) and (
+                    secrets.compare_digest(supplied_mcp, expected_mcp)
+                    or (is_remote_server and secrets.compare_digest(supplied_mcp, token))
+                )
+                if not authed:
+                    return self.reply({"ok": False, "error": {"code": "unauthorized", "message": "Invalid or missing MCP bearer token."}}, 401)
+                if self.command == "GET":
+                    return self.reply({"ok": False, "error": {"code": "method_not_allowed", "message": "Use POST /mcp for Streamable HTTP MCP JSON-RPC."}}, 405)
+                if self.command == "DELETE":
+                    return self.send_content(204, b"", "application/json; charset=utf-8")
+                if self.command == "POST":
+                    from spiceowl.acp_bridge.mcp_connector import dispatch_streamable_mcp_request
+                    req_body = self.body(max_bytes=1024 * 1024 + 8192)
+                    perm_fn = lambda: (controller.codex.status().get("permission_mode", "safe") if controller.codex else "safe")
+                    status_code, payload = dispatch_streamable_mcp_request(
+                        req_body,
+                        definitions=definitions,
+                        dispatch_tool=dispatcher.dispatch,
+                        tool_policy=dispatcher.policy,
+                        permission_mode_fn=perm_fn,
+                        ui_base_url=ui_base_url_box["url"],
+                    )
+                    if payload is None:
+                        return self.send_content(status_code, b"", "application/json; charset=utf-8")
+                    return self.reply(payload, status_code)
+                raise DomainError("Unsupported HTTP method on /mcp.", "method_not_allowed")
+            if path.startswith("/api/mcp/"):
+                sub_mcp = path.removeprefix("/api/mcp/")
+                if controller.agent_mode != "standalone" or dispatcher is None:
+                    if self.command == "GET" and sub_mcp == "status":
+                        return self.reply({"schema": "spiceowl.mcp-setup.v1", "enabled": False, "clients": {}})
+                    raise DomainError("Local MCP setup is only available in standalone mode.", "forbidden")
+                from spiceowl.acp_bridge.mcp_connector import (
+                    build_mcp_setup_payload,
+                    install_mcp_config,
+                    launch_agent_desktop_app,
+                    open_spiceowl_ui,
+                    uninstall_mcp_config,
+                )
+                live_ui = ui_base_url_box["url"]
+                live_mcp = f"{live_ui}/mcp"
+                live_tok = _get_mcp_token()
+                cur_perm = controller.codex.status().get("permission_mode", "safe") if controller.codex else "safe"
+                if self.command == "GET" and sub_mcp == "status":
+                    return self.reply(build_mcp_setup_payload(
+                        mcp_url=live_mcp,
+                        ui_url=live_ui,
+                        token=live_tok,
+                        tool_count=len(definitions),
+                        permission_mode=cur_perm,
+                    ))
+                if self.command == "POST" and sub_mcp == "install":
+                    req = self.body(max_bytes=2048)
+                    if set(req) != {"backend"}:
+                        raise DomainError("MCP install requires only backend.")
+                    res = install_mcp_config(req["backend"], mcp_url=live_mcp, token=live_tok)
+                    res["setup"] = build_mcp_setup_payload(
+                        mcp_url=live_mcp, ui_url=live_ui, token=live_tok,
+                        tool_count=len(definitions), permission_mode=cur_perm,
+                    )
+                    return self.reply(res)
+                if self.command == "POST" and sub_mcp == "uninstall":
+                    req = self.body(max_bytes=2048)
+                    if set(req) != {"backend"}:
+                        raise DomainError("MCP uninstall requires only backend.")
+                    res = uninstall_mcp_config(req["backend"])
+                    res["setup"] = build_mcp_setup_payload(
+                        mcp_url=live_mcp, ui_url=live_ui, token=live_tok,
+                        tool_count=len(definitions), permission_mode=cur_perm,
+                    )
+                    return self.reply(res)
+                if self.command == "POST" and sub_mcp == "launch":
+                    req = self.body(max_bytes=2048)
+                    if set(req) != {"backend"}:
+                        raise DomainError("MCP launch requires only backend.")
+                    return self.reply(launch_agent_desktop_app(req["backend"]))
+                if self.command == "POST" and sub_mcp == "open-ui":
+                    req = self.body(max_bytes=2048)
+                    if set(req) - {"view", "run_id", "open_browser"}:
+                        raise DomainError("MCP open-ui accepts only optional view, run_id, and open_browser.")
+                    return self.reply(open_spiceowl_ui(
+                        live_ui,
+                        view=req.get("view", "direct"),
+                        run_id=req.get("run_id"),
+                        open_browser=bool(req.get("open_browser", True)),
+                        ui_patch_sink=record_ui_patch,
+                    ))
+                raise DomainError("Unknown MCP operation.", "not_found")
             if self.command == "GET" and path == "/api/state":
                 extra_state = {"csrf_token": token, "server_mode": is_remote_server}
                 if is_remote_server and auth_verifier is not None:
@@ -1049,6 +1167,21 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 if url.query: raise DomainError('Codex client operations do not accept extra query arguments.')
                 if self.command == 'GET' and action == 'status':
                     return self.reply(controller.codex.status())
+                if self.command == 'GET' and action == 'backends':
+                    if hasattr(controller.codex, 'list_backends'):
+                        return self.reply(controller.codex.list_backends())
+                    from spiceowl.acp_bridge import discover_agent_backends
+                    found = discover_agent_backends(
+                        codex_executable=codex_executable,
+                        acp_custom_command=acp_custom_command,
+                    )
+                    rec = next((b["id"] for b in found if b["installed"]), "gemini")
+                    return self.reply({
+                        "schema": "spiceowl.agent-backends.v1",
+                        "backends": found,
+                        "recommended": rec,
+                        "active_backend": None,
+                    })
                 if self.command == 'GET' and action == 'models':
                     return self.reply(controller.codex.list_models())
                 if self.command == 'GET' and action == 'auth':
@@ -2149,7 +2282,9 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 pass
             controller.codex = None
         raise
+    ui_base_url_box["url"] = f"http://127.0.0.1:{server.server_address[1]}"
     server.spiceowl_token = token
+    server.get_mcp_token = _get_mcp_token
     server.remote_server = is_remote_server
     server.auth_verifier = auth_verifier
     server.remote_tunnel_manager = remote_tunnel_manager

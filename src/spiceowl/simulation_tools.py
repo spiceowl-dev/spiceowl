@@ -141,6 +141,12 @@ _OWNER = [
             'recovery_policy': _JSON,
             'batch': _JSON,
         }), 'read'),
+    _definition('spiceowl_open_ui', 'Return the exact local SpiceOwl Web UI URL and clickable Markdown link for a requested page or run, sync the active view, and launch it in the OS browser (when open_browser is true, the default). Always show the returned markdown_link in your reply (desktop hosts like DeepSeek Harness open chat HTTP links directly in their right-sidebar built-in browser), and if your host has a built-in Browser/Preview tool (Cursor, VS Code, T3 Code, Antigravity), open the URL there too. Read-only UI helper; runs immediately without approval.',
+        _object({
+            'view': {'type': 'string', 'enum': ['direct', 'overview', 'hosts', 'quickstart', 'agents']},
+            'run_id': _ID,
+            'open_browser': {'type': 'boolean'},
+        }), 'read'),
 ]
 
 

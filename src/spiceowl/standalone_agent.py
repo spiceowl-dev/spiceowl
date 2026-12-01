@@ -145,7 +145,8 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                                 circuitgit_client_config=None, circuitgit_sdk_path=None,
                                 direct_manager=None, handoff_manager=None,
                                 ui_patch_sink=None, ssh_dir=None,
-                                active_source_box=None, on_run_launched=None):
+                                active_source_box=None, on_run_launched=None,
+                                ui_base_url_box=None, browser_opener=None):
     from spiceowl.read_api import open_read_views
     ssh_cfg = (Path(ssh_dir) / 'config') if ssh_dir else (Path.home() / '.ssh' / 'config')
 
@@ -165,6 +166,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 query=query,
                 path=args.get('path') or '~',
                 max_depth=int(args.get('max_depth') or 5),
+                max_results=int(args.get('max_results') or 12),
                 ssh_hostname=ssh_hostname,
             )
             return {'host_id': host['host_id'], **res}
@@ -287,6 +289,21 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             'changed_fields': sorted(patch_args.keys()),
         }
 
+    def open_ui_tool(args, **_):
+        from spiceowl.acp_bridge.mcp_connector import open_spiceowl_ui
+        base_url = (
+            (ui_base_url_box.get('url') if isinstance(ui_base_url_box, dict) else None)
+            or 'http://127.0.0.1:8765'
+        )
+        return open_spiceowl_ui(
+            base_url,
+            view=args.get('view', 'direct'),
+            run_id=args.get('run_id'),
+            open_browser=bool(args.get('open_browser', True)),
+            ui_patch_sink=ui_patch_sink,
+            browser_opener=browser_opener,
+        )
+
     handlers = {
         'spiceowl_probe_host': lambda args, **_: controller.hosts.probe(args['host_id']),
         'spiceowl_scan_resources': lambda args, **_: controller.hosts.scan(args['host_ids']),
@@ -294,6 +311,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
         'spiceowl_library_browse': library_browse,
         'spiceowl_library_open': library_open,
         'spiceowl_ui_configure': ui_configure,
+        'spiceowl_open_ui': open_ui_tool,
     }
     policy_override = None
     if direct_manager is not None:

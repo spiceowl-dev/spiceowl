@@ -1692,7 +1692,8 @@ def do_find():
     max_depth = min(max(int(PAYLOAD.get('max_depth') or 5), 1), 6)
     max_results = min(max(int(PAYLOAD.get('max_results') or 25), 1), 50)
     max_dirs = 2500
-    deadline = time.time() + 12.0
+    start_ts = time.time()
+    deadline = start_ts + 10.0
     skip_dirs = set([
         'psf', 'netlist', 'simulation', 'results', 'tmp', 'temp',
         'node_modules', '__pycache__', 'venv', '.venv', 'logs', 'backup',
@@ -1702,6 +1703,7 @@ def do_find():
     visited = set()
     matches = {}
     scanned_dirs = 0
+    best_state = {'score': 0, 'since': 0}
 
     def record_match(kind, mpath, label, extra=None):
         real_p = os.path.realpath(mpath)
@@ -1714,14 +1716,23 @@ def do_find():
         if extra:
             row.update(extra)
         matches[real_p] = row
+        if kind in ('schematic', 'netlist') and score > best_state['score']:
+            best_state['score'] = score
+            best_state['since'] = 0
 
     while queue and scanned_dirs < max_dirs and time.time() < deadline:
+        if best_state['score'] >= 70 and (
+            best_state['since'] >= 24 or (best_state['since'] >= 8 and (time.time() - start_ts) >= 2.5)
+        ):
+            break
         cur, depth, cds_hint = queue.popleft()
         real_cur = os.path.realpath(cur)
         if real_cur in visited or sensitive_path(real_cur):
             continue
         visited.add(real_cur)
         scanned_dirs += 1
+        if best_state['score'] >= 70:
+            best_state['since'] += 1
 
         # Parse cds.lib in this directory and enqueue defined libraries
         cds_file = os.path.join(real_cur, 'cds.lib')
