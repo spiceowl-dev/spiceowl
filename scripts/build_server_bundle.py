@@ -60,7 +60,7 @@ if [ -f "$DIR/lab-config.json" ] && [ -z "${SPICEOWL_LAB_CONFIG:-}" ]; then
 fi
 
 case "${1:-}" in
-  start|stop|status|logs|token|code|info|run)
+  start|stop|status|logs|token|code|info|passwd|run)
     exec "$PY_BIN" -m spiceowl.server_cli "$@"
     ;;
   ""|--*)
@@ -89,6 +89,7 @@ BIN_DIR=""
 JUMP_HOST=""
 PIN_PYTHON="${PYTHON:-}"
 LAB_NAME=""
+LOCAL_ONLY=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -112,6 +113,10 @@ while [ "$#" -gt 0 ]; do
       LAB_NAME="${2:-}"
       shift 2
       ;;
+    --local-only)
+      LOCAL_ONLY=1
+      shift
+      ;;
     -h|--help)
       cat <<'EOF'
 Usage:
@@ -125,6 +130,7 @@ Options:
   --prefix <dir>       公共安装目录（root 默认 /opt/spiceowl；普通用户默认 $HOME/spiceowl-shared）
   --bin-dir <dir>      全局命令软链目录（root 默认 /usr/local/bin）
   --jump-host <host>   实验室统一跳板机地址（写入 lab-config.json，所有同学连接码自动带入）
+  --local-only         默认仅监听 127.0.0.1（仅允许通过 SSH 隧道连接，不暴露局域网端口）
   --python <path>      指定所有同学可读的 Python 3.11+ 可执行路径
   --lab-name <name>    可选实验室名称备注
 EOF
@@ -190,11 +196,12 @@ cp "$DIR/README-SERVER.txt" "$PREFIX/README-SERVER.txt"
 chmod 0755 "$PREFIX/start-server.sh"
 
 # Write shared lab-config.json (preserving existing jump_host on upgrade if not overridden)
-"$PY_BIN" - "$PREFIX/lab-config.json" "$JUMP_HOST" "$LAB_NAME" <<'PYEOF'
+"$PY_BIN" - "$PREFIX/lab-config.json" "$JUMP_HOST" "$LAB_NAME" "$LOCAL_ONLY" <<'PYEOF'
 import json, pathlib, sys, time
 cfg_path = pathlib.Path(sys.argv[1])
 jump = sys.argv[2].strip()
 lab = sys.argv[3].strip()
+local_only = sys.argv[4].strip() == "1"
 data = {}
 if cfg_path.is_file():
     try:
@@ -210,6 +217,8 @@ if jump:
         data["jump_host"] = jump
 if lab:
     data["lab_name"] = lab
+if local_only:
+    data["local_only"] = True
 data["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 cfg_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\\n", encoding="utf-8")
 PYEOF
@@ -257,7 +266,7 @@ export SPICEOWL_LAB_CONFIG="$INSTALL_DIR/lab-config.json"
 export PYTHONPATH="$INSTALL_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
 
 case "${1:-}" in
-  start|stop|status|logs|token|code|info|run)
+  start|stop|status|logs|token|code|info|passwd|run)
     exec "$PY_BIN" -m spiceowl.server_cli "$@"
     ;;
   ""|--*)
@@ -339,17 +348,22 @@ README_SERVER = """SpiceOwl Server 轻便运行包（零安装 · 零第三方�
    ./start-server.sh start --jump-host 101.6.x.x
 
    常用运维命令：
-   ./start-server.sh status        # 查看运行状态、端口与访问地址
+   ./start-server.sh status        # 查看运行状态、专属端口与认证模式
+   ./start-server.sh passwd        # 设置/修改自定义登录密码（加盐哈希存储，热生效）
+   ./start-server.sh passwd --clear # 清除自定义密码，切回 8 位短配对码
+   ./start-server.sh start --local-only # 仅监听 127.0.0.1（仅允许 SSH 隧道访问）
+   ./start-server.sh info          # 查看完整连接摘要与 8 位短配对码
    ./start-server.sh code          # 打印一键连接码（spwlink1_...）
-   ./start-server.sh token         # 查看持久化网页登录口令
-   ./start-server.sh token --reset # 轮换新口令
+   ./start-server.sh token         # 查看持久化 API Token
+   ./start-server.sh token --reset # 轮换新 Token 与短配对码
    ./start-server.sh logs          # 查看最近日志
    ./start-server.sh stop          # 停止后台服务
-   ./start-server.sh 18765         # 前台指定端口运行
 
-3. 个人电脑极简连接（网页端 & CLI 均支持全自动配置）：
-   - 网页端：打开 https://spiceowl-dev.github.io/spiceowl/ -> 点「连接服务器」-> 粘贴一行连接码（或只输端口+口令）即可。
-   - 终端 CLI：直接一条命令自动建隧道、自动兼容 ssh-rsa 并免密打开浏览器：
+3. 个人电脑极简连接（免填端口号 · 自动穿透跳板机）：
+   - 网页端：打开 https://spiceowl-dev.github.io/spiceowl/ -> 点「连接服务器」-> 输入自定义密码或 8 位短配对码（如 K7M9-P4QX）即可，端口号按用户名自动匹配。
+   - 终端 CLI：
+       spiceowl open --target user@server --password <自定义密码或8位配对码>
+       # 或直接粘贴一键连接码：
        spiceowl open <spwlink1_连接码>
        # 以后每天打开只需：
        spiceowl open

@@ -49,7 +49,9 @@ from spiceowl._platform import (
     ssh_client_options,
     terminate_process_tree,
 )
+from spiceowl.connector import CONNECTOR_FALLBACK_PORTS
 from spiceowl.domain.common import DomainError, utcnow
+from spiceowl.server_auth import derive_user_port
 
 
 REGISTRY_SCHEMA = "spiceowl.remote-registry.v1"
@@ -141,6 +143,19 @@ def _validate_token_str(token: str) -> str:
     return cleaned
 
 
+def _validate_login_secret(secret: str) -> str:
+    """Validate a login credential: custom password, 8-char short code, or spw_... API token."""
+    if not isinstance(secret, str) or not secret or not secret.strip():
+        raise DomainError("请输入服务器登录密码、8 位配对码或 Token。", "invalid_server_token")
+    if len(secret) > 256 or any(ord(ch) < 32 or ord(ch) == 127 for ch in secret):
+        raise DomainError("登录密码或口令包含无效控制字符。", "invalid_server_token")
+    return secret
+
+
+def _is_header_safe_token(value: str) -> bool:
+    return bool(value) and len(value) <= 256 and all(33 <= ord(ch) <= 126 for ch in value)
+
+
 def _extract_host_part(target: str) -> str:
     return str(target or "").rsplit("@", 1)[-1]
 
@@ -178,6 +193,7 @@ def encode_connect_code(
     user: str | None = None,
     ips: list[str] | None = None,
     jump_host: str | None = None,
+    local_only: bool = False,
 ) -> str:
     """Build a compact copy-pasteable one-line connect code (`spwlink1_...`)."""
     clean_name = _sanitize_profile_name(name)
@@ -200,6 +216,8 @@ def encode_connect_code(
         payload["ips"] = cleaned_ips
     if jump_host and str(jump_host).strip():
         payload["j"] = _validate_ssh_spec(str(jump_host).strip(), "jump host")
+    if local_only:
+        payload["lo"] = 1
     raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
     encoded = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
     return CONNECT_CODE_PREFIX + encoded
@@ -273,6 +291,7 @@ def decode_connect_code(raw: str) -> dict:
             "port": port,
             "token": token,
             "jump_host": jump,
+            "local_only": bool(data.get("lo")),
             "direct_url": f"http://{host}:{port}",
         }
 
@@ -383,15 +402,17 @@ def infer_connection_spec(
     tunnel_mode: str | None = None,
     remote_port: int | None = None,
     token: str | None = None,
+    expected_user: str | None = None,
     legacy_rsa: bool | None = None,
     registry_path: Path | None = None,
     ssh_config_path: str | Path | None = None,
 ) -> dict:
     """Merge partial user inputs with connect code, saved registry, and `~/.ssh/config`.
 
-    Enables ultra-minimal workflows:
-      - Paste only `spwlink1_...` connect code; OR
-      - Enter only `port` + `token` (reusing remembered server & jump host).
+    Enables ultra-minimal workflows with ZERO manual port entry:
+      - Enter only host/username + password/short-code (port auto-derived from username); OR
+      - Enter only password/short-code (reusing remembered server, jump host, and port); OR
+      - Paste a `spwlink1_...` connect code.
     """
     reg_path = registry_path or default_registry_path()
     reg = load_registry(reg_path)
@@ -447,7 +468,8 @@ def infer_connection_spec(
         resolved_target = ssh_match["alias"]
 
     resolved_user = (
-        (decoded.get("user") if decoded else None)
+        (expected_user.strip() if isinstance(expected_user, str) and expected_user.strip() else None)
+        or (decoded.get("user") if decoded else None)
         or _extract_user_part(resolved_target or "")
         or (ssh_match.get("user") if ssh_match else None)
         or _extract_user_part((existing or {}).get("ssh_target") or "")
@@ -483,25 +505,33 @@ def infer_connection_spec(
             resolved_jump = _normalize_jump_with_user(unique_cfg_jumps[0], resolved_user)
             jump_source = "ssh_config_default"
 
-    resolved_port = (
-        int(remote_port)
-        if remote_port is not None
-        else (
-            int(decoded["port"])
-            if decoded and decoded.get("port")
-            else int((existing or {}).get("remote_port") or 8765)
-        )
-    )
+    derived_port = derive_user_port(resolved_user)
+    saved_port = int((existing or {}).get("remote_port")) if (existing or {}).get("remote_port") else None
+    port_explicit = (remote_port is not None) or bool(decoded and decoded.get("port"))
+    if remote_port is not None:
+        resolved_port = int(remote_port)
+    elif decoded and decoded.get("port"):
+        resolved_port = int(decoded["port"])
+    elif saved_port is not None:
+        resolved_port = saved_port
+    else:
+        resolved_port = derived_port
     if not (1 <= resolved_port <= 65535):
         raise DomainError("Remote port must be between 1 and 65535.", "invalid_server_profile")
 
-    raw_tok = token.strip() if isinstance(token, str) and token.strip() else None
-    if raw_tok and looks_like_connect_code(raw_tok):
-        # User pasted connect code into the token field by mistake -> handle gracefully!
-        sub_dec = decode_connect_code(raw_tok)
+    candidate_ports: list[int] = [resolved_port]
+    if not port_explicit:
+        for cp in (derived_port, derived_port + 1, saved_port):
+            if cp and 1 <= int(cp) <= 65535 and int(cp) not in candidate_ports:
+                candidate_ports.append(int(cp))
+
+    raw_tok = token if isinstance(token, str) and token.strip() else None
+    if raw_tok and looks_like_connect_code(raw_tok.strip()):
+        # User pasted connect code into the password/token field by mistake -> handle gracefully!
+        sub_dec = decode_connect_code(raw_tok.strip())
         raw_tok = sub_dec.get("token")
     resolved_token = (
-        _validate_token_str(raw_tok)
+        _validate_login_secret(raw_tok)
         if raw_tok
         else (
             decoded.get("token")
@@ -540,6 +570,7 @@ def infer_connection_spec(
         if legacy_rsa is not None
         else bool((existing or {}).get("legacy_rsa", False))
     )
+    decoded_local_only = bool(decoded and decoded.get("local_only"))
 
     # Determine mode
     if resolved_url and not resolved_target and not resolved_jump:
@@ -547,24 +578,27 @@ def infer_connection_spec(
         eff_tunnel_mode = None
     elif resolved_target:
         mode = "ssh_tunnel"
+        default_jump_mode = "proxy_jump" if decoded_local_only else "jump_direct"
         eff_tunnel_mode = tunnel_mode or (
-            (existing or {}).get("tunnel_mode") if existing and existing.get("jump_host") == resolved_jump else None
-        ) or ("jump_direct" if resolved_jump else "direct_ssh")
+            (existing or {}).get("tunnel_mode")
+            if existing and existing.get("jump_host") == resolved_jump and not decoded_local_only
+            else None
+        ) or (default_jump_mode if resolved_jump else "direct_ssh")
     elif resolved_url:
         mode = "direct_url"
         eff_tunnel_mode = None
     else:
         raise DomainError(
-            "未找到已保存的服务器主机：请粘贴服务端一键连接码（spwlink1_...），或指定服务器地址。",
+            "未找到已保存的服务器主机：请填写服务器地址（如 user@ip），或粘贴服务端一键连接码（spwlink1_...）。",
             "server_profile_missing",
         )
 
     direct_url = resolved_url
-    if not direct_url and candidate_ips:
+    if not direct_url and not decoded_local_only and candidate_ips:
         direct_url = f"http://{candidate_ips[0]}:{resolved_port}"
-    if not direct_url and decoded and decoded.get("direct_url"):
+    if not direct_url and not decoded_local_only and decoded and decoded.get("direct_url"):
         direct_url = decoded["direct_url"]
-    if not direct_url and resolved_target:
+    if not direct_url and not decoded_local_only and resolved_target:
         th = _extract_host_part(resolved_target)
         if th:
             direct_url = f"http://{th}:{resolved_port}"
@@ -580,6 +614,11 @@ def infer_connection_spec(
         "jump_source": jump_source,
         "tunnel_mode": eff_tunnel_mode,
         "remote_port": resolved_port,
+        "derived_user_port": derived_port,
+        "port_explicit": port_explicit,
+        "candidate_ports": candidate_ports,
+        "expected_user": resolved_user,
+        "local_only": decoded_local_only,
         "legacy_rsa": resolved_legacy_rsa,
         "token": resolved_token,
         "matched_existing": existing["name"] if existing else None,
@@ -639,7 +678,9 @@ def add_server_profile(
         }
     else:
         profile_name = _validate_name(name or _sanitize_profile_name(_extract_host_part(ssh_target or "") or "eda-server"))
-        port_val = int(remote_port if remote_port is not None else 8765)
+        inferred_user = _extract_user_part(ssh_target or "")
+        default_port = derive_user_port(inferred_user) if inferred_user else derive_user_port(None)
+        port_val = int(remote_port if remote_port is not None else default_port)
         if not (1 <= port_val <= 65535):
             raise DomainError("Remote port must be between 1 and 65535.", "invalid_server_profile")
         existing = reg["servers"].get(profile_name) or {}
@@ -743,8 +784,22 @@ def resolve_profile(name: str | None = None, *, registry_path: Path | None = Non
     return profile
 
 
-def pick_free_loopback_port() -> int:
-    """Ask the OS for an ephemeral free port on 127.0.0.1 (avoids WinError 10013/8765 clashes)."""
+def pick_free_loopback_port(*, prefer_ports: tuple[int, ...] = ()) -> int:
+    """Pick a free loopback TCP port on 127.0.0.1, optionally preferring CSP-allowlisted ports."""
+    for cand in prefer_ports:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            if not IS_WINDOWS:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("127.0.0.1", int(cand)))
+            return int(sock.getsockname()[1])
+        except OSError:
+            pass
+        finally:
+            try:
+                sock.close()
+            except OSError:
+                pass
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         sock.bind(("127.0.0.1", 0))
@@ -838,9 +893,22 @@ def probe_remote_health(base_url: str, *, timeout: float = 1.0) -> dict | None:
     return None
 
 
-def verify_remote_token(base_url: str, token: str, *, timeout: float = 5.0) -> dict:
-    """Verify a `spw_...` login token against `POST /api/auth/verify`."""
-    return call_remote_api(base_url, "POST", "/api/auth/verify", token=token, body={}, timeout=timeout)
+def verify_remote_token(
+    base_url: str,
+    token: str,
+    *,
+    expected_user: str | None = None,
+    timeout: float = 5.0,
+) -> dict:
+    """Verify a custom password, 8-char short code, or `spw_...` token against `POST /api/auth/verify`.
+
+    Returns the server verification payload (including `session_token` and `owner_user`).
+    """
+    payload: dict = {"secret": token}
+    if expected_user and str(expected_user).strip():
+        payload["expected_user"] = str(expected_user).strip()
+    hdr_token = token if _is_header_safe_token(token) else None
+    return call_remote_api(base_url, "POST", "/api/auth/verify", token=hdr_token, body=payload, timeout=timeout)
 
 
 def call_remote_api(
@@ -993,17 +1061,23 @@ def classify_ssh_stderr(stderr_text: str) -> dict:
 
 def _find_direct_reachable_url(spec: dict, *, timeout: float = 0.85) -> tuple[str, dict] | None:
     """Quickly check whether the remote SpiceOwl Server is directly reachable without SSH."""
-    port = int(spec.get("remote_port") or 8765)
+    if spec.get("local_only"):
+        return None
+    ports = list(spec.get("candidate_ports") or [])
+    primary_port = int(spec.get("remote_port") or derive_user_port(spec.get("expected_user")))
+    if primary_port not in ports:
+        ports.insert(0, primary_port)
     candidates: list[str] = []
     if spec.get("url"):
         candidates.append(str(spec["url"]).rstrip("/"))
-    for ip in spec.get("candidate_ips") or []:
-        u = f"http://{ip}:{port}"
-        if u not in candidates:
-            candidates.append(u)
+    for p in ports[:2]:
+        for ip in (spec.get("candidate_ips") or [])[:2]:
+            u = f"http://{ip}:{int(p)}"
+            if u not in candidates:
+                candidates.append(u)
     if spec.get("direct_url") and str(spec["direct_url"]).rstrip("/") not in candidates:
         candidates.append(str(spec["direct_url"]).rstrip("/"))
-    for base in candidates[:3]:
+    for base in candidates[:4]:
         health = probe_remote_health(base, timeout=timeout)
         if health:
             return base, health
@@ -1011,14 +1085,14 @@ def _find_direct_reachable_url(spec: dict, *, timeout: float = 0.85) -> tuple[st
 
 
 class _LocalTcpRelay:
-    """Minimal loopback TCP relay `127.0.0.1:<ephemeral> -> (host, port)` for verified direct servers.
+    """Minimal loopback TCP relay `127.0.0.1:<local_port> -> (host, port)` for verified direct servers.
 
     Lets HTTPS hosted web apps (`https://spiceowl-dev.github.io`) talk to a directly
-    reachable LAN HTTP `spiceowl-server` over `http://127.0.0.1:<ephemeral>` without
+    reachable LAN HTTP `spiceowl-server` over `http://127.0.0.1:<local_port>` without
     hitting browser Mixed Content blocks or needing SSH.
     """
 
-    def __init__(self, target_host: str, target_port: int) -> None:
+    def __init__(self, target_host: str, target_port: int, *, prefer_ports: tuple[int, ...] = ()) -> None:
         self.target_host = target_host
         self.target_port = int(target_port)
 
@@ -1068,7 +1142,16 @@ class _LocalTcpRelay:
             allow_reuse_address = not IS_WINDOWS
             daemon_threads = True
 
-        self._server = _RelayServer(("127.0.0.1", 0), _RelayHandler)
+        srv = None
+        for cand in (*prefer_ports, 0):
+            try:
+                srv = _RelayServer(("127.0.0.1", int(cand)), _RelayHandler)
+                break
+            except OSError:
+                if int(cand) == 0:
+                    raise
+        assert srv is not None
+        self._server = srv
         self.local_port = int(self._server.server_address[1])
         self.local_url = f"http://127.0.0.1:{self.local_port}"
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
@@ -1095,10 +1178,11 @@ def _start_ssh_tunnel_attempt(
     password: str | None = None,
     legacy_kex: bool = False,
     target_host_override: str | None = None,
+    prefer_local_ports: tuple[int, ...] = (),
     timeout: float = 12.0,
 ) -> dict:
     """Spawn one SSH tunnel attempt and classify outcome (ready / retryable / needs_password / error)."""
-    local_port = pick_free_loopback_port()
+    local_port = pick_free_loopback_port(prefer_ports=prefer_local_ports)
     base_url = f"http://127.0.0.1:{local_port}"
     argv = build_ssh_tunnel_argv(
         profile,
@@ -1290,6 +1374,7 @@ class RemoteTunnelManager:
         tunnel_mode: str | None = None,
         remote_port: int | None = None,
         token: str | None = None,
+        expected_user: str | None = None,
         legacy_rsa: bool | None = None,
         ssh_password: str | None = None,
         deploy_key: bool = False,
@@ -1306,15 +1391,18 @@ class RemoteTunnelManager:
             tunnel_mode=tunnel_mode,
             remote_port=remote_port,
             token=token,
+            expected_user=expected_user,
             legacy_rsa=legacy_rsa,
             registry_path=self._reg_path(),
             ssh_config_path=self._ssh_config_path,
         )
         if not spec.get("token"):
-            raise DomainError("请输入服务器登录口令（spw_...）或粘贴一键连接码。", "auth_required")
+            raise DomainError("请输入服务器登录密码、8 位配对码或粘贴一键连接码。", "auth_required")
 
         prof_name = spec["name"]
-        tok = str(spec["token"])
+        secret = str(spec["token"])
+        exp_user = spec.get("expected_user")
+        csp_local_ports = CONNECTOR_FALLBACK_PORTS[1:] if prefer_loopback else ()
         auto_notes: list[str] = []
 
         # 1. Reuse existing live connector-managed tunnel if port & target match
@@ -1322,12 +1410,13 @@ class RemoteTunnelManager:
             cur = self._tunnels.get(prof_name)
             if (
                 cur
-                and int(cur.get("remote_port") or 0) == int(spec["remote_port"])
+                and int(cur.get("remote_port") or 0) in (spec.get("candidate_ports") or [spec["remote_port"]])
                 and cur.get("ssh_target") == spec.get("ssh_target")
                 and self._is_entry_alive(cur)
             ):
                 local_url = cur["local_url"]
-                verify_remote_token(local_url, tok)
+                auth_res = verify_remote_token(local_url, secret, expected_user=exp_user)
+                session_tok = str(auth_res.get("session_token") or secret)
                 if remember:
                     add_server_profile(
                         prof_name,
@@ -1335,8 +1424,8 @@ class RemoteTunnelManager:
                         ssh_target=spec["ssh_target"],
                         jump_host=spec["jump_host"],
                         tunnel_mode=spec["tunnel_mode"],
-                        remote_port=spec["remote_port"],
-                        token=tok,
+                        remote_port=int(cur["remote_port"]),
+                        token=session_tok,
                         legacy_rsa=spec["legacy_rsa"],
                         candidate_ips=spec.get("candidate_ips"),
                         registry_path=self._reg_path(),
@@ -1347,8 +1436,10 @@ class RemoteTunnelManager:
                     "reused": True,
                     "mode": cur["mode"],
                     "base_url": local_url,
-                    "token": tok,
-                    "profile": _redact_profile(spec),
+                    "token": session_tok,
+                    "owner_user": auth_res.get("owner_user"),
+                    "auth_mode": auth_res.get("auth_mode"),
+                    "profile": _redact_profile(spec | {"remote_port": int(cur["remote_port"]), "token": session_tok}),
                     "auto_notes": ["已复用当前在线通道"],
                 }
 
@@ -1356,15 +1447,17 @@ class RemoteTunnelManager:
         direct_hit = _find_direct_reachable_url(spec, timeout=0.85)
         if direct_hit:
             direct_base, health = direct_hit
-            verify_remote_token(direct_base, tok)
+            auth_res = verify_remote_token(direct_base, secret, expected_user=exp_user)
+            session_tok = str(auth_res.get("session_token") or secret)
             parsed = urlsplit(direct_base)
+            hit_port = int(parsed.port or spec["remote_port"])
             is_loopback_direct = (parsed.hostname or "").lower() in ("127.0.0.1", "localhost")
             if prefer_loopback and parsed.scheme == "http" and not is_loopback_direct and parsed.hostname:
-                relay = _LocalTcpRelay(parsed.hostname, parsed.port or 80)
+                relay = _LocalTcpRelay(parsed.hostname, parsed.port or 80, prefer_ports=csp_local_ports)
                 entry = {
                     "relay": relay,
                     "local_url": relay.local_url,
-                    "remote_port": spec["remote_port"],
+                    "remote_port": hit_port,
                     "mode": "direct_relay",
                     "ssh_target": spec.get("ssh_target"),
                     "jump_host": spec.get("jump_host"),
@@ -1394,8 +1487,8 @@ class RemoteTunnelManager:
                     ssh_target=spec.get("ssh_target"),
                     jump_host=spec.get("jump_host"),
                     tunnel_mode=spec.get("tunnel_mode"),
-                    remote_port=spec["remote_port"],
-                    token=tok,
+                    remote_port=hit_port,
+                    token=session_tok,
                     legacy_rsa=spec["legacy_rsa"],
                     candidate_ips=spec.get("candidate_ips"),
                     registry_path=self._reg_path(),
@@ -1409,10 +1502,12 @@ class RemoteTunnelManager:
                 "ok": True,
                 "mode": "direct",
                 "base_url": final_url,
-                "token": tok,
+                "token": session_tok,
+                "owner_user": auth_res.get("owner_user"),
+                "auth_mode": auth_res.get("auth_mode"),
                 "version": health.get("version"),
                 "capabilities": health.get("capabilities"),
-                "profile": _redact_profile(spec),
+                "profile": _redact_profile(spec | {"remote_port": hit_port, "token": session_tok}),
                 "auto_notes": auto_notes,
             }
 
@@ -1422,114 +1517,151 @@ class RemoteTunnelManager:
                 "remote_unreachable",
             )
 
-        # 3. Auto SSH tunnel with automatic legacy_rsa + candidate IP + jump_direct -> proxy_jump fallback
+        # 3. Auto SSH tunnel with automatic per-user port fallback + legacy_rsa + candidate IP + jump_direct -> proxy_jump
         working_spec = dict(spec)
         candidate_ips = list(working_spec.get("candidate_ips") or [])
         target_host = _extract_host_part(working_spec["ssh_target"])
         if target_host and target_host not in candidate_ips:
             candidate_ips.insert(0, target_host)
 
-        # Build ordered candidate route plans
-        plans: list[tuple[str, str | None]] = []
-        if working_spec.get("jump_host"):
-            preferred_mode = working_spec.get("tunnel_mode") or "jump_direct"
-            if preferred_mode == "jump_direct":
-                for ip in candidate_ips[:3]:
-                    plans.append(("jump_direct", ip))
-                plans.append(("proxy_jump", None))
+        ports_to_try = list(working_spec.get("candidate_ports") or [int(working_spec["remote_port"])])
+        if working_spec.get("port_explicit"):
+            ports_to_try = [int(working_spec["remote_port"])]
+
+        def _build_route_plans() -> list[tuple[str, str | None]]:
+            route_plans: list[tuple[str, str | None]] = []
+            if working_spec.get("jump_host"):
+                preferred_mode = working_spec.get("tunnel_mode") or (
+                    "proxy_jump" if working_spec.get("local_only") else "jump_direct"
+                )
+                if preferred_mode == "jump_direct":
+                    for ip in candidate_ips[:3]:
+                        route_plans.append(("jump_direct", ip))
+                    route_plans.append(("proxy_jump", None))
+                else:
+                    route_plans.append(("proxy_jump", None))
+                    for ip in candidate_ips[:3]:
+                        route_plans.append(("jump_direct", ip))
             else:
-                plans.append(("proxy_jump", None))
-                for ip in candidate_ips[:3]:
-                    plans.append(("jump_direct", ip))
-        else:
-            plans.append(("direct_ssh", None))
+                route_plans.append(("direct_ssh", None))
+            return route_plans
 
         use_password = isinstance(ssh_password, str) and len(ssh_password) > 0
         legacy_rsa_flag = bool(working_spec.get("legacy_rsa"))
         legacy_kex_flag = False
         last_classified: dict = {}
         last_stderr = ""
+        last_auth_error: DomainError | None = None
         winning_attempt: dict | None = None
+        winning_auth_res: dict | None = None
         winning_mode = working_spec.get("tunnel_mode") or "direct_ssh"
         winning_ip: str | None = None
+        winning_port = int(ports_to_try[0])
 
-        for mode_cand, ip_cand in plans:
-            working_spec["tunnel_mode"] = mode_cand
-            working_spec["legacy_rsa"] = legacy_rsa_flag
-            for retry_pass in range(2):
+        for port_idx, port_cand in enumerate(ports_to_try[:3]):
+            working_spec["remote_port"] = int(port_cand)
+            plans = _build_route_plans()
+            attempt_hit: dict | None = None
+            hit_mode = winning_mode
+            hit_ip: str | None = None
+
+            for mode_cand, ip_cand in plans:
+                working_spec["tunnel_mode"] = mode_cand
                 working_spec["legacy_rsa"] = legacy_rsa_flag
-                attempt = _start_ssh_tunnel_attempt(
-                    working_spec,
-                    batch_mode=not use_password,
-                    password=ssh_password if use_password else None,
-                    legacy_kex=legacy_kex_flag,
-                    target_host_override=ip_cand,
-                    timeout=14.0 if use_password else 8.0,
-                )
-                if attempt.get("ok"):
-                    winning_attempt = attempt
-                    winning_mode = mode_cand
-                    winning_ip = ip_cand
-                    break
-                classified = attempt.get("classified") or {}
-                last_classified = classified
-                last_stderr = str(attempt.get("stderr") or "")
-                if (classified.get("needs_legacy_rsa") and not legacy_rsa_flag) or (
-                    classified.get("needs_legacy_kex") and not legacy_kex_flag
-                ):
-                    if classified.get("needs_legacy_rsa"):
-                        legacy_rsa_flag = True
-                        auto_notes.append("已自动兼容旧版 ssh-rsa 跳板机算法")
-                    if classified.get("needs_legacy_kex"):
-                        legacy_kex_flag = True
-                    continue
-                break
-
-            if winning_attempt is not None:
-                break
-            if last_classified.get("needs_password"):
-                auth_target = str(working_spec.get("jump_host") or working_spec.get("ssh_target"))
-                if use_password:
-                    raise DomainError(
-                        f"SSH 认证失败（{auth_target}）：请检查输入的密码或动态口令是否正确。",
-                        "ssh_auth_failed",
+                for _retry_pass in range(2):
+                    working_spec["legacy_rsa"] = legacy_rsa_flag
+                    attempt = _start_ssh_tunnel_attempt(
+                        working_spec,
+                        batch_mode=not use_password,
+                        password=ssh_password if use_password else None,
+                        legacy_kex=legacy_kex_flag,
+                        target_host_override=ip_cand,
+                        prefer_local_ports=csp_local_ports,
+                        timeout=14.0 if use_password else 8.0,
                     )
-                return {
-                    "ok": False,
-                    "needs_password": True,
-                    "auth_target": auth_target,
-                    "legacy_rsa": legacy_rsa_flag,
-                    "tunnel_mode": mode_cand,
-                    "profile": _redact_profile(working_spec | {"legacy_rsa": legacy_rsa_flag}),
-                    "auto_notes": auto_notes,
-                    "message": f"{auth_target} 需要 SSH 密码认证（仅通过本机 127.0.0.1 临时传给 OpenSSH，不落盘、不上云）。",
-                }
-            if last_classified.get("host_key_mismatch"):
-                raise DomainError(
-                    f"SSH 主机指纹校验未通过：{last_classified.get('summary') or last_stderr[:180]}",
-                    "ssh_host_key_failed",
-                )
+                    if attempt.get("ok"):
+                        attempt_hit = attempt
+                        hit_mode = mode_cand
+                        hit_ip = ip_cand
+                        break
+                    classified = attempt.get("classified") or {}
+                    last_classified = classified
+                    last_stderr = str(attempt.get("stderr") or "")
+                    if (classified.get("needs_legacy_rsa") and not legacy_rsa_flag) or (
+                        classified.get("needs_legacy_kex") and not legacy_kex_flag
+                    ):
+                        if classified.get("needs_legacy_rsa"):
+                            legacy_rsa_flag = True
+                            auto_notes.append("已自动兼容旧版 ssh-rsa 跳板机算法")
+                        if classified.get("needs_legacy_kex"):
+                            legacy_kex_flag = True
+                        continue
+                    break
+
+                if attempt_hit is not None:
+                    break
+                if last_classified.get("needs_password"):
+                    auth_target = str(working_spec.get("jump_host") or working_spec.get("ssh_target"))
+                    if use_password:
+                        raise DomainError(
+                            f"SSH 认证失败（{auth_target}）：请检查输入的密码或动态口令是否正确。",
+                            "ssh_auth_failed",
+                        )
+                    return {
+                        "ok": False,
+                        "needs_password": True,
+                        "auth_target": auth_target,
+                        "legacy_rsa": legacy_rsa_flag,
+                        "tunnel_mode": mode_cand,
+                        "profile": _redact_profile(working_spec | {"legacy_rsa": legacy_rsa_flag}),
+                        "auto_notes": auto_notes,
+                        "message": f"{auth_target} 需要 SSH 密码认证（仅通过本机 127.0.0.1 临时传给 OpenSSH，不落盘、不上云）。",
+                    }
+                if last_classified.get("host_key_mismatch"):
+                    raise DomainError(
+                        f"SSH 主机指纹校验未通过：{last_classified.get('summary') or last_stderr[:180]}",
+                        "ssh_host_key_failed",
+                    )
+                if not last_classified.get("route_failed"):
+                    break
+
+            if attempt_hit is not None:
+                try:
+                    auth_res = verify_remote_token(attempt_hit["local_url"], secret, expected_user=exp_user)
+                    winning_attempt = attempt_hit
+                    winning_auth_res = auth_res
+                    winning_mode = hit_mode
+                    winning_ip = hit_ip
+                    winning_port = int(port_cand)
+                    if port_idx > 0:
+                        auto_notes.append(f"已自动匹配专属端口 :{winning_port}")
+                    break
+                except DomainError as exc:
+                    terminate_process_tree(attempt_hit["proc"])
+                    # If auto-port mode hit another user's server (mismatch), try next candidate port!
+                    if exc.code == "server_owner_mismatch" and not working_spec.get("port_explicit") and port_idx + 1 < len(ports_to_try):
+                        last_auth_error = exc
+                        continue
+                    raise
             if not last_classified.get("route_failed"):
                 break
 
         if winning_attempt is None:
+            if last_auth_error is not None:
+                raise last_auth_error
             detail = last_classified.get("summary") or last_stderr.strip() or "SSH 隧道超时未响应"
             raise DomainError(
-                f"无法通过 SSH 连接到远程 SpiceOwl Server：{detail}",
+                f"无法通过 SSH 连接到远程 SpiceOwl Server（端口 {working_spec['remote_port']}）：{detail}",
                 "ssh_tunnel_failed",
             )
 
+        assert winning_auth_res is not None
         proc = winning_attempt["proc"]
         local_url = winning_attempt["local_url"]
         local_port = winning_attempt["local_port"]
         health = winning_attempt["health"]
-
-        # Verify spw_... login token before handing back to the browser
-        try:
-            verify_remote_token(local_url, tok)
-        except Exception:
-            terminate_process_tree(proc)
-            raise
+        session_tok = str(winning_auth_res.get("session_token") or secret)
+        working_spec["remote_port"] = winning_port
 
         # Optional 1-click public key deployment so future connects require zero password!
         key_deployed = False
@@ -1564,7 +1696,7 @@ class RemoteTunnelManager:
             "proc": proc,
             "local_url": local_url,
             "local_port": local_port,
-            "remote_port": working_spec["remote_port"],
+            "remote_port": winning_port,
             "mode": f"ssh_{winning_mode}",
             "ssh_target": final_target,
             "jump_host": working_spec.get("jump_host"),
@@ -1588,8 +1720,8 @@ class RemoteTunnelManager:
                 ssh_target=final_target,
                 jump_host=working_spec.get("jump_host"),
                 tunnel_mode=winning_mode,
-                remote_port=working_spec["remote_port"],
-                token=tok,
+                remote_port=winning_port,
+                token=session_tok,
                 legacy_rsa=legacy_rsa_flag,
                 candidate_ips=candidate_ips,
                 registry_path=self._reg_path(),
@@ -1604,7 +1736,9 @@ class RemoteTunnelManager:
             "ok": True,
             "mode": f"ssh_{winning_mode}",
             "base_url": local_url,
-            "token": tok,
+            "token": session_tok,
+            "owner_user": winning_auth_res.get("owner_user"),
+            "auth_mode": winning_auth_res.get("auth_mode"),
             "version": health.get("version"),
             "capabilities": health.get("capabilities"),
             "legacy_rsa": legacy_rsa_flag,
@@ -1613,6 +1747,7 @@ class RemoteTunnelManager:
                 "ssh_target": final_target,
                 "tunnel_mode": winning_mode,
                 "legacy_rsa": legacy_rsa_flag,
+                "token": session_tok,
             }),
             "auto_notes": auto_notes,
         }
@@ -1623,9 +1758,9 @@ class RemoteTunnelManager:
 # ---------------------------------------------------------------------------
 
 def _prompt_interactive_setup(reg_path: Path) -> dict:
-    """Minimal 2-step interactive CLI setup when no server has been saved yet."""
+    """Minimal interactive CLI setup when no server has been saved yet (zero manual port needed)."""
     print("尚未配置远程 SpiceOwl Server，下面只需 1 步完成自动配置：", flush=True)
-    print("  直接粘贴服务端打印的一键连接码 (spwlink1_...)，或回车按提示填写主机/端口/口令：", flush=True)
+    print("  直接粘贴服务端打印的一键连接码 (spwlink1_...)，或回车按提示填写主机与密码/配对码：", flush=True)
     raw = input("连接码 (留空手填): ").strip()
     if raw and looks_like_connect_code(raw):
         dec = decode_connect_code(raw)
@@ -1640,13 +1775,14 @@ def _prompt_interactive_setup(reg_path: Path) -> dict:
         return resolve_profile(saved["default"], registry_path=reg_path)
 
     target = input("服务器 SSH 地址 (如 user@10.0.0.10 或 ~/.ssh/config 别名): ").strip()
-    port_in = input("服务端口 [8765]: ").strip() or "8765"
-    token_in = input("登录口令 (spw_...): ").strip()
+    auto_port = derive_user_port(_extract_user_part(target))
+    port_in = input(f"服务端口 [留空自动按用户名分配 {auto_port}]: ").strip()
+    secret_in = getpass.getpass("登录密码 / 8 位短配对码 (不会回显): ")
     jump_in = input("跳板机 user@jump_ip (直连直接回车): ").strip() or None
     saved = add_server_profile(
         ssh_target=target,
-        remote_port=int(port_in),
-        token=token_in,
+        remote_port=int(port_in) if port_in else auto_port,
+        token=secret_in,
         jump_host=jump_in,
         registry_path=reg_path,
     )
@@ -1671,13 +1807,15 @@ def open_remote_server(
     # Handle inline connect code OR inline --port / --token / --target / --jump overrides seamlessly
     has_inline = any(x is not None for x in (port, token, ssh_target, jump_host, legacy_rsa)) or looks_like_connect_code(name_or_code)
     if has_inline:
+        # Don't persist raw non-spw_ custom passwords to disk; exchange after auth!
+        persist_tok = token if (isinstance(token, str) and token.strip().startswith("spw_")) else None
         add_server_profile(
             name=None if looks_like_connect_code(name_or_code) else name_or_code,
             connect_code=name_or_code if looks_like_connect_code(name_or_code) else None,
             ssh_target=ssh_target,
             jump_host=jump_host,
             remote_port=port,
-            token=token,
+            token=persist_tok,
             legacy_rsa=legacy_rsa,
             registry_path=reg_path,
             ssh_config_path=ssh_config_path,
@@ -1695,16 +1833,30 @@ def open_remote_server(
             else:
                 raise
 
-    tok = str(profile.get("token") or "")
+    login_secret = str(token if token else (profile.get("token") or ""))
+    expected_user = _extract_user_part(str(profile.get("ssh_target") or ""))
 
-    def _browser_url(base: str) -> str:
-        return f"{base.rstrip('/')}/#token={tok}" if tok else f"{base.rstrip('/')}/"
+    def _exchange_and_save_session(base: str) -> str:
+        if not login_secret:
+            return ""
+        auth_res = verify_remote_token(base, login_secret, expected_user=expected_user)
+        session_tok = str(auth_res.get("session_token") or login_secret)
+        if session_tok != profile.get("token"):
+            reg = load_registry(reg_path)
+            if profile["name"] in reg["servers"]:
+                reg["servers"][profile["name"]]["token"] = session_tok
+                save_registry(reg, reg_path)
+        return session_tok
+
+    def _browser_url(base: str, session_tok: str) -> str:
+        return f"{base.rstrip('/')}/#token={session_tok}" if session_tok else f"{base.rstrip('/')}/"
 
     # 1. Direct URL or auto-detected direct LAN reachability (skip SSH completely!)
     direct_hit = _find_direct_reachable_url(profile, timeout=0.9)
     if direct_hit:
         base, _ = direct_hit
-        if tok:
+        session_tok = _exchange_and_save_session(base) if login_secret else ""
+        if session_tok:
             try:
                 disc = sync_discovery(profile["name"], base_url=base, registry_path=reg_path)
                 print(f"内网直连成功，已同步 {len(disc.get('endpoints') or {})} 个标准 API：{base}", flush=True)
@@ -1712,7 +1864,7 @@ def open_remote_server(
                 pass
         print(f"SpiceOwl Server 已就绪：{base}", flush=True)
         if not no_browser:
-            webbrowser.open(_browser_url(base))
+            webbrowser.open(_browser_url(base, session_tok))
         return 0
 
     if profile.get("mode") == "direct_url" and not profile.get("ssh_target"):
@@ -1723,9 +1875,10 @@ def open_remote_server(
     existing = tunnels.get(profile["name"])
     if isinstance(existing, dict) and existing.get("url") and probe_remote_health(str(existing["url"]), timeout=0.6):
         base = str(existing["url"]).rstrip("/")
+        session_tok = _exchange_and_save_session(base) if login_secret else ""
         print(f"复用已有 SpiceOwl 隧道：{base}", flush=True)
         if not no_browser:
-            webbrowser.open(_browser_url(base))
+            webbrowser.open(_browser_url(base, session_tok))
         return 0
 
     # 3. Fast non-interactive BatchMode probe: handles passwordless keys AND auto-detects legacy ssh-rsa!
@@ -1755,7 +1908,7 @@ def open_remote_server(
                     jump_host=profile.get("jump_host"),
                     tunnel_mode=profile.get("tunnel_mode"),
                     remote_port=profile.get("remote_port"),
-                    token=tok,
+                    token=profile.get("token"),
                     legacy_rsa=legacy_flag,
                     registry_path=reg_path,
                 )
@@ -1779,7 +1932,7 @@ def open_remote_server(
                 jump_host=profile.get("jump_host"),
                 tunnel_mode=profile.get("tunnel_mode"),
                 remote_port=profile.get("remote_port"),
-                token=tok,
+                token=profile.get("token"),
                 legacy_rsa=legacy_flag,
                 registry_path=reg_path,
             )
@@ -1811,13 +1964,14 @@ def open_remote_server(
         if not ready_health:
             raise DomainError("Timed out waiting for SSH tunnel to reach SpiceOwl Server.", "ssh_tunnel_timeout")
 
+        session_tok = _exchange_and_save_session(base) if login_secret else ""
         _save_active_tunnel(reg_path, profile["name"], {
             "pid": proc.pid,
             "local_port": local_port,
             "url": base,
             "started_at": utcnow(),
         })
-        if tok:
+        if session_tok:
             try:
                 disc = sync_discovery(profile["name"], base_url=base, registry_path=reg_path)
                 print(
@@ -1828,7 +1982,7 @@ def open_remote_server(
                 pass
         print(f"SpiceOwl Web UI: {base}  （按 Ctrl+C 关闭本机隧道；远程服务器继续 24h 运行）", flush=True)
         if not no_browser:
-            webbrowser.open(_browser_url(base))
+            webbrowser.open(_browser_url(base, session_tok))
         try:
             proc.wait()
         except KeyboardInterrupt:

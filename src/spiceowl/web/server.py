@@ -199,9 +199,34 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 codex_model=None, pdk_lut_path=None, circuitgit_client_config=None,
                 circuitgit_sdk_path=None, enable_direct_exec=False, allowed_origins=None,
                 frame_ancestors=None, ssh_dir=None, bind_host="127.0.0.1",
-                auth_token=None, remote_server=False, remote_registry_path=None):
+                auth_token=None, remote_server=False, remote_registry_path=None,
+                owner_user=None, owner_hostname=None, rate_limiter=None):
     token = auth_token if (isinstance(auth_token, str) and auth_token) else secrets.token_urlsafe(32)
     is_remote_server = bool(remote_server)
+    auth_verifier = None
+    if is_remote_server:
+        import getpass as _getpass
+        import socket as _socket
+        from spiceowl.server_auth import ServerAuthVerifier
+        resolved_owner = (str(owner_user).strip() if owner_user else "") or None
+        if not resolved_owner:
+            try:
+                resolved_owner = _getpass.getuser() or None
+            except Exception:
+                resolved_owner = None
+        resolved_hostname = (str(owner_hostname).strip() if owner_hostname else "") or None
+        if not resolved_hostname:
+            try:
+                resolved_hostname = _socket.gethostname() or None
+            except OSError:
+                resolved_hostname = None
+        auth_verifier = ServerAuthVerifier(
+            bearer_token=token,
+            data_dir=controller.store.directory,
+            owner_user=resolved_owner,
+            hostname=resolved_hostname,
+            rate_limiter=rate_limiter,
+        )
     remote_tunnel_manager = None
     if not is_remote_server:
         from pathlib import Path
@@ -586,8 +611,20 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 if self.command == "POST" and path in ("/api/auth/verify", "/ssh/setup/action"):
                     return
                 supplied = self._extract_token(path=path, allow_query=True)
-                if not supplied or not secrets.compare_digest(supplied, token):
-                    raise DomainError("请先输入 SpiceOwl Server 登录口令完成身份验证。", "auth_required")
+                if not supplied:
+                    raise DomainError("请先输入 SpiceOwl Server 登录密码或配对码完成身份验证。", "auth_required")
+                if not secrets.compare_digest(supplied, token):
+                    if auth_verifier is not None:
+                        client_ip = self.client_address[0] if self.client_address else "unknown"
+                        allowed, retry_after = auth_verifier.rate_limiter.check(client_ip)
+                        if not allowed:
+                            self._last_retry_after = retry_after
+                            raise DomainError(f"登录失败次数过多，请在 {retry_after} 秒后重试。", "rate_limited")
+                        rl = auth_verifier.rate_limiter.record_failure(client_ip)
+                        if rl["locked"]:
+                            self._last_retry_after = rl["retry_after"]
+                            raise DomainError(f"登录失败次数过多，请在 {rl['retry_after']} 秒后重试。", "rate_limited")
+                    raise DomainError("请先输入 SpiceOwl Server 登录密码或配对码完成身份验证。", "auth_required")
                 return
 
             authorities = {f"127.0.0.1:{actual_port}", f"localhost:{actual_port}"}
@@ -716,7 +753,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 self.send_header("Access-Control-Allow-Origin", cors_origin)
                 self.send_header("Access-Control-Allow-Private-Network", "true")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-                self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-SpiceOwl-Token")
+                self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-SpiceOwl-Token, X-SpiceOwl-Expected-User")
                 self.send_header("Access-Control-Max-Age", "600")
                 self.send_header("Vary", "Origin, Access-Control-Request-Private-Network")
                 self.send_header("Content-Length", "0")
@@ -724,7 +761,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 self.end_headers()
                 return
             if self.command == "GET" and path == "/health":
-                return self.reply({
+                health_payload = {
                     "ok": True,
                     "product": "spiceowl",
                     "connector": True,
@@ -733,14 +770,72 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     "version": __version__,
                     "port": self.server.server_address[1],
                     "capabilities": dict(CONNECTOR_CAPABILITIES) | {"remote_tunnel": not is_remote_server},
-                })
+                }
+                if is_remote_server and auth_verifier is not None:
+                    health_payload["auth_mode"] = auth_verifier.auth_mode()
+                    health_payload["local_only"] = str(bind_host) in ("127.0.0.1", "::1", "localhost")
+                return self.reply(health_payload)
             if self.command == "POST" and path == "/api/auth/verify":
-                supplied = self._extract_token(path=path, allow_query=False)
-                if not supplied and self.headers.get("Content-Length", "0").isdigit() and int(self.headers.get("Content-Length", "0")) > 0:
-                    req = self.body(max_bytes=2048)
-                    raw_tok = req.get("token")
-                    if isinstance(raw_tok, str):
+                client_ip = self.client_address[0] if self.client_address else "unknown"
+                if is_remote_server and auth_verifier is not None:
+                    allowed, retry_after = auth_verifier.rate_limiter.check(client_ip)
+                    if not allowed:
+                        self._last_retry_after = retry_after
+                        raise DomainError(f"登录失败次数过多，请在 {retry_after} 秒后重试。", "rate_limited")
+                req_body: dict = {}
+                if self.headers.get("Content-Length", "0").isdigit() and int(self.headers.get("Content-Length", "0")) > 0:
+                    req_body = self.body(max_bytes=2048)
+                supplied = ""
+                for key in ("secret", "password"):
+                    raw_val = req_body.get(key)
+                    if isinstance(raw_val, str) and raw_val:
+                        supplied = raw_val
+                        break
+                if not supplied:
+                    raw_tok = req_body.get("token")
+                    if isinstance(raw_tok, str) and raw_tok.strip():
                         supplied = raw_tok.strip()
+                if not supplied:
+                    supplied = self._extract_token(path=path, allow_query=False)
+                expected_user = ""
+                raw_exp = req_body.get("expected_user")
+                if isinstance(raw_exp, str) and raw_exp.strip():
+                    expected_user = raw_exp.strip()
+                elif isinstance(self.headers.get("X-SpiceOwl-Expected-User"), str):
+                    expected_user = self.headers.get("X-SpiceOwl-Expected-User", "").strip()
+
+                if is_remote_server and auth_verifier is not None:
+                    ok, matched_mode = auth_verifier.verify_login_secret(supplied)
+                    if not ok:
+                        rl = auth_verifier.rate_limiter.record_failure(client_ip)
+                        if rl["locked"]:
+                            self._last_retry_after = rl["retry_after"]
+                            raise DomainError(
+                                f"登录失败次数过多，请在 {rl['retry_after']} 秒后重试。",
+                                "rate_limited",
+                            )
+                        rem = rl["remaining_attempts"]
+                        raise DomainError(
+                            f"登录密码或配对码无效，请核对后重试（当前窗口还可尝试 {rem} 次）。",
+                            "auth_required",
+                        )
+                    auth_verifier.rate_limiter.record_success(client_ip)
+                    if expected_user and auth_verifier.owner_user and expected_user != auth_verifier.owner_user:
+                        raise DomainError(
+                            f"用户归属不匹配：当前端口运行的是 Linux 用户 '{auth_verifier.owner_user}' 的 SpiceOwl Server，而非预期的 '{expected_user}'。请核对服务器账号或端口号。",
+                            "server_owner_mismatch",
+                        )
+                    return self.reply({
+                        "ok": True,
+                        "authenticated": True,
+                        "server_mode": True,
+                        "version": __version__,
+                        "auth_mode": matched_mode,
+                        "owner_user": auth_verifier.owner_user,
+                        "hostname": auth_verifier.hostname,
+                        "session_token": auth_verifier.bearer_token,
+                        "capabilities": dict(CONNECTOR_CAPABILITIES),
+                    })
                 if not supplied or not secrets.compare_digest(supplied, token):
                     raise DomainError("登录口令无效，请核对服务器终端打印的口令。", "auth_required")
                 return self.reply({
@@ -751,18 +846,19 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     "capabilities": dict(CONNECTOR_CAPABILITIES),
                 })
             if self.command == "GET" and path == "/api/v1/discovery":
-                return self.reply({
-                    "ok": True,
-                    "data": {
-                        "product": "spiceowl",
-                        "api_version": "1.0",
-                        "version": __version__,
-                        "server_mode": is_remote_server,
-                        "auth_required": is_remote_server,
-                        "capabilities": dict(CONNECTOR_CAPABILITIES),
-                        "endpoints": dict(_DISCOVERY_ENDPOINTS),
-                    },
-                })
+                disc_data = {
+                    "product": "spiceowl",
+                    "api_version": "1.0",
+                    "version": __version__,
+                    "server_mode": is_remote_server,
+                    "auth_required": is_remote_server,
+                    "capabilities": dict(CONNECTOR_CAPABILITIES),
+                    "endpoints": dict(_DISCOVERY_ENDPOINTS),
+                }
+                if is_remote_server and auth_verifier is not None:
+                    disc_data["owner_user"] = auth_verifier.owner_user
+                    disc_data["auth_mode"] = auth_verifier.auth_mode()
+                return self.reply({"ok": True, "data": disc_data})
             if self.command == "GET" and path == "/connect":
                 query = parse_qs(url.query, keep_blank_values=True)
                 target = (query.get("origin") or [""])[0]
@@ -864,9 +960,10 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 if self.command == "POST" and sub_action == "parse":
                     from spiceowl.remote_client import _redact_profile, infer_connection_spec
                     req = self.body(max_bytes=8192)
-                    allowed_keys = {"connect_code", "name", "url", "ssh_target", "jump_host", "tunnel_mode", "remote_port", "token", "legacy_rsa"}
+                    allowed_keys = {"connect_code", "name", "url", "ssh_target", "jump_host", "tunnel_mode", "remote_port", "token", "secret", "password", "expected_user", "legacy_rsa"}
                     if set(req) - allowed_keys:
                         raise DomainError("Unsupported fields for remote-connect parse.")
+                    secret_arg = req.get("secret") or req.get("password") or req.get("token")
                     spec = infer_connection_spec(
                         connect_code=req.get("connect_code"),
                         name=req.get("name"),
@@ -875,7 +972,8 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                         jump_host=req.get("jump_host"),
                         tunnel_mode=req.get("tunnel_mode"),
                         remote_port=int(req["remote_port"]) if req.get("remote_port") not in (None, "") else None,
-                        token=req.get("token"),
+                        token=secret_arg,
+                        expected_user=req.get("expected_user"),
                         legacy_rsa=req.get("legacy_rsa") if "legacy_rsa" in req else None,
                         registry_path=remote_tunnel_manager._reg_path(),
                         ssh_config_path=remote_tunnel_manager._ssh_config_path,
@@ -885,13 +983,15 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     req = self.body(max_bytes=8192)
                     allowed_keys = {
                         "connect_code", "name", "url", "ssh_target", "jump_host", "tunnel_mode",
-                        "remote_port", "token", "legacy_rsa", "ssh_password", "deploy_key",
+                        "remote_port", "token", "secret", "password", "expected_user",
+                        "legacy_rsa", "ssh_password", "deploy_key",
                         "prefer_loopback", "remember",
                     }
                     if set(req) - allowed_keys:
                         raise DomainError("Unsupported fields for remote-connect connect.")
                     raw_port = req.get("remote_port")
                     port_arg = int(raw_port) if raw_port not in (None, "") else None
+                    secret_arg = req.get("secret") or req.get("password") or req.get("token")
                     res = remote_tunnel_manager.connect(
                         connect_code=req.get("connect_code"),
                         name=req.get("name"),
@@ -900,7 +1000,8 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                         jump_host=req.get("jump_host"),
                         tunnel_mode=req.get("tunnel_mode"),
                         remote_port=port_arg,
-                        token=req.get("token"),
+                        token=secret_arg,
+                        expected_user=req.get("expected_user"),
                         legacy_rsa=req.get("legacy_rsa") if "legacy_rsa" in req else None,
                         ssh_password=req.get("ssh_password"),
                         deploy_key=bool(req.get("deploy_key", False)),
@@ -915,7 +1016,11 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     return self.reply(remote_tunnel_manager.disconnect(req.get("name")))
                 raise DomainError("Unknown remote-connect operation.", "not_found")
             if self.command == "GET" and path == "/api/state":
-                return self.reply(controller.state() | {"csrf_token": token, "server_mode": is_remote_server})
+                extra_state = {"csrf_token": token, "server_mode": is_remote_server}
+                if is_remote_server and auth_verifier is not None:
+                    extra_state["owner_user"] = auth_verifier.owner_user
+                    extra_state["auth_mode"] = auth_verifier.auth_mode()
+                return self.reply(controller.state() | extra_state)
             if path.startswith('/api/codex/'):
                 action = path.removeprefix('/api/codex/')
                 if self.command == 'GET' and action == 'events':
@@ -1998,11 +2103,14 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
             raise DomainError("This endpoint does not exist.", "not_found")
 
         def handle_request(self):
+            self._last_retry_after = None
             try:
                 self.dispatch()
             except DomainError as exc:
                 status = {
                     "auth_required": 401,
+                    "server_owner_mismatch": 403,
+                    "rate_limited": 429,
                     "not_found": 404,
                     "conflict": 409,
                     "unresolved_turn": 409,
@@ -2010,7 +2118,16 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     "forbidden": 403,
                     "too_large": 413,
                 }.get(exc.code, 400)
-                self.reply({"error": {"code": exc.code, "message": str(exc)}}, status)
+                err_payload = {"code": exc.code, "message": str(exc)}
+                extra_hdrs = None
+                if exc.code == "rate_limited" and isinstance(self._last_retry_after, int) and self._last_retry_after > 0:
+                    err_payload["retry_after"] = self._last_retry_after
+                    extra_hdrs = {"Retry-After": str(self._last_retry_after)}
+                self.send_content(
+                    status,
+                    json.dumps({"error": err_payload}, ensure_ascii=False, allow_nan=False).encode(),
+                    extra_headers=extra_hdrs,
+                )
             except (TimeoutError, ConnectionError):
                 self.close_connection = True
             except Exception:
@@ -2034,6 +2151,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
         raise
     server.spiceowl_token = token
     server.remote_server = is_remote_server
+    server.auth_verifier = auth_verifier
     server.remote_tunnel_manager = remote_tunnel_manager
     server.controller = controller
     server.direct_manager = direct_manager

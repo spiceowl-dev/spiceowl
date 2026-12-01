@@ -443,7 +443,14 @@ class TestRemoteSpiceOwlServer(unittest.TestCase):
 
             # 1. Start a real remote SpiceOwl Server + a real local Connector
             ctrl_remote = Controller(root / "remote_state", agent_mode="standalone")
-            srv_remote = make_server(ctrl_remote, port=0, bind_host="127.0.0.1", auth_token=remote_tok, remote_server=True)
+            srv_remote = make_server(
+                ctrl_remote,
+                port=0,
+                bind_host="127.0.0.1",
+                auth_token=remote_tok,
+                remote_server=True,
+                owner_user="bob",
+            )
             t_rem = threading.Thread(target=srv_remote.serve_forever, daemon=True)
             t_rem.start()
 
@@ -468,6 +475,10 @@ class TestRemoteSpiceOwlServer(unittest.TestCase):
                 rem_health = remote_client.probe_remote_health(f"http://127.0.0.1:{rem_port}")
                 self.assertTrue(loc_health["capabilities"]["remote_tunnel"])
                 self.assertFalse(rem_health["capabilities"]["remote_tunnel"])
+                # connector_health MUST NOT mistake a forwarded remote server (`server_mode=True`) for the local Connector
+                from spiceowl import connector as local_connector
+                self.assertTrue(local_connector.connector_health(loc_port)["running"])
+                self.assertFalse(local_connector.connector_health(rem_port)["running"])
 
                 # Context endpoint returns ~/.ssh/config aliases
                 ctx = remote_client.call_remote_api(
@@ -550,17 +561,26 @@ class TestRemoteSpiceOwlServer(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="spiceowl-lab-shared-") as tmp:
             root = Path(tmp)
 
-            # 1. Deterministic per-user high-port pools prevent collisions for dozens of labmates
-            p_alice = server_cli.select_server_candidate_ports(8765, username="alice")
-            p_bob = server_cli.select_server_candidate_ports(8765, username="bob")
-            self.assertGreater(len(p_alice), 65)
+            # 1. Deterministic per-user high-port pools prevent collisions and never fight over 8765
+            p_alice = server_cli.select_server_candidate_ports(None, username="alice")
+            p_bob = server_cli.select_server_candidate_ports(None, username="bob")
+            self.assertGreaterEqual(len(p_alice), 65)
             self.assertEqual(p_alice[-1], 0)
-            self.assertNotEqual(p_alice[5], p_bob[5])
-            # Remembered last_port is tried first on restart
+            self.assertNotEqual(p_alice[0], p_bob[0])
+            self.assertNotIn(8765, p_alice)
+            self.assertEqual(p_alice[0], server_cli.derive_user_port("alice"))
+            # Explicit --port 8765 is still honored verbatim
+            self.assertEqual(server_cli.select_server_candidate_ports(8765, username="alice"), (8765,))
+            # Remembered last_port in 18800..27799 is tried first on restart, while legacy 8765 auto-migrates
             s_dir = root / "remember_port"
             s_dir.mkdir()
+            (s_dir / server_cli.LAST_PORT_FILENAME).write_text("8765\n", encoding="utf-8")
+            self.assertEqual(
+                server_cli.select_server_candidate_ports(None, state_dir=s_dir, username="alice")[0],
+                server_cli.derive_user_port("alice"),
+            )
             (s_dir / server_cli.LAST_PORT_FILENAME).write_text("21234\n", encoding="utf-8")
-            self.assertEqual(server_cli.select_server_candidate_ports(8765, state_dir=s_dir, username="alice")[0], 21234)
+            self.assertEqual(server_cli.select_server_candidate_ports(None, state_dir=s_dir, username="alice")[0], 21234)
 
             # 2. Two independent users running daemons concurrently stay strictly isolated
             user_a = root / "user_a_state"
@@ -671,6 +691,223 @@ class TestRemoteSpiceOwlServer(unittest.TestCase):
             self.assertIn(code_run.stdout.strip(), info_run.stdout)
             # PYTHONDONTWRITEBYTECODE=1 ensures shared read-only dir stays free of __pycache__
             self.assertEqual(list(shared_prefix.rglob("__pycache__")), [])
+
+    def test_short_code_custom_password_owner_check_rate_limit_and_local_only(self) -> None:
+        from spiceowl import server_auth
+
+        with tempfile.TemporaryDirectory(prefix="spiceowl-auth-hardened-") as tmp:
+            root = Path(tmp)
+            srv_state = root / "srv_state"
+            token, _, _ = server_cli.ensure_server_token(srv_state)
+            auth_cfg, auth_path, created = server_auth.ensure_auth_config(srv_state)
+            self.assertTrue(created)
+            self.assertEqual(auth_cfg["mode"], "short_code")
+            short_code = auth_cfg["short_code_display"]
+            self.assertRegex(short_code, r"^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}$")
+            for ambiguous in ("0", "O", "1", "I", "L"):
+                self.assertNotIn(ambiguous, short_code)
+
+            # Auto-port inference from username (zero manual port entry!)
+            reg_path = root / "servers.json"
+            spec_auto = remote_client.infer_connection_spec(
+                ssh_target="alice@10.20.30.40",
+                token=short_code,
+                registry_path=reg_path,
+                ssh_config_path=root / "no_ssh_cfg",
+            )
+            self.assertEqual(spec_auto["remote_port"], server_auth.derive_user_port("alice"))
+            self.assertEqual(spec_auto["expected_user"], "alice")
+            self.assertFalse(spec_auto["port_explicit"])
+
+            # Start real remote server with custom rate limiter + explicit owner_user="alice" + local-only bind
+            clock = {"t": 1000.0}
+            limiter = server_auth.LoginRateLimiter(
+                max_failures=3,
+                window_seconds=60.0,
+                base_lockout_seconds=30.0,
+                time_fn=lambda: clock["t"],
+            )
+            ctrl = Controller(srv_state, agent_mode="standalone")
+            srv = make_server(
+                ctrl,
+                port=0,
+                bind_host="127.0.0.1",
+                auth_token=token,
+                remote_server=True,
+                owner_user="alice",
+                owner_hostname="lab-node-7",
+                rate_limiter=limiter,
+            )
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                port = srv.server_address[1]
+                base_url = f"http://127.0.0.1:{port}"
+
+                # /health shows auth_mode & local_only without leaking owner_user
+                health = remote_client.probe_remote_health(base_url)
+                self.assertIsNotNone(health)
+                self.assertEqual(health["auth_mode"], "short_code")
+                self.assertTrue(health["local_only"])
+                self.assertNotIn("owner_user", health)
+
+                # Short code login accepts lowercase & spaces, returns high-entropy session_token & owner_user
+                typed_code = short_code.lower().replace("-", " ")
+                res_sc = remote_client.verify_remote_token(base_url, typed_code, expected_user="alice")
+                self.assertTrue(res_sc["authenticated"])
+                self.assertEqual(res_sc["auth_mode"], "short_code")
+                self.assertEqual(res_sc["owner_user"], "alice")
+                self.assertEqual(res_sc["session_token"], token)
+
+                # Short code is NOT accepted directly as an API Bearer header (only session_token is!)
+                with self.assertRaises(server_cli.DomainError) as ctx_direct:
+                    remote_client.call_remote_api(base_url, "GET", "/api/state", token=short_code)
+                self.assertEqual(ctx_direct.exception.code, "auth_required")
+                # Exchanged session_token unlocks API
+                st_ok = remote_client.call_remote_api(base_url, "GET", "/api/state", token=res_sc["session_token"])
+                self.assertEqual(st_ok["owner_user"], "alice")
+
+                # Ownership mismatch blocks connecting to another user's port even with the right secret!
+                with self.assertRaises(server_cli.DomainError) as ctx_owner:
+                    remote_client.verify_remote_token(base_url, short_code, expected_user="bob")
+                self.assertEqual(ctx_owner.exception.code, "server_owner_mismatch")
+
+                # Hot-reload custom password via CLI (`passwd --password-stdin`) without restarting server!
+                custom_pw = "My Lab Pass 2026!"
+                pw_proc = subprocess.run(
+                    [sys.executable, "-m", "spiceowl.server_cli", "passwd", "--data-dir", str(srv_state), "--password-stdin"],
+                    input=custom_pw + "\n",
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                self.assertEqual(pw_proc.returncode, 0, msg=pw_proc.stdout + pw_proc.stderr)
+                # Plaintext password MUST NEVER appear on disk!
+                raw_auth_text = auth_path.read_text(encoding="utf-8")
+                self.assertNotIn(custom_pw, raw_auth_text)
+                self.assertIn("pbkdf2_sha256$", raw_auth_text)
+
+                # Running server immediately switches to password mode (old short code rejected, custom password works!)
+                health2 = remote_client.probe_remote_health(base_url)
+                self.assertEqual(health2["auth_mode"], "password")
+                with self.assertRaises(server_cli.DomainError) as ctx_old_sc:
+                    remote_client.verify_remote_token(base_url, short_code, expected_user="alice")
+                self.assertEqual(ctx_old_sc.exception.code, "auth_required")
+
+                res_pw = remote_client.verify_remote_token(base_url, custom_pw, expected_user="alice")
+                self.assertTrue(res_pw["authenticated"])
+                self.assertEqual(res_pw["auth_mode"], "password")
+                self.assertEqual(res_pw["session_token"], token)
+
+                # RemoteTunnelManager exchanges custom password for session_token and NEVER saves raw password!
+                mgr = remote_client.RemoteTunnelManager(registry_path=reg_path, ssh_config_path=root / "no_ssh_cfg")
+                try:
+                    conn = mgr.connect(
+                        url=base_url,
+                        token=custom_pw,
+                        expected_user="alice",
+                        remember=True,
+                    )
+                    self.assertTrue(conn["ok"])
+                    self.assertEqual(conn["token"], token)
+                    self.assertEqual(conn["owner_user"], "alice")
+                    saved_json = reg_path.read_text(encoding="utf-8")
+                    self.assertNotIn(custom_pw, saved_json)
+                    self.assertIn(token, saved_json)
+                finally:
+                    mgr.close_all()
+
+                # Login failure rate limiting triggers HTTP 429 + Retry-After after 3 failures
+                for attempt_idx in range(2):
+                    with self.assertRaises(server_cli.DomainError) as ctx_fail:
+                        remote_client.verify_remote_token(base_url, f"wrong-pass-{attempt_idx}")
+                    self.assertEqual(ctx_fail.exception.code, "auth_required")
+                # 3rd failure locks out immediately
+                conn_http = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn_http.request(
+                    "POST",
+                    "/api/auth/verify",
+                    body=json.dumps({"secret": "wrong-pass-final"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                )
+                resp_rl = conn_http.getresponse()
+                body_rl = json.loads(resp_rl.read().decode("utf-8"))
+                retry_hdr = resp_rl.getheader("Retry-After")
+                conn_http.close()
+                self.assertEqual(resp_rl.status, 429)
+                self.assertEqual(body_rl["error"]["code"], "rate_limited")
+                self.assertIsNotNone(retry_hdr)
+                self.assertGreaterEqual(int(retry_hdr), 1)
+                # Even valid password is blocked while locked out
+                with self.assertRaises(server_cli.DomainError) as ctx_locked:
+                    remote_client.verify_remote_token(base_url, custom_pw, expected_user="alice")
+                self.assertEqual(ctx_locked.exception.code, "rate_limited")
+                # After lockout expires, valid password succeeds again
+                clock["t"] += 35.0
+                res_after = remote_client.verify_remote_token(base_url, custom_pw, expected_user="alice")
+                self.assertTrue(res_after["authenticated"])
+
+                # `passwd --clear` reverts cleanly to a fresh 8-char short code
+                clr_proc = subprocess.run(
+                    [sys.executable, "-m", "spiceowl.server_cli", "passwd", "--data-dir", str(srv_state), "--clear"],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                self.assertEqual(clr_proc.returncode, 0, msg=clr_proc.stdout + clr_proc.stderr)
+                new_cfg = server_auth.load_auth_config(srv_state)
+                self.assertEqual(new_cfg["mode"], "short_code")
+                self.assertNotEqual(new_cfg["short_code_display"], short_code)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                ctrl.close()
+
+            # --local-only connect code sets lo=1 and chooses proxy_jump over jump_direct
+            lo_code = remote_client.encode_connect_code(
+                name="lab-lo",
+                host="10.20.30.40",
+                user="alice",
+                port=21234,
+                token=token,
+                jump_host="10.0.0.1",
+                local_only=True,
+            )
+            lo_dec = remote_client.decode_connect_code(lo_code)
+            self.assertTrue(lo_dec["local_only"])
+            lo_spec = remote_client.infer_connection_spec(
+                connect_code=lo_code,
+                registry_path=root / "empty_reg.json",
+                ssh_config_path=root / "no_ssh_cfg",
+            )
+            self.assertTrue(lo_spec["local_only"])
+            self.assertEqual(lo_spec["tunnel_mode"], "proxy_jump")
+            self.assertIsNone(lo_spec["direct_url"])
+
+            # Banner in local-only password mode hides LAN URLs and never leaks plaintext password
+            lo_banner = server_cli.format_startup_banner(
+                port=21234,
+                token=token,
+                token_path=srv_state / "server.token",
+                data_dir=srv_state,
+                lan_ips=["10.20.30.40"],
+                hostname="lab-lo",
+                username="alice",
+                auth_mode="password",
+                bind_host="127.0.0.1",
+            )
+            self.assertNotIn("http://10.20.30.40:21234", lo_banner)
+            self.assertIn("--local-only", lo_banner)
+            self.assertIn("自定义密码", lo_banner)
+            lo_banner.encode("gbk")
+
+            # macOS `.local` mDNS regression guard: detect_lan_ipv4 must NOT block on `.local` getaddrinfo
+            with patch("socket.gethostname", return_value="Mac-ci-runner.local"), \
+                    patch("socket.getaddrinfo", side_effect=AssertionError("must not call blocking .local mDNS")):
+                ips = server_cli.detect_lan_ipv4()
+                self.assertIsInstance(ips, list)
 
 
 if __name__ == "__main__":

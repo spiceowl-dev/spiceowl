@@ -171,7 +171,12 @@ def connector_health(port: int = DEFAULT_CONNECTOR_PORT, *, timeout: float = 1.2
         with urllib.request.urlopen(url, timeout=timeout) as resp:
             if int(getattr(resp, "status", 0)) == 200:
                 data = json.loads(resp.read().decode("utf-8"))
-                if isinstance(data, dict) and data.get("ok") is True and data.get("product") == "spiceowl":
+                if (
+                    isinstance(data, dict)
+                    and data.get("ok") is True
+                    and data.get("product") == "spiceowl"
+                    and not data.get("server_mode")
+                ):
                     return {"running": True, "port": int(port), "url": f"http://127.0.0.1:{int(port)}", "health": data}
     except (OSError, ValueError, urllib.error.URLError):
         pass

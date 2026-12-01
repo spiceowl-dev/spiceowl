@@ -35,16 +35,31 @@ import urllib.request
 import zlib
 
 from spiceowl import __version__
-from spiceowl._platform import IS_WINDOWS, chmod_private, default_state_dir, popen_isolation_kwargs
+from spiceowl._platform import (
+    IS_WINDOWS,
+    chmod_private,
+    default_state_dir,
+    popen_isolation_kwargs,
+    terminate_process_tree,
+)
 from spiceowl.adapters.executors.ssh import LOCAL_SSH_TARGET
 from spiceowl.adapters.simulators.probes import validate_tool
 from spiceowl.connector import (
     DEFAULT_CONNECTOR_PORT,
-    candidate_connector_ports,
     describe_local_io_error,
     is_port_bind_error,
 )
 from spiceowl.domain.common import DomainError
+from spiceowl.server_auth import (
+    AUTH_CONFIG_FILENAME,
+    MULTIUSER_PORT_BASE,
+    MULTIUSER_PORT_SPAN,
+    clear_custom_password,
+    derive_user_port,
+    ensure_auth_config,
+    load_auth_config,
+    set_custom_password,
+)
 from spiceowl.service import Controller
 
 
@@ -54,13 +69,14 @@ CONNECTION_INFO_FILENAME = "connection-info.txt"
 PID_FILENAME = "server.pid"
 PORT_FILENAME = "server.port"
 LAST_PORT_FILENAME = "server.last_port"
+BIND_FILENAME = "server.bind"
 LOG_FILENAME = "server.log"
 JUMP_FILENAME = "server.jump"
 LAB_CONFIG_FILENAME = "lab-config.json"
 MIN_TOKEN_LEN = 16
 MAX_TOKEN_LEN = 256
-_MULTIUSER_PORT_BASE = 18800
-_MULTIUSER_PORT_SPAN = 9000
+_MULTIUSER_PORT_BASE = MULTIUSER_PORT_BASE
+_MULTIUSER_PORT_SPAN = MULTIUSER_PORT_SPAN
 
 
 def load_lab_config() -> dict:
@@ -119,8 +135,52 @@ def resolve_server_jump_host(data_dir: str | Path, *, explicit_jump: str | None 
     return lab_jump or None
 
 
+def resolve_server_bind_host(
+    *,
+    explicit_bind: str | None = None,
+    local_only: bool = False,
+) -> str:
+    """Resolve bind host for ``spiceowl-server`` (`0.0.0.0` by default, `127.0.0.1` with `--local-only`)."""
+    if local_only:
+        return "127.0.0.1"
+    if explicit_bind is not None and str(explicit_bind).strip():
+        cleaned = str(explicit_bind).strip()
+        if any(ch.isspace() or ord(ch) < 33 or ord(ch) > 126 for ch in cleaned) or len(cleaned) > 128:
+            raise DomainError("Invalid --bind host address.", "invalid_bind_host")
+        return cleaned
+    env_lo = (os.environ.get("SPICEOWL_LOCAL_ONLY") or "").strip().lower()
+    if env_lo in ("1", "true", "yes", "on"):
+        return "127.0.0.1"
+    env_bind = (os.environ.get("SPICEOWL_SERVER_BIND") or "").strip()
+    if env_bind:
+        return env_bind
+    lab_cfg = load_lab_config()
+    if lab_cfg.get("local_only") is True:
+        return "127.0.0.1"
+    lab_bind = str(lab_cfg.get("bind_host") or "").strip()
+    return lab_bind or "0.0.0.0"
+
+
+def _is_loopback_bind(bind_host: str | None) -> bool:
+    return str(bind_host or "").strip().lower() in ("127.0.0.1", "::1", "localhost")
+
+
+def _read_multiuser_last_port(state_dir: Path | None) -> int | None:
+    if state_dir is None:
+        return None
+    try:
+        lp = state_dir / LAST_PORT_FILENAME
+        if lp.is_file():
+            prev = int(lp.read_text(encoding="utf-8").strip())
+            if _MULTIUSER_PORT_BASE <= prev < (_MULTIUSER_PORT_BASE + _MULTIUSER_PORT_SPAN):
+                return prev
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def select_server_candidate_ports(
-    requested_port: int,
+    requested_port: int | None = None,
     *,
     state_dir: Path | None = None,
     username: str | None = None,
@@ -128,40 +188,34 @@ def select_server_candidate_ports(
 ) -> tuple[int, ...]:
     """Build a multi-user zero-collision port candidate sequence for shared lab servers.
 
-    - Explicit non-default port or port 0: honored verbatim.
-    - Default 8765 with auto_fallback=True:
-      1. User's own previously bound port (`server.last_port`) for stability across restarts.
-      2. Standard fallback ports (`8765, 18765, 28765, 38765, 48765`).
-      3. Deterministic per-user port block inside `18800..27799` (64 probes) so
-         dozens of students sharing one EDA server never collide and keep stable ports.
-      4. Final safety fallback `0` (OS ephemeral port).
+    - Explicit ``requested_port`` (e.g. ``--port 21888``, ``--port 8765``, ``--port 0``):
+      honored verbatim so explicit CLI choices are always respected.
+    - Auto mode (``requested_port is None``):
+      Never competes for the local Connector port ``8765``!
+      1. User's previously bound port inside ``18800..27799`` (``server.last_port``)
+         for stability across restarts.
+      2. Deterministic per-user port block inside ``18800..27799`` starting at
+         ``derive_user_port(username)`` (64 sequential probes), allowing clients
+         to derive the server port automatically from the username with zero input.
+      3. Final safety fallback ``0`` (OS ephemeral port).
     """
-    req = int(requested_port)
-    if not auto_fallback or req != DEFAULT_CONNECTOR_PORT:
-        return (req,)
+    if requested_port is not None:
+        return (int(requested_port),)
 
     ordered: list[int] = []
-    if state_dir is not None:
-        try:
-            lp = state_dir / LAST_PORT_FILENAME
-            if lp.is_file():
-                prev = int(lp.read_text(encoding="utf-8").strip())
-                if 1024 <= prev <= 65535 and prev not in ordered:
-                    ordered.append(prev)
-        except (OSError, ValueError):
-            pass
+    prev = _read_multiuser_last_port(state_dir)
+    if prev is not None:
+        ordered.append(prev)
 
-    for p in candidate_connector_ports(req):
-        if p not in ordered:
-            ordered.append(p)
-
-    user_key = (username or "").strip() or getpass.getuser() or "user"
-    offset = zlib.crc32(user_key.encode("utf-8")) % _MULTIUSER_PORT_SPAN
-    for step in range(64):
+    user_port = derive_user_port(username)
+    offset = user_port - _MULTIUSER_PORT_BASE
+    probe_count = 64 if auto_fallback else 1
+    for step in range(probe_count):
         cand = _MULTIUSER_PORT_BASE + ((offset + step) % _MULTIUSER_PORT_SPAN)
         if cand not in ordered:
             ordered.append(cand)
-    ordered.append(0)
+    if auto_fallback:
+        ordered.append(0)
     return tuple(ordered)
 
 
@@ -363,7 +417,7 @@ def register_local_eda_host(hosts, *, probe: bool = True) -> dict | None:
 
 
 def detect_lan_ipv4() -> list[str]:
-    """Discover non-loopback local IPv4 addresses without sending external traffic."""
+    """Discover non-loopback local IPv4 addresses quickly without blocking on mDNS/DNS stalls."""
     candidates: list[str] = []
     for probe_ip in ("10.255.255.255", "192.0.2.1"):
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -380,12 +434,29 @@ def detect_lan_ipv4() -> list[str]:
             except OSError:
                 pass
     try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET, socket.SOCK_STREAM):
-            addr = info[4][0]
-            if addr and not addr.startswith(("127.", "169.254.", "0.")) and addr not in candidates:
-                candidates.append(addr)
+        host = socket.gethostname()
     except OSError:
-        pass
+        host = ""
+    # Skip macOS `.local` mDNS lookups (which frequently block for 15–30s on CI VMs)
+    # and cap any other hostname resolution to 0.45s so daemon startup never hangs.
+    if host and not host.lower().endswith(".local") and not (sys.platform == "darwin" and candidates):
+        resolved: list[str] = []
+
+        def _lookup() -> None:
+            try:
+                for info in socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_STREAM):
+                    addr = info[4][0]
+                    if addr and not addr.startswith(("127.", "169.254.", "0.")) and addr not in resolved:
+                        resolved.append(addr)
+            except OSError:
+                pass
+
+        t = threading.Thread(target=_lookup, daemon=True)
+        t.start()
+        t.join(timeout=0.45)
+        for addr in resolved:
+            if addr not in candidates:
+                candidates.append(addr)
     return candidates
 
 
@@ -410,9 +481,13 @@ def format_startup_banner(
     username: str,
     local_host_id: str | None = None,
     jump_host: str | None = None,
+    short_code: str | None = None,
+    auth_mode: str | None = None,
+    bind_host: str = "0.0.0.0",
 ) -> str:
     from spiceowl.remote_client import encode_connect_code
 
+    local_only = _is_loopback_bind(bind_host)
     primary_host = lan_ips[0] if lan_ips else hostname
     connect_code = ""
     try:
@@ -424,10 +499,12 @@ def format_startup_banner(
             port=port,
             token=token,
             jump_host=jump_host,
+            local_only=local_only,
         )
     except Exception:
         connect_code = ""
 
+    eff_mode = auth_mode or ("short_code" if short_code else "token")
     lines = [
         "============================================================",
         f"  SpiceOwl Server v{__version__} 已启动 (远程服务模式 / 零客户端下载)",
@@ -435,20 +512,32 @@ def format_startup_banner(
     ]
     if local_host_id:
         lines.append(f"  - 本机 EDA 算力已自动纳管：{local_host_id} (零 SSH 直跑)")
-    if connect_code:
-        lines.append("  - 一键连接码（复制整行，网页端粘贴或执行 spiceowl open <连接码> 自动配置）：")
-        lines.append(f"      {connect_code}")
-    if jump_host:
-        lines.append(f"  - 预设跳板机：    {jump_host}（已写入连接码）")
-    if lan_ips:
+    user_default_port = derive_user_port(username)
+    port_note = "（按用户名自动分配，客户端留空端口即可自动命中）" if int(port) == user_default_port else "（已记录端口，重启自动保持）"
+    lines.append(f"  - 专属服务端口：  {port} {port_note}")
+    lines.append(f"  - 归属 Linux 用户：{username}（登录自动校验防多人连错）")
+    if eff_mode == "password":
+        lines.append("  - 登录方式：      已启用自定义密码（加盐哈希保存，不显示明文）")
+        lines.append("                    修改或忘记密码请运行：spiceowl-server passwd")
+    elif short_code:
+        lines.append(f"  - 8 位短配对码：  {short_code}  （不区分大小写，无 0/O/1/I/L；手抄轻松）")
+        lines.append("                    想换成自己好记的密码：spiceowl-server passwd")
+    if local_only:
+        lines.append(f"  - 监听模式：      仅本机回环 127.0.0.1:{port}（--local-only，仅允许 SSH 隧道访问）")
+    elif lan_ips:
         for ip in lan_ips[:3]:
             lines.append(f"  - 内网浏览器直连：http://{ip}:{port}")
     lines.append(f"  - 本机地址：      http://127.0.0.1:{port}")
-    lines.append(f"  - 端口号 / 口令（已记住主机时，网页端或 CLI 只需输入此两项）：")
+    if jump_host:
+        lines.append(f"  - 预设跳板机：    {jump_host}（已写入连接码）")
+    if connect_code:
+        lines.append("  - 一键连接码（可复制剪贴板时粘贴整行，或导入文件自动配置）：")
+        lines.append(f"      {connect_code}")
+    lines.append(f"  - 完整 API 口令（供脚本 / 无短码环境使用）：")
     lines.append(f"      端口: {port}   口令: {token}")
     lines.append(f"  - SSH 隧道转发（若机房防火墙未放行 {port} 端口，也可手动在个人电脑运行）：")
     lines.append(f"      ssh -N -L {port}:127.0.0.1:{port} {username}@{hostname}")
-    lines.append(f"    或从外部打开官方网页：https://spiceowl-dev.github.io/spiceowl/")
+    lines.append("    或从外部打开官方网页：https://spiceowl-dev.github.io/spiceowl/")
     lines.append(f"  - 完整连接信息文件：{data_dir / CONNECTION_INFO_FILENAME}（可传回本机直接导入）")
     lines.append(f"  - 口令与连接码文件：{token_path}（第1行口令，第2行连接码）")
     lines.append(f"  - 纯连接码文件：    {data_dir / CODE_FILENAME}")
@@ -485,10 +574,11 @@ def _is_pid_alive(pid: int | None) -> bool:
         return False
 
 
-def _write_server_markers(state_dir: Path, *, pid: int, port: int) -> None:
+def _write_server_markers(state_dir: Path, *, pid: int, port: int, bind_host: str = "0.0.0.0") -> None:
     try:
         (state_dir / PID_FILENAME).write_text(f"{int(pid)}\n", encoding="utf-8")
         (state_dir / PORT_FILENAME).write_text(f"{int(port)}\n", encoding="utf-8")
+        (state_dir / BIND_FILENAME).write_text(f"{bind_host}\n", encoding="utf-8")
         if int(port) > 0:
             (state_dir / LAST_PORT_FILENAME).write_text(f"{int(port)}\n", encoding="utf-8")
     except OSError:
@@ -498,10 +588,12 @@ def _write_server_markers(state_dir: Path, *, pid: int, port: int) -> None:
 def _cleanup_server_markers(state_dir: Path, *, pid: int) -> None:
     pid_path = state_dir / PID_FILENAME
     port_path = state_dir / PORT_FILENAME
+    bind_path = state_dir / BIND_FILENAME
     try:
         if pid_path.is_file() and pid_path.read_text(encoding="utf-8").strip() == str(int(pid)):
             pid_path.unlink(missing_ok=True)
             port_path.unlink(missing_ok=True)
+            bind_path.unlink(missing_ok=True)
     except OSError:
         pass
 
@@ -523,15 +615,44 @@ def _read_server_markers(state_dir: Path) -> tuple[int | None, int | None]:
     return pid, port
 
 
+def _read_server_bind_marker(state_dir: Path) -> str | None:
+    try:
+        bf = state_dir / BIND_FILENAME
+        if bf.is_file():
+            val = bf.read_text(encoding="utf-8").strip()
+            if val:
+                return val
+    except OSError:
+        pass
+    return None
+
+
+def _prompt_and_set_password(state_dir: Path, *, from_stdin: bool = False) -> tuple[dict, Path]:
+    if from_stdin:
+        raw = sys.stdin.readline()
+        if not raw:
+            raise DomainError("标准输入未提供密码。", "invalid_password")
+        pw = raw.rstrip("\r\n")
+        return set_custom_password(state_dir, pw)
+    if not sys.stdin.isatty():
+        raise DomainError("非交互终端无法提示输入密码；请使用 --password-stdin 从标准输入传入。", "invalid_password")
+    pw1 = getpass.getpass("请输入新的 SpiceOwl 登录密码（至少 6 位，不会回显）: ")
+    pw2 = getpass.getpass("请再次确认新密码: ")
+    if pw1 != pw2:
+        raise DomainError("两次输入的密码不一致，请重试。", "password_mismatch")
+    return set_custom_password(state_dir, pw1)
+
+
 def server_status(*, data_dir: str | Path | None = None, port: int | None = None) -> dict:
     state_dir = Path(data_dir).expanduser().resolve() if data_dir is not None else default_state_dir("spiceowl")
     pid, recorded_port = _read_server_markers(state_dir)
+    recorded_bind = _read_server_bind_marker(state_dir)
     if port is not None:
         check_port = int(port)
         health = _probe_local_server(check_port)
         running = bool(health and health.get("server_mode") is True)
     else:
-        # Multi-user isolation: NEVER mistake another student's server on port 8765 for our own.
+        # Multi-user isolation: NEVER mistake another student's server on any port for our own.
         check_port = recorded_port
         if pid and recorded_port and _is_pid_alive(pid):
             health = _probe_local_server(recorded_port)
@@ -539,12 +660,24 @@ def server_status(*, data_dir: str | Path | None = None, port: int | None = None
         else:
             health = None
             running = False
+    _, username = _local_identity()
+    auth_cfg = load_auth_config(state_dir)
+    auth_mode = str(auth_cfg["mode"]) if auth_cfg else "token"
+    short_code = auth_cfg.get("short_code_display") if (auth_cfg and auth_mode == "short_code") else None
+    bind_val = recorded_bind or ("127.0.0.1" if (health and health.get("local_only")) else resolve_server_bind_host())
     return {
         "running": running,
         "pid": pid if running else None,
         "port": check_port if running else recorded_port,
+        "default_user_port": derive_user_port(username),
+        "owner_user": username,
+        "auth_mode": auth_mode,
+        "short_code": short_code,
+        "bind_host": bind_val,
+        "local_only": _is_loopback_bind(bind_val),
         "url": f"http://127.0.0.1:{check_port}" if (running and check_port) else None,
         "token_path": str(state_dir / TOKEN_FILENAME),
+        "auth_path": str(state_dir / AUTH_CONFIG_FILENAME),
         "log_path": str(state_dir / LOG_FILENAME),
         "data_dir": str(state_dir),
         "health": health,
@@ -581,6 +714,7 @@ def stop_server_daemon(*, data_dir: str | Path | None = None) -> dict:
     try:
         (state_dir / PID_FILENAME).unlink(missing_ok=True)
         (state_dir / PORT_FILENAME).unlink(missing_ok=True)
+        (state_dir / BIND_FILENAME).unlink(missing_ok=True)
     except OSError:
         pass
     return {"stopped": stopped, "pid": pid, "port": recorded_port, "data_dir": str(state_dir)}
@@ -588,31 +722,44 @@ def stop_server_daemon(*, data_dir: str | Path | None = None) -> dict:
 
 def start_server_daemon(
     *,
-    port: int = DEFAULT_CONNECTOR_PORT,
+    port: int | None = None,
     data_dir: str | Path | None = None,
     reset_token: bool = False,
     demo: bool = False,
     jump_host: str | None = None,
+    bind_host: str | None = None,
+    local_only: bool = False,
 ) -> dict:
     state_dir = Path(data_dir).expanduser().resolve() if data_dir is not None else default_state_dir("spiceowl")
     state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     resolved_jump = resolve_server_jump_host(state_dir, explicit_jump=jump_host)
+    resolved_bind = resolve_server_bind_host(explicit_bind=bind_host, local_only=local_only)
 
     current = server_status(data_dir=state_dir)
-    if current["running"] and not reset_token:
+    bind_changed = (bind_host is not None or local_only) and current.get("bind_host") != resolved_bind
+    port_changed = port is not None and int(port) > 0 and current.get("port") != int(port)
+    if current["running"] and not reset_token and not bind_changed and not port_changed:
         tok, tok_path, _ = ensure_server_token(state_dir, reset=False)
+        auth_cfg, _, _ = ensure_auth_config(state_dir, reset_short_code=False)
         return current | {
             "already_running": True,
             "started": False,
             "token": tok,
             "token_path": str(tok_path),
-            "lan_ips": detect_lan_ipv4(),
+            "auth_mode": auth_cfg.get("mode"),
+            "short_code": auth_cfg.get("short_code_display") if auth_cfg.get("mode") == "short_code" else None,
+            "bind_host": current.get("bind_host") or resolved_bind,
+            "local_only": _is_loopback_bind(current.get("bind_host") or resolved_bind),
+            "lan_ips": [] if _is_loopback_bind(current.get("bind_host") or resolved_bind) else detect_lan_ipv4(),
             "jump_host": resolved_jump,
         }
-    if current["running"] and reset_token:
+    if current["running"]:
         stop_server_daemon(data_dir=state_dir)
 
     token, token_path, _ = ensure_server_token(state_dir, reset=reset_token)
+    existing_auth = load_auth_config(state_dir)
+    rotate_short = bool(reset_token and (existing_auth is None or existing_auth.get("mode") == "short_code"))
+    auth_cfg, _, _ = ensure_auth_config(state_dir, reset_short_code=rotate_short)
     log_path = state_dir / LOG_FILENAME
 
     cmd = [
@@ -620,11 +767,13 @@ def start_server_daemon(
         "-m",
         "spiceowl.server_cli",
         "run",
-        "--port",
-        str(int(port)),
         "--data-dir",
         str(state_dir),
+        "--bind",
+        resolved_bind,
     ]
+    if port is not None:
+        cmd.extend(["--port", str(int(port))])
     if demo:
         cmd.append("--demo")
     if resolved_jump:
@@ -644,6 +793,7 @@ def start_server_daemon(
     try:
         (state_dir / PID_FILENAME).unlink(missing_ok=True)
         (state_dir / PORT_FILENAME).unlink(missing_ok=True)
+        (state_dir / BIND_FILENAME).unlink(missing_ok=True)
     except OSError:
         pass
 
@@ -664,35 +814,50 @@ def start_server_daemon(
         )
 
     ready_port = None
-    deadline = time.monotonic() + 15.0
+    deadline = time.monotonic() + 20.0
     while time.monotonic() < deadline:
         rec_pid, rec_port = _read_server_markers(state_dir)
         if rec_pid == proc.pid and rec_port and rec_port > 0:
-            h = _probe_local_server(rec_port, timeout=0.45)
+            h = _probe_local_server(rec_port, timeout=0.5)
             if h and h.get("server_mode") is True:
                 ready_port = rec_port
                 break
         if proc.poll() is not None:
             break
-        time.sleep(0.2)
+        time.sleep(0.15)
 
     log_tail = None
-    if ready_port is None and log_path.is_file():
-        try:
-            log_tail = "\n".join(log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-20:])
-        except OSError:
-            pass
+    if ready_port is None:
+        if proc.poll() is None:
+            try:
+                terminate_process_tree(proc)
+            except Exception:
+                pass
+        if log_path.is_file():
+            try:
+                log_tail = "\n".join(log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-20:])
+            except OSError:
+                pass
 
+    _, username = _local_identity()
+    is_lo = _is_loopback_bind(resolved_bind)
     return {
         "started": True,
         "already_running": False,
         "running": ready_port is not None,
-        "pid": proc.pid,
+        "pid": proc.pid if ready_port is not None else None,
         "port": ready_port,
+        "default_user_port": derive_user_port(username),
+        "owner_user": username,
+        "auth_mode": auth_cfg.get("mode"),
+        "short_code": auth_cfg.get("short_code_display") if auth_cfg.get("mode") == "short_code" else None,
+        "bind_host": resolved_bind,
+        "local_only": is_lo,
         "url": f"http://127.0.0.1:{ready_port}" if ready_port else None,
-        "lan_ips": detect_lan_ipv4(),
+        "lan_ips": [] if is_lo else detect_lan_ipv4(),
         "token": token,
         "token_path": str(token_path),
+        "auth_path": str(state_dir / AUTH_CONFIG_FILENAME),
         "log_path": str(log_path),
         "log_tail": log_tail,
         "data_dir": str(state_dir),
@@ -702,20 +867,27 @@ def start_server_daemon(
 
 def run_server(
     *,
-    port: int = DEFAULT_CONNECTOR_PORT,
+    port: int | None = None,
     data_dir: str | Path | None = None,
     reset_token: bool = False,
     demo: bool = False,
-    bind_host: str = "0.0.0.0",
+    bind_host: str | None = None,
+    local_only: bool = False,
     auto_fallback: bool = True,
     register_local_host: bool = True,
     jump_host: str | None = None,
 ) -> int:
-    if not 0 <= int(port) <= 65535:
+    if port is not None and not 0 <= int(port) <= 65535:
         raise DomainError("Port must be between 0 and 65535.")
     state_dir = Path(data_dir).expanduser().resolve() if data_dir is not None else default_state_dir("spiceowl")
     token, token_path, _ = ensure_server_token(state_dir, reset=reset_token)
+    existing_auth = load_auth_config(state_dir)
+    rotate_short = bool(reset_token and (existing_auth is None or existing_auth.get("mode") == "short_code"))
+    auth_cfg, _, _ = ensure_auth_config(state_dir, reset_short_code=rotate_short)
     resolved_jump = resolve_server_jump_host(state_dir, explicit_jump=jump_host)
+    resolved_bind = resolve_server_bind_host(explicit_bind=bind_host, local_only=local_only)
+    is_lo = _is_loopback_bind(resolved_bind)
+    hostname, username = _local_identity()
 
     from spiceowl.web.server import make_server
 
@@ -730,11 +902,10 @@ def run_server(
             if isinstance(rec, dict):
                 local_host_id = rec.get("host_id")
 
-        _, username_for_ports = _local_identity()
         ports_to_try = select_server_candidate_ports(
-            int(port),
+            port,
             state_dir=app.store.directory,
-            username=username_for_ports,
+            username=username,
             auto_fallback=auto_fallback,
         )
         server = None
@@ -743,10 +914,12 @@ def run_server(
                 server = make_server(
                     app,
                     candidate_port,
-                    bind_host=bind_host,
+                    bind_host=resolved_bind,
                     auth_token=token,
                     remote_server=True,
                     enable_direct_exec=True,
+                    owner_user=username,
+                    owner_hostname=hostname,
                 )
                 break
             except OSError as exc:
@@ -760,7 +933,6 @@ def run_server(
         assert server is not None
         with server:
             bound_port = int(server.server_address[1])
-            _write_server_markers(app.store.directory, pid=os.getpid(), port=bound_port)
             stop_probe_evt = threading.Event()
             if local_host_id:
                 def _bg_probe_local(hid: str) -> None:
@@ -778,8 +950,7 @@ def run_server(
                         pass
 
                 threading.Thread(target=_bg_probe_local, args=(local_host_id,), daemon=True).start()
-            hostname, username = _local_identity()
-            lan_ips = detect_lan_ipv4()
+            lan_ips = [] if is_lo else detect_lan_ipv4()
             try:
                 from spiceowl.remote_client import encode_connect_code
                 live_code = encode_connect_code(
@@ -790,6 +961,7 @@ def run_server(
                     port=bound_port,
                     token=token,
                     jump_host=resolved_jump,
+                    local_only=is_lo,
                 )
                 persist_connect_code_files(app.store.directory, token=token, connect_code=live_code, token_path=token_path)
             except Exception:
@@ -804,12 +976,18 @@ def run_server(
                 username=username,
                 local_host_id=local_host_id,
                 jump_host=resolved_jump,
+                short_code=auth_cfg.get("short_code_display") if auth_cfg.get("mode") == "short_code" else None,
+                auth_mode=str(auth_cfg.get("mode") or "short_code"),
+                bind_host=resolved_bind,
             )
             try:
                 persist_connection_info_file(app.store.directory, banner)
             except OSError:
                 pass
             _safe_print(banner)
+            # Write readiness markers right before entering serve_forever so callers polling
+            # server.pid / server.port hit an immediately responsive /health endpoint.
+            _write_server_markers(app.store.directory, pid=os.getpid(), port=bound_port, bind_host=resolved_bind)
             try:
                 server.serve_forever()
             except KeyboardInterrupt:
@@ -826,14 +1004,22 @@ def build_parser() -> argparse.ArgumentParser:
         description="Run or manage the persistent, authenticated SpiceOwl remote server.",
     )
     p.add_argument("--version", action="version", version=f"SpiceOwl Server {__version__}")
-    p.add_argument("--port", type=int, default=DEFAULT_CONNECTOR_PORT, help="TCP port to listen on (default: 8765, auto-fallback if occupied).")
+    p.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="TCP port to listen on (default: deterministic per-user port in 18800..27799).",
+    )
     p.add_argument(
         "--data-dir",
         default=str(default_state_dir("spiceowl")),
-        help="Persistent state directory for runs, hosts, and server.token.",
+        help="Persistent state directory for runs, hosts, server.auth.json, and server.token.",
     )
+    p.add_argument("--bind", default=None, help="Bind address (default: 0.0.0.0, or 127.0.0.1 with --local-only).")
+    p.add_argument("--local-only", action="store_true", help="Bind 127.0.0.1 only (accessible exclusively via SSH tunnel).")
     p.add_argument("--jump-host", default=None, help="Optional lab jump host (e.g. 101.6.x.x) baked into connect codes.")
-    p.add_argument("--reset-token", action="store_true", help="Generate a fresh persistent login token.")
+    p.add_argument("--reset-token", action="store_true", help="Generate a fresh persistent login token / short pairing code.")
+    p.add_argument("--set-password", action="store_true", help="Interactively set a custom login password before starting.")
     p.add_argument("--demo", action="store_true", help="Seed synthetic demo runs idempotently on startup.")
 
     sub = p.add_subparsers(dest="action")
@@ -843,19 +1029,27 @@ def build_parser() -> argparse.ArgumentParser:
         ("stop", "Stop the background SpiceOwl Server daemon."),
         ("status", "Check whether SpiceOwl Server is running."),
         ("logs", "Show the recent tail of server.log."),
-        ("token", "Print (or rotate with --reset) the persistent login token."),
+        ("passwd", "Set, change, or clear a custom login password (stored as salted PBKDF2 hash)."),
+        ("token", "Print (or rotate with --reset) the persistent API login token."),
         ("code", "Print the copy-pasteable one-line connect code (spwlink1_...)."),
         ("info", "Print the full saved connection summary (connection-info.txt)."),
     ):
         sp = sub.add_parser(name, help=help_text)
         sp.add_argument("--data-dir", default=None, help="Override persistent state directory.")
         if name in ("run", "start", "status", "code"):
-            sp.add_argument("--port", type=int, default=None, help="TCP port (default: 8765).")
+            sp.add_argument("--port", type=int, default=None, help="TCP port (default: auto per-user port).")
         if name in ("run", "start", "code"):
             sp.add_argument("--jump-host", default=None, help="Optional lab jump host baked into connect codes (or 'none' to clear).")
+            sp.add_argument("--bind", default=None, help="Bind address (default: 0.0.0.0).")
+            sp.add_argument("--local-only", action="store_true", help="Bind 127.0.0.1 only (SSH tunnel only).")
         if name in ("run", "start"):
-            sp.add_argument("--reset-token", action="store_true", help="Rotate login token before starting.")
+            sp.add_argument("--reset-token", action="store_true", help="Rotate login token / short pairing code before starting.")
+            sp.add_argument("--set-password", action="store_true", help="Interactively set a custom login password before starting.")
             sp.add_argument("--demo", action="store_true", help="Seed synthetic demo runs.")
+        if name == "passwd":
+            sp.add_argument("--password-stdin", action="store_true", help="Read custom password from stdin (1 line; safe for automation).")
+            sp.add_argument("--clear", action="store_true", help="Clear custom password and switch back to an 8-char short pairing code.")
+            sp.add_argument("--reset-token", action="store_true", help="Also rotate the persistent API token (invalidates existing sessions).")
         if name == "logs":
             sp.add_argument("--lines", type=int, default=40, help="Number of trailing lines to show.")
         if name == "token":
@@ -868,26 +1062,54 @@ def main(argv: list[str] | None = None) -> int:
     action = args.action or "run"
     data_dir = getattr(args, "data_dir", None) or str(default_state_dir("spiceowl"))
     port = getattr(args, "port", None)
-    effective_port = DEFAULT_CONNECTOR_PORT if port is None else int(port)
+    effective_port = None if port is None else int(port)
     reset_tok = bool(getattr(args, "reset_token", False) or getattr(args, "reset", False))
     demo = bool(getattr(args, "demo", False))
     jump_host = getattr(args, "jump_host", None)
+    bind_host = getattr(args, "bind", None)
+    local_only = bool(getattr(args, "local_only", False))
+    set_pw_flag = bool(getattr(args, "set_password", False))
     try:
+        if action == "passwd":
+            state_root = Path(data_dir).expanduser().resolve()
+            if getattr(args, "clear", False):
+                rec, auth_path = clear_custom_password(state_root)
+                _safe_print(f"已清除自定义密码，已切换回 8 位短配对码：{rec['short_code_display']}")
+                _safe_print(f"配置文件：{auth_path}（运行中的服务将自动热生效，无需重启）")
+            else:
+                _, auth_path = _prompt_and_set_password(
+                    state_root,
+                    from_stdin=bool(getattr(args, "password_stdin", False)),
+                )
+                _safe_print(f"已保存自定义密码（加盐 PBKDF2-SHA256 哈希，不存明文）：{auth_path}")
+                _safe_print("运行中的 SpiceOwl Server 将立即热生效，无需重启。")
+            if reset_tok:
+                ensure_server_token(state_root, reset=True)
+                _safe_print("已轮换 API Token（如后台服务正在运行，请重启以使旧会话立即失效）。")
+            return 0
         if action == "run":
+            if set_pw_flag:
+                _prompt_and_set_password(Path(data_dir).expanduser().resolve(), from_stdin=False)
             return run_server(
                 port=effective_port,
                 data_dir=data_dir,
                 reset_token=reset_tok,
                 demo=demo,
+                bind_host=bind_host,
+                local_only=local_only,
                 jump_host=jump_host,
             )
         if action == "start":
+            if set_pw_flag:
+                _prompt_and_set_password(Path(data_dir).expanduser().resolve(), from_stdin=False)
             res = start_server_daemon(
                 port=effective_port,
                 data_dir=data_dir,
                 reset_token=reset_tok,
                 demo=demo,
                 jump_host=jump_host,
+                bind_host=bind_host,
+                local_only=local_only,
             )
             if res.get("running"):
                 hostname, username = _local_identity()
@@ -897,10 +1119,13 @@ def main(argv: list[str] | None = None) -> int:
                         token=str(res["token"]),
                         token_path=Path(str(res["token_path"])),
                         data_dir=Path(str(res["data_dir"])),
-                        lan_ips=list(res.get("lan_ips") or detect_lan_ipv4()),
+                        lan_ips=list(res.get("lan_ips") or ([] if res.get("local_only") else detect_lan_ipv4())),
                         hostname=hostname,
                         username=username,
                         jump_host=res.get("jump_host"),
+                        short_code=res.get("short_code"),
+                        auth_mode=res.get("auth_mode"),
+                        bind_host=str(res.get("bind_host") or "0.0.0.0"),
                     )
                     status_note = "已在后台运行" if res.get("already_running") else "后台常驻已就绪"
                     tail_line = f"  {status_note} (PID {res['pid']})，日志：{res['log_path']}"
@@ -919,11 +1144,22 @@ def main(argv: list[str] | None = None) -> int:
             from spiceowl.remote_client import encode_connect_code
             state_root = Path(data_dir).expanduser().resolve()
             tok, tok_path, _ = ensure_server_token(state_root, reset=False)
+            auth_cfg, _, _ = ensure_auth_config(state_root, reset_short_code=False)
             _, rec_port = _read_server_markers(state_root)
-            code_port = int(port) if port is not None else (rec_port or DEFAULT_CONNECTOR_PORT)
-            resolved_jump = resolve_server_jump_host(state_root, explicit_jump=jump_host)
             hostname, username = _local_identity()
-            lan_ips = detect_lan_ipv4()
+            code_port = (
+                int(port)
+                if port is not None
+                else (rec_port or _read_multiuser_last_port(state_root) or derive_user_port(username))
+            )
+            resolved_jump = resolve_server_jump_host(state_root, explicit_jump=jump_host)
+            resolved_bind = (
+                resolve_server_bind_host(explicit_bind=bind_host, local_only=local_only)
+                if (bind_host is not None or local_only)
+                else (_read_server_bind_marker(state_root) or resolve_server_bind_host())
+            )
+            is_lo = _is_loopback_bind(resolved_bind)
+            lan_ips = [] if is_lo else detect_lan_ipv4()
             code = encode_connect_code(
                 name=hostname,
                 host=lan_ips[0] if lan_ips else hostname,
@@ -932,6 +1168,7 @@ def main(argv: list[str] | None = None) -> int:
                 port=code_port,
                 token=tok,
                 jump_host=resolved_jump,
+                local_only=is_lo,
             )
             persist_connect_code_files(state_root, token=tok, connect_code=code, token_path=tok_path)
             banner = format_startup_banner(
@@ -943,6 +1180,9 @@ def main(argv: list[str] | None = None) -> int:
                 hostname=hostname,
                 username=username,
                 jump_host=resolved_jump,
+                short_code=auth_cfg.get("short_code_display") if auth_cfg.get("mode") == "short_code" else None,
+                auth_mode=str(auth_cfg.get("mode") or "short_code"),
+                bind_host=resolved_bind,
             )
             try:
                 persist_connection_info_file(state_root, banner)
@@ -957,19 +1197,25 @@ def main(argv: list[str] | None = None) -> int:
                 _safe_print(info_path.read_text(encoding="utf-8", errors="replace").rstrip("\n"))
                 return 0
             tok, tok_path, _ = ensure_server_token(state_root, reset=False)
+            auth_cfg, _, _ = ensure_auth_config(state_root, reset_short_code=False)
             _, rec_port = _read_server_markers(state_root)
-            info_port = rec_port or DEFAULT_CONNECTOR_PORT
-            resolved_jump = resolve_server_jump_host(state_root)
             hostname, username = _local_identity()
+            info_port = rec_port or _read_multiuser_last_port(state_root) or derive_user_port(username)
+            resolved_jump = resolve_server_jump_host(state_root)
+            resolved_bind = _read_server_bind_marker(state_root) or resolve_server_bind_host()
+            is_lo = _is_loopback_bind(resolved_bind)
             banner = format_startup_banner(
                 port=info_port,
                 token=tok,
                 token_path=tok_path,
                 data_dir=state_root,
-                lan_ips=detect_lan_ipv4(),
+                lan_ips=[] if is_lo else detect_lan_ipv4(),
                 hostname=hostname,
                 username=username,
                 jump_host=resolved_jump,
+                short_code=auth_cfg.get("short_code_display") if auth_cfg.get("mode") == "short_code" else None,
+                auth_mode=str(auth_cfg.get("mode") or "short_code"),
+                bind_host=resolved_bind,
             )
             persist_connection_info_file(state_root, banner)
             _safe_print(banner)

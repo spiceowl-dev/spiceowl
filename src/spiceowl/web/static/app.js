@@ -532,8 +532,10 @@ const connectorState = {
   parsedCodeNote: '',
   remoteNameInput: '',
   remoteHostInput: '',
-  remotePortInput: '8765',
+  remotePortInput: '',
   remoteJumpInput: '',
+  remoteExpectedUser: '',
+  remoteOwnerUser: '',
   remoteHasSavedToken: false,
   remoteCtx: null,
   remoteCtxLoaded: false,
@@ -626,6 +628,39 @@ async function localBridgeApi(path, {method = 'GET', body = null} = {}) {
   return data;
 }
 
+const MULTIUSER_PORT_BASE = 18800;
+const MULTIUSER_PORT_SPAN = 9000;
+const _CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function deriveUserPortClient(username) {
+  const key = String(username || '').trim();
+  if (!key) return null;
+  const bytes = new TextEncoder().encode(key);
+  let crc = 0xFFFFFFFF;
+  for (let i = 0; i < bytes.length; i += 1) {
+    crc = _CRC32_TABLE[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
+  }
+  return MULTIUSER_PORT_BASE + (((crc ^ 0xFFFFFFFF) >>> 0) % MULTIUSER_PORT_SPAN);
+}
+
+function extractUserFromTarget(target) {
+  const s = String(target || '').trim();
+  const idx = s.lastIndexOf('@');
+  return idx > 0 ? s.slice(0, idx).trim() : '';
+}
+
+function isHeaderSafeToken(value) {
+  return Boolean(value) && value.length <= 256 && /^[\x21-\x7e]+$/.test(value);
+}
+
 function parseConnectCodeClient(raw) {
   const text = String(raw || '').trim().replace(/^['"]|['"]$/g, '');
   if (!text) return null;
@@ -705,9 +740,6 @@ async function loadRemoteConnectContext(force = false) {
     if (def && !connectorState.connectCodeInput) {
       if (!connectorState.remoteNameInput) connectorState.remoteNameInput = def.name || '';
       if (!connectorState.remoteHostInput) connectorState.remoteHostInput = def.ssh_target || def.url || '';
-      if (!connectorState.remotePortInput || connectorState.remotePortInput === '8765') {
-        connectorState.remotePortInput = String(def.remote_port || 8765);
-      }
       if (!connectorState.remoteJumpInput && (def.jump_host || ctx.last_jump_host)) {
         connectorState.remoteJumpInput = def.jump_host || ctx.last_jump_host || '';
       }
@@ -729,11 +761,12 @@ function selectRemoteProfileInDialog(profileName) {
   connectorState.parsedCodeNote = '';
   connectorState.remoteNameInput = prof.name || '';
   connectorState.remoteHostInput = prof.ssh_target || prof.url || '';
-  connectorState.remotePortInput = String(prof.remote_port || 8765);
+  connectorState.remotePortInput = '';
   connectorState.remoteJumpInput = prof.jump_host || connectorState.remoteCtx?.last_jump_host || '';
+  connectorState.remoteExpectedUser = extractUserFromTarget(prof.ssh_target || '');
   connectorState.remoteHasSavedToken = Boolean(prof.has_token);
   connectorState.serverTokenInput = '';
-  connectorState.serverUrlInput = prof.url || (prof.ssh_target ? `http://${prof.ssh_target.split('@').pop()}:${prof.remote_port || 8765}` : DEFAULT_CONNECTOR_BASE);
+  connectorState.serverUrlInput = prof.url || (prof.ssh_target && prof.remote_port ? `http://${prof.ssh_target.split('@').pop()}:${prof.remote_port}` : DEFAULT_CONNECTOR_BASE);
   connectorState.sshPrompt = null;
   connectorState.serverError = '';
   renderConnectorDialog();
@@ -750,13 +783,14 @@ async function applyConnectCodeInDialog(rawValue) {
   }
   connectorState.remoteNameInput = parsed.name || connectorState.remoteNameInput;
   connectorState.remoteHostInput = parsed.sshTarget || parsed.host || connectorState.remoteHostInput;
-  connectorState.remotePortInput = String(parsed.port || 8765);
+  connectorState.remotePortInput = parsed.port ? String(parsed.port) : '';
+  connectorState.remoteExpectedUser = parsed.user || extractUserFromTarget(parsed.sshTarget || '');
   if (parsed.token) {
     connectorState.serverTokenInput = parsed.token;
     connectorState.remoteHasSavedToken = false;
   }
   if (parsed.jumpHost) connectorState.remoteJumpInput = parsed.jumpHost;
-  connectorState.serverUrlInput = parsed.directUrl || `http://127.0.0.1:${parsed.port}`;
+  connectorState.serverUrlInput = parsed.directUrl || (parsed.port ? `http://127.0.0.1:${parsed.port}` : DEFAULT_CONNECTOR_BASE);
   connectorState.parsedCodeNote = `✓ 已自动识别：${parsed.name} (${parsed.host}:${parsed.port}${parsed.jumpHost ? ` · 跳板机 ${parsed.jumpHost}` : ''})`;
   if (hasLocalTunnelBridge()) {
     try {
@@ -1040,8 +1074,10 @@ async function connectRemoteViaBridge({
       else body.ssh_target = val;
     }
     if (String(remotePort || '').trim()) body.remote_port = Number(remotePort);
-    if (String(token || '').trim()) body.token = String(token).trim();
+    if (String(token || '')) body.secret = String(token);
     if (String(jumpHost || '').trim()) body.jump_host = String(jumpHost).trim();
+    const expUser = connectorState.remoteExpectedUser || extractUserFromTarget(sshTarget);
+    if (expUser) body.expected_user = expUser;
     if (connectorState.sshPrompt?.legacy_rsa) body.legacy_rsa = true;
     if (String(sshPassword || '')) {
       body.ssh_password = String(sshPassword);
@@ -1058,7 +1094,7 @@ async function connectRemoteViaBridge({
       return;
     }
     if (!res || !res.ok || !res.base_url || !res.token) {
-      throw new Error(res?.message || '连接远程服务器失败，请核对端口号与口令。');
+      throw new Error(res?.message || '连接远程服务器失败，请核对登录密码或配对码。');
     }
 
     connectorState.connected = true;
@@ -1070,6 +1106,7 @@ async function connectRemoteViaBridge({
     connectorState.version = res.version || '';
     connectorState.capabilities = res.capabilities && typeof res.capabilities === 'object' ? res.capabilities : null;
     connectorState.remoteProfileName = res.profile?.name || name || '';
+    connectorState.remoteOwnerUser = res.owner_user || '';
     connectorState.remoteAutoNotes = Array.isArray(res.auto_notes) ? res.auto_notes : [];
     connectorState.sshPrompt = null;
     connectorState.showRemoteSwitcher = false;
@@ -1110,7 +1147,7 @@ async function connectRemoteViaBridge({
   }
 }
 
-async function connectRemoteServerFromDialog(rawUrl, rawToken, remember = true) {
+async function connectRemoteServerFromDialog(rawUrl, rawToken, remember = true, expectedUser = '') {
   const urlCheck = normalizeRemoteServerUrl(rawUrl);
   connectorState.serverUrlInput = String(rawUrl || '').trim();
   connectorState.serverRemember = Boolean(remember);
@@ -1121,9 +1158,9 @@ async function connectRemoteServerFromDialog(rawUrl, rawToken, remember = true) 
     renderConnectorDialog();
     return;
   }
-  const tok = String(rawToken || '').trim();
-  if (!tok) {
-    connectorState.serverError = '请输入服务器启动时打印的登录口令（Token）。';
+  const secret = String(rawToken || '');
+  if (!secret.trim()) {
+    connectorState.serverError = '请输入登录密码、8 位短配对码（如 K7M9-P4QX）或 Token。';
     renderConnectorDialog();
     return;
   }
@@ -1131,33 +1168,39 @@ async function connectRemoteServerFromDialog(rawUrl, rawToken, remember = true) 
   connectorState.serverError = '';
   renderConnectorDialog();
   try {
+    const reqHeaders = {'Content-Type': 'application/json'};
+    if (isHeaderSafeToken(secret.trim())) {
+      reqHeaders['Authorization'] = `Bearer ${secret.trim()}`;
+      reqHeaders['X-SpiceOwl-Token'] = secret.trim();
+    }
+    const payload = {secret};
+    const expU = String(expectedUser || connectorState.remoteExpectedUser || '').trim();
+    if (expU) payload.expected_user = expU;
     const res = await fetch(`${urlCheck.baseUrl}/api/auth/verify`, {
       method: 'POST',
       mode: 'cors',
       credentials: 'omit',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${tok}`,
-        'X-SpiceOwl-Token': tok,
-      },
-      body: JSON.stringify({}),
+      headers: reqHeaders,
+      body: JSON.stringify(payload),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data.error?.message || `验证失败（HTTP ${res.status}），请核对服务器登录口令。`);
+      throw new Error(data.error?.message || `验证失败（HTTP ${res.status}），请核对登录密码或配对码。`);
     }
+    const sessionTok = data.session_token || secret.trim();
     connectorState.connected = true;
     connectorState.mode = 'remote_server';
     connectorState.baseUrl = urlCheck.baseUrl;
     connectorState.serverUrlInput = urlCheck.baseUrl;
-    connectorState.token = tok;
+    connectorState.token = sessionTok;
     connectorState.serverTokenInput = '';
+    connectorState.remoteOwnerUser = data.owner_user || '';
     connectorState.version = data.version || '';
     connectorState.capabilities = data.capabilities && typeof data.capabilities === 'object' ? data.capabilities : null;
     connectorState.phase = 'connected';
     connectorState.serverBusy = false;
     connectorState.serverError = '';
-    const record = JSON.stringify({baseUrl: urlCheck.baseUrl, token: tok, mode: 'remote_server'});
+    const record = JSON.stringify({baseUrl: urlCheck.baseUrl, token: sessionTok, mode: 'remote_server'});
     try {
       sessionStorage.setItem(CONNECTOR_STORAGE_KEY, record);
       if (remember) localStorage.setItem(CONNECTOR_REMEMBER_KEY, record);
@@ -1174,12 +1217,12 @@ async function connectRemoteServerFromDialog(rawUrl, rawToken, remember = true) 
       await refreshWizard();
     }
     render();
-    toast(`🟢 已连接到 SpiceOwl Server（${urlCheck.baseUrl}）！`);
+    toast(`🟢 已连接到 SpiceOwl Server（${data.owner_user ? `${data.owner_user} · ` : ''}${urlCheck.baseUrl}）！`);
   } catch (error) {
     connectorState.serverBusy = false;
     connectorState.serverError = error?.message === 'Failed to fetch'
-      ? `无法连接到 ${urlCheck.baseUrl}：请确认服务器已运行 spiceowl-server，且网络直通或已运行 ssh -N -L 端口转发。`
-      : (error?.message || '连接失败，请核对地址和登录口令。');
+      ? `无法连接到 ${urlCheck.baseUrl}：请确认服务器已运行 spiceowl-server，且网络直通或已建立 SSH 隧道。`
+      : (error?.message || '连接失败，请核对地址和登录密码。');
     renderConnectorDialog();
   }
 }
@@ -1191,28 +1234,28 @@ function renderServerLoginScreen() {
     <div class="server-login-eyebrow">SPICEOWL SERVER · 身份验证</div>
     <h1>登录你的仿真服务器</h1>
     <div class="server-login-origin">${escape(originLabel)}</div>
-    <p class="subtle-note">请输入在服务器终端运行 <code>spiceowl-server --port 8765</code> 时打印的登录口令（保存在服务器 <code>server.token</code>，重启不变）。</p>
+    <p class="subtle-note">请输入自定义密码、服务器启动时打印的 <strong>8 位短配对码</strong>（如 <code>K7M9-P4QX</code>，不区分大小写）或完整 Token。</p>
     <form id="server-login-form" class="server-login-form" autocomplete="off">
-      <label for="server-login-token">服务器登录口令（Token）</label>
-      <input id="server-login-token" name="token" type="password" required placeholder="粘贴 spw_... 登录口令" autocomplete="current-password" ${serverAuthState.busy ? 'disabled' : ''}>
-      <label class="server-login-check"><input id="server-login-remember" type="checkbox" checked> 在此浏览器记住登录口令（下次打开免重复输入）</label>
+      <label for="server-login-token">登录密码 / 8 位配对码</label>
+      <input id="server-login-token" name="token" type="password" required placeholder="输入自定义密码或 8 位短配对码（如 K7M9-P4QX）" autocomplete="current-password" ${serverAuthState.busy ? 'disabled' : ''}>
+      <label class="server-login-check"><input id="server-login-remember" type="checkbox" checked> 在此浏览器记住登录会话（仅存会话令牌，不保存明文密码）</label>
       ${errHtml}
       <div class="dialog-actions">
-        <button type="submit" class="button primary" ${serverAuthState.busy ? 'disabled' : ''}>${serverAuthState.busy ? '正在验证口令…' : '登录进入工作台'}</button>
+        <button type="submit" class="button primary" ${serverAuthState.busy ? 'disabled' : ''}>${serverAuthState.busy ? '正在验证身份…' : '登录进入工作台'}</button>
       </div>
     </form>
     <div class="server-login-hint">
-      <strong>提示：</strong>本页面由服务器直接提供，无需在个人电脑安装任何客户端软件。查看口令可在服务器终端运行 <code>cat ~/.local/state/spiceowl/server.token</code>。
+      <strong>提示：</strong>本页面由服务器直接提供，无需在个人电脑安装任何客户端软件。查看配对码运行 <code>spiceowl-server info</code>，设置自定义密码运行 <code>spiceowl-server passwd</code>。
     </div>
   </section>`;
 }
 
 async function submitSameOriginServerLogin(rawToken, remember = true) {
-  let tok = String(rawToken || '').trim();
-  const parsedCode = parseConnectCodeClient(tok);
-  if (parsedCode?.token) tok = parsedCode.token;
-  if (!tok) {
-    serverAuthState.error = '请输入登录口令（或粘贴服务端一键连接码 spwlink1_...）。';
+  let secret = String(rawToken || '');
+  const parsedCode = parseConnectCodeClient(secret.trim());
+  if (parsedCode?.token) secret = parsedCode.token;
+  if (!secret.trim()) {
+    serverAuthState.error = '请输入登录密码、8 位短配对码或一键连接码。';
     render();
     return;
   }
@@ -1220,20 +1263,24 @@ async function submitSameOriginServerLogin(rawToken, remember = true) {
   serverAuthState.error = '';
   render();
   try {
+    const reqHeaders = {'Content-Type': 'application/json'};
+    if (isHeaderSafeToken(secret.trim())) {
+      reqHeaders['Authorization'] = `Bearer ${secret.trim()}`;
+      reqHeaders['X-SpiceOwl-Token'] = secret.trim();
+    }
+    const payload = {secret};
+    if (parsedCode?.user) payload.expected_user = parsedCode.user;
     const res = await fetch('/api/auth/verify', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${tok}`,
-        'X-SpiceOwl-Token': tok,
-      },
-      body: JSON.stringify({}),
+      headers: reqHeaders,
+      body: JSON.stringify(payload),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data.error?.message || '登录口令无效，请核对服务器终端打印的口令。');
+      throw new Error(data.error?.message || '登录密码或配对码无效，请核对后重试。');
     }
-    saveServerToken(tok, remember);
+    const sessionTok = data.session_token || secret.trim();
+    saveServerToken(sessionTok, remember);
     serverAuthState.required = true;
     serverAuthState.authenticated = true;
     serverAuthState.busy = false;
@@ -1242,7 +1289,7 @@ async function submitSameOriginServerLogin(rawToken, remember = true) {
     wizardState.loaded = false;
     await refresh();
     render();
-    toast('🟢 已登录 SpiceOwl Server！');
+    toast(`🟢 已登录 SpiceOwl Server${data.owner_user ? `（${data.owner_user}）` : ''}！`);
   } catch (error) {
     serverAuthState.busy = false;
     serverAuthState.error = error?.message || '登录失败，请稍后重试。';
@@ -1280,14 +1327,19 @@ function renderRemoteConnectFormHtml({bridgeMode = false} = {}) {
     const savedPills = savedServers.length
       ? `<div class="remote-profile-pills"><span class="subtle-note">已记住的服务器：</span>${savedServers.map(s => {
           const active = s.name === connectorState.remoteNameInput;
-          return `<button type="button" class="remote-pill-btn ${active ? 'is-active' : ''}" data-action="remote-select-profile" data-id="${escapeAttr(s.name)}">${escape(s.name)} · :${escape(String(s.remote_port || 8765))}</button>`;
+          return `<button type="button" class="remote-pill-btn ${active ? 'is-active' : ''}" data-action="remote-select-profile" data-id="${escapeAttr(s.name)}">${escape(s.name)}</button>`;
         }).join('')}</div>`
       : '';
     const hostReady = Boolean(connectorState.remoteHostInput);
+    const inferredUser = connectorState.remoteExpectedUser || extractUserFromTarget(connectorState.remoteHostInput);
+    const derivedPort = deriveUserPortClient(inferredUser);
     const jumpLabel = connectorState.remoteJumpInput ? ` · 跳板机 ${connectorState.remoteJumpInput}` : ' · 自动判断直连/SSH';
+    const portHint = connectorState.remotePortInput
+      ? ` · 端口 :${connectorState.remotePortInput}`
+      : ' · 端口自动分配';
     const hostSummary = hostReady
-      ? `✓ 已自动配置：${connectorState.remoteHostInput}${jumpLabel}（点此修改）`
-      : '填写服务器主机与跳板机（首次填一次，后续自动记住）';
+      ? `✓ 已自动配置：${connectorState.remoteHostInput}${jumpLabel}${portHint}（点此修改）`
+      : '填写服务器地址与跳板机（只需填一次，端口自动分配无需手填）';
     const promptBox = connectorState.sshPrompt?.needs_password
       ? `<div class="remote-ssh-pass-box">
           <div class="remote-ssh-pass-title">🔐 ${escape(connectorState.sshPrompt.auth_target || '跳板机')} 需要 SSH 密码认证</div>
@@ -1297,33 +1349,23 @@ function renderRemoteConnectFormHtml({bridgeMode = false} = {}) {
         </div>`
       : '';
     const tokenPlaceholder = connectorState.remoteHasSavedToken && !connectorState.serverTokenInput
-      ? '已保存口令（留空沿用，或粘贴新 spw_...）'
-      : '粘贴 spw_... 口令';
+      ? '已保存登录会话（留空直接连，或输入密码 / 8 位配对码）'
+      : '输入自定义密码或 8 位短配对码（如 K7M9-P4QX）';
+    const portPlaceholder = derivedPort
+      ? `留空即可（自动按用户名分配 ${derivedPort}）`
+      : '留空即可（自动按用户名分配）';
     const hostOptions = sshAliases.map(a => `<option value="${escapeAttr(a.alias)}">${escape(a.alias)}${a.hostname ? ` (${escape(a.hostname)})` : ''}</option>`).join('');
     const jumpOptions = jumpSuggestions.map(j => `<option value="${escapeAttr(j)}"></option>`).join('');
 
     return `
       <div class="remote-connect-card">
-        <h3>⚡ 连接远程 EDA 服务器（全自动配置 · 免敲命令）</h3>
-        <p class="subtle-note">粘贴服务端打印的一行<strong>一键连接码</strong>，或直接输入<strong>端口号 + 口令</strong>（本机连接器将自动测直连、自动穿透跳板机并自动兼容旧版 <code>ssh-rsa</code>）。</p>
+        <h3>⚡ 连接远程 EDA 服务器（免填端口 · 自动穿透跳板机）</h3>
+        <p class="subtle-note">输入<strong>自定义密码</strong>或服务器终端打印的 <strong>8 位短配对码</strong>（如 <code>K7M9-P4QX</code>）即可连接——端口号按用户名自动匹配，无需手填，也支持直接粘贴一键连接码。</p>
         ${savedPills}
         <form id="remote-connect-form" data-bridge="1" class="server-login-form" autocomplete="off">
-          <div class="remote-code-label-row">
-            <label for="remote-connect-code">一键连接码（推荐 · 粘贴或导入 <code>server.token</code> 自动填好）</label>
-            <label class="remote-file-import-btn">导入文件<input id="remote-connect-code-file" type="file" accept=".token,.code,.txt,text/plain" hidden ${connectorState.serverBusy ? 'disabled' : ''}></label>
-          </div>
-          <input id="remote-connect-code" name="connect_code" type="text" value="${escapeAttr(connectorState.connectCodeInput || '')}" placeholder="粘贴 spwlink1_... 或点右侧导入 server.token / server.code" ${connectorState.serverBusy ? 'disabled' : ''}>
+          <label for="remote-server-token">登录密码 / 8 位短配对码</label>
+          <input id="remote-server-token" name="token" type="password" ${connectorState.remoteHasSavedToken ? '' : 'required'} value="${escapeAttr(connectorState.serverTokenInput || '')}" placeholder="${escapeAttr(tokenPlaceholder)}" ${connectorState.serverBusy ? 'disabled' : ''}>
           ${parsedNoteHtml}
-          <div class="remote-two-col">
-            <div>
-              <label for="remote-server-port">端口号</label>
-              <input id="remote-server-port" name="port" type="number" min="1" max="65535" required value="${escapeAttr(connectorState.remotePortInput || '8765')}" placeholder="18765" ${connectorState.serverBusy ? 'disabled' : ''}>
-            </div>
-            <div>
-              <label for="remote-server-token">登录口令（Token）</label>
-              <input id="remote-server-token" name="token" type="password" ${connectorState.remoteHasSavedToken ? '' : 'required'} value="${escapeAttr(connectorState.serverTokenInput || '')}" placeholder="${escapeAttr(tokenPlaceholder)}" ${connectorState.serverBusy ? 'disabled' : ''}>
-            </div>
-          </div>
           <details class="remote-autoconfig-details" ${hostReady ? '' : 'open'}>
             <summary>${escape(hostSummary)}</summary>
             <div class="remote-autoconfig-body">
@@ -1333,10 +1375,22 @@ function renderRemoteConnectFormHtml({bridgeMode = false} = {}) {
               <label for="remote-server-jump">跳板机（可选 · 自动记住并复用 ~/.ssh/config）</label>
               <input id="remote-server-jump" name="jump" type="text" list="remote-jump-list" value="${escapeAttr(connectorState.remoteJumpInput || '')}" placeholder="直连可留空；需要跳板机填 user@jump.example.internal" ${connectorState.serverBusy ? 'disabled' : ''}>
               <datalist id="remote-jump-list">${jumpOptions}</datalist>
+              <label for="remote-server-port">自定义端口号（可选 · 通常留空自动分配）</label>
+              <input id="remote-server-port" name="port" type="number" min="1" max="65535" value="${escapeAttr(connectorState.remotePortInput || '')}" placeholder="${escapeAttr(portPlaceholder)}" ${connectorState.serverBusy ? 'disabled' : ''}>
+            </div>
+          </details>
+          <details class="remote-autoconfig-details" ${connectorState.connectCodeInput ? 'open' : ''}>
+            <summary>或粘贴一键连接码 / 导入文件（可选）</summary>
+            <div class="remote-autoconfig-body">
+              <div class="remote-code-label-row">
+                <label for="remote-connect-code">一键连接码（粘贴或导入 <code>server.token</code> / <code>connection-info.txt</code>）</label>
+                <label class="remote-file-import-btn">导入文件<input id="remote-connect-code-file" type="file" accept=".token,.code,.txt,text/plain" hidden ${connectorState.serverBusy ? 'disabled' : ''}></label>
+              </div>
+              <input id="remote-connect-code" name="connect_code" type="text" value="${escapeAttr(connectorState.connectCodeInput || '')}" placeholder="粘贴 spwlink1_... 或点右侧导入文件" ${connectorState.serverBusy ? 'disabled' : ''}>
             </div>
           </details>
           ${promptBox}
-          <label class="server-login-check"><input id="remote-server-remember" type="checkbox" ${connectorState.serverRemember ? 'checked' : ''}> 记住此服务器与跳板机配置（下次只需输端口和口令）</label>
+          <label class="server-login-check"><input id="remote-server-remember" type="checkbox" ${connectorState.serverRemember ? 'checked' : ''}> 记住此服务器与登录会话（仅存会话令牌，不保存明文密码）</label>
           ${errHtml}
           <div class="dialog-actions">
             <button type="button" class="button secondary" data-action="connector-close">取消</button>
@@ -1354,13 +1408,13 @@ function renderRemoteConnectFormHtml({bridgeMode = false} = {}) {
     ? `<div class="remote-connect-legacy" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
         <div style="flex:1;min-width:220px">
           <div style="font-size:12.5px;font-weight:600;color:var(--ink)">⚡ 检测到本机隧道助手已就绪（<code>${escape(connectorState.localHelperBaseUrl || DEFAULT_CONNECTOR_BASE)}</code>）</div>
-          <p class="subtle-note" style="margin:3px 0 0">若服务器在机房跳板机后（不能直接访问内网 IP），点右侧启用即可在网页内自动打 SSH 隧道并读取已保存配置。</p>
+          <p class="subtle-note" style="margin:3px 0 0">启用后无需手动填端口，也不用手敲 SSH 命令，网页内自动穿透跳板机并按用户名自动匹配端口。</p>
         </div>
         <button type="button" class="button secondary" data-action="connector-authorize-tunnel">启用跳板机自动打洞</button>
       </div>`
     : `<details class="remote-connect-legacy">
         <summary>服务器在机房跳板机后、无法直接访问？启用本机隧道助手（可选）</summary>
-        <p class="subtle-note" style="margin-top:8px">直连或已在终端跑 <code>spiceowl open</code> 时无需安装任何本地程序；若希望纯网页一键穿透跳板机，可装一次轻量本机隧道助手。</p>
+        <p class="subtle-note" style="margin-top:8px">直连或已在终端跑 <code>spiceowl open</code> 时无需安装任何本地程序；若希望纯网页一键穿透跳板机且免填端口，可装一次轻量本机隧道助手。</p>
         <div class="dialog-actions">
           <a class="button secondary" href="${demoRepository}/archive/refs/heads/${escape(demoSource().branch)}.zip" target="_blank" rel="noopener noreferrer">下载安装包 (.zip)</a>
           <button type="button" class="button secondary" data-action="connector-wake-legacy">检测 / 唤起本机助手</button>
@@ -1369,8 +1423,8 @@ function renderRemoteConnectFormHtml({bridgeMode = false} = {}) {
   return `
     ${detectedBanner}
     <div class="remote-connect-card">
-      <h3>使用 Token / 一键连接码连接 SpiceOwl Server（个人电脑零下载）</h3>
-      <p class="subtle-note">粘贴或导入服务端生成的 <code>connection-info.txt</code> / <code>server.token</code> / <code>spwlink1_...</code>，或直接填写地址与 <code>spw_...</code> 口令：</p>
+      <h3>连接 SpiceOwl Server（个人电脑零下载）</h3>
+      <p class="subtle-note">输入服务器地址和<strong>自定义密码 / 8 位短配对码</strong>（或粘贴/导入 <code>connection-info.txt</code> / <code>spwlink1_...</code>）：</p>
       <form id="remote-connect-form" data-bridge="0" class="server-login-form" autocomplete="off">
         <div class="remote-code-label-row">
           <label for="remote-connect-code">一键连接码（可选 · 粘贴或导入 <code>connection-info.txt</code> / <code>server.token</code>）</label>
@@ -1378,18 +1432,18 @@ function renderRemoteConnectFormHtml({bridgeMode = false} = {}) {
         </div>
         <input id="remote-connect-code" name="connect_code" type="text" value="${escapeAttr(connectorState.connectCodeInput || '')}" placeholder="粘贴 spwlink1_... 或点右侧导入 connection-info.txt / server.token" ${connectorState.serverBusy ? 'disabled' : ''}>
         ${parsedNoteHtml}
-        <label for="remote-server-url">服务器地址（或本机端口号）</label>
-        <input id="remote-server-url" name="url" type="text" required value="${escapeAttr(connectorState.serverUrlInput || DEFAULT_CONNECTOR_BASE)}" placeholder="http://127.0.0.1:18765 或直接填端口号如 18765" ${connectorState.serverBusy ? 'disabled' : ''}>
-        <label for="remote-server-token">登录口令（Token）</label>
-        <input id="remote-server-token" name="token" type="password" required value="${escapeAttr(connectorState.serverTokenInput || '')}" placeholder="粘贴服务器打印的 spw_... 口令" ${connectorState.serverBusy ? 'disabled' : ''}>
-        <label class="server-login-check"><input id="remote-server-remember" type="checkbox" ${connectorState.serverRemember ? 'checked' : ''}> 在此浏览器记住服务器地址与口令</label>
+        <label for="remote-server-url">服务器地址</label>
+        <input id="remote-server-url" name="url" type="text" required value="${escapeAttr(connectorState.serverUrlInput || DEFAULT_CONNECTOR_BASE)}" placeholder="http://127.0.0.1:21234 或内网服务器地址" ${connectorState.serverBusy ? 'disabled' : ''}>
+        <label for="remote-server-token">登录密码 / 8 位配对码 / Token</label>
+        <input id="remote-server-token" name="token" type="password" required value="${escapeAttr(connectorState.serverTokenInput || '')}" placeholder="输入自定义密码或 8 位短配对码（如 K7M9-P4QX）" ${connectorState.serverBusy ? 'disabled' : ''}>
+        <label class="server-login-check"><input id="remote-server-remember" type="checkbox" ${connectorState.serverRemember ? 'checked' : ''}> 在此浏览器记住登录会话（仅存会话令牌，不存明文密码）</label>
         ${errHtml}
         <div class="dialog-actions">
           <button type="button" class="button secondary" data-action="connector-close">取消</button>
-          <button type="submit" class="button primary" ${connectorState.serverBusy ? 'disabled' : ''}>${connectorState.serverBusy ? '正在验证连接…' : '使用口令连接服务器'}</button>
+          <button type="submit" class="button primary" ${connectorState.serverBusy ? 'disabled' : ''}>${connectorState.serverBusy ? '正在验证连接…' : '登录并连接服务器'}</button>
         </div>
       </form>
-      <p class="subtle-note" style="margin-top:8px">💡 若已在终端执行 <code>spiceowl open</code>，浏览器会自动弹出并免输口令进入工作台。</p>
+      <p class="subtle-note" style="margin-top:8px">💡 若已在终端执行 <code>spiceowl open</code>，浏览器会自动弹出并免输密码进入工作台。</p>
     </div>
     ${helperSection}`;
 }
@@ -1404,8 +1458,9 @@ function renderConnectorDialog() {
   }
   if (connectorState.connected) {
     const isRemote = connectorState.mode === 'remote_server';
+    const ownerSuffix = connectorState.remoteOwnerUser ? ` · 用户 ${connectorState.remoteOwnerUser}` : '';
     const label = isRemote
-      ? `🟢 远程 SpiceOwl Server 已连接${connectorState.remoteProfileName ? ` (${connectorState.remoteProfileName})` : ''}`
+      ? `🟢 远程 SpiceOwl Server 已连接${connectorState.remoteProfileName ? ` (${connectorState.remoteProfileName}${ownerSuffix})` : (ownerSuffix ? ` (${connectorState.remoteOwnerUser})` : '')}`
       : '🟢 本机 SpiceOwl Connector 已连接';
     const desc = isRemote
       ? '当前网页已连上你的远程 SpiceOwl Server：可直接在网页管理本机与内网算力、提交 SSH/LSF/Slurm 仿真、查看波形切片与 24h 夜间值守记录。'
@@ -9859,7 +9914,7 @@ document.addEventListener('submit', async event => {
       const jumpInput = $('#remote-server-jump')?.value ?? connectorState.remoteJumpInput ?? '';
       const sshPassword = $('#remote-ssh-password')?.value || '';
       const deployKey = Boolean($('#remote-deploy-key')?.checked);
-      connectorState.remotePortInput = String(portInput || '8765');
+      connectorState.remotePortInput = String(portInput || '').trim();
       connectorState.remoteHostInput = String(hostInput || '');
       connectorState.remoteJumpInput = String(jumpInput || '');
       connectorState.serverTokenInput = String(tokenInput || '');
@@ -9884,7 +9939,7 @@ document.addEventListener('submit', async event => {
       if (!effectiveUrl.trim() && parsedCode.directUrl) effectiveUrl = parsedCode.directUrl;
       if (!effectiveTok.trim() && parsedCode.token) effectiveTok = parsedCode.token;
     }
-    await connectRemoteServerFromDialog(effectiveUrl, effectiveTok, remember);
+    await connectRemoteServerFromDialog(effectiveUrl, effectiveTok, remember, parsedCode?.user || '');
     return;
   }
   if (event.target.id !== 'diagnose-form') return;
