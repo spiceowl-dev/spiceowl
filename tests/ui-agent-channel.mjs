@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 
-const source = fs.readFileSync(new URL('../src/spiceowl/web/static/app.js', import.meta.url), 'utf8');
-const startup = source.lastIndexOf('try { await refresh(); render(); }');
+const STATIC_DIR = new URL('../src/spiceowl/web/static/', import.meta.url);
+const APP_SCRIPTS = ['app-core.js', 'app-direct.js', 'app-library.js', 'app-overview.js', 'app-agent.js', 'app.js'];
+const source = APP_SCRIPTS.map(f => fs.readFileSync(new URL(f, STATIC_DIR), 'utf8')).join('\n');
+const startup = source.lastIndexOf('(async () => {\ntry { await refresh(); render(); }');
 assert.ok(startup > 0);
 const handlers = {}, intervals = [], nodes = new Map(), requests = [], streams = [];
 let storageReads = 0, storageWrites = 0;

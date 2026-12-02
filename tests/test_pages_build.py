@@ -50,7 +50,7 @@ class PagesBuildTests(unittest.TestCase):
         self.assertFalse(directories[0].exists())
         self.assertEqual((result["run_count"], result["frame_count"]), (4, 13))
         self.assertEqual({p.name for p in self.output.iterdir()}, builder.OUTPUT_FILES)
-        self.assertEqual(len(builder.OUTPUT_FILES), 17 + len(builder.SHOWCASE_ASSETS))
+        self.assertEqual(len(builder.OUTPUT_FILES), 16 + len(builder.APP_SCRIPT_MODULES) + len(builder.SHOWCASE_ASSETS))
         self.assertEqual((self.output / "LICENSE.txt").read_bytes(), (ROOT / "LICENSE").read_bytes())
         text = (self.output / "demo-data.js").read_text()
         for forbidden in (str(Path.home()), str(ROOT), str(directories[0]), "ssh_target", "api_key", "remote_directory"):

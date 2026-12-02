@@ -1,12 +1,10 @@
 """Bounded loopback HTTP interface for synthetic runs and host connectivity."""
 
-from html import escape as html_escape
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from importlib.resources import files
 import json
 import re
 import secrets
-import socketserver
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -14,192 +12,24 @@ from urllib.parse import parse_qs, urlsplit
 from spiceowl import __version__
 from spiceowl._platform import IS_WINDOWS
 from spiceowl.domain.common import DomainError, require_id
-from spiceowl.web.showcase_assets import SHOWCASE_ASSETS
-
-
-class _LoopbackHTTPServer(ThreadingHTTPServer):
-    """Loopback HTTP server avoiding Windows SO_REUSEADDR conflicts and DNS stalls."""
-
-    # On POSIX, SO_REUSEADDR allows clean restart across TIME_WAIT. On Windows,
-    # SO_REUSEADDR has different semantics and can trigger WinError 10013 against
-    # exclusive bindings or Hyper-V/WinNAT excluded ports.
-    allow_reuse_address = not IS_WINDOWS
-    daemon_threads = True
-
-    def server_bind(self):
-        # Skip HTTPServer's socket.getfqdn('127.0.0.1'), which can stall several
-        # seconds on Windows DNS before the local Connector accepts requests.
-        socketserver.TCPServer.server_bind(self)
-        self.server_name = str(self.server_address[0])
-        self.server_port = self.server_address[1]
-
-
-def _unique(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise DomainError("Duplicate JSON keys are not allowed.")
-        result[key] = value
-    return result
-
-
-def _live_request(body):
-    if set(body) - {"operation", "args", "idempotency_key"} or not {"operation", "args"} <= set(body):
-        raise DomainError("Live control requires only operation, args and an optional idempotency_key.")
-    operation, args = body["operation"], body["args"]
-    if not isinstance(operation, str) or operation not in {"scan", "submit", "status", "collect", "watch", "unwatch"} or not isinstance(args, dict):
-        raise DomainError("Unsupported live simulation operation.")
-    expected = set() if operation == "scan" else {"configuration", "source_commit"}
-    if operation in {"status", "collect", "watch", "unwatch"}:
-        expected.add("run_id")
-    if set(args) - {"project_id"} != expected:
-        raise DomainError("Live control requires the exact project, configuration, commit and run identity for this operation.")
-    for field in ("project_id", "configuration", "run_id"):
-        if field in args and (not isinstance(args[field], str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,179}", args[field])):
-            raise DomainError("Invalid live simulation identity: " + field)
-    if "source_commit" in args and (not isinstance(args["source_commit"], str) or not re.fullmatch("[a-f0-9]{40}", args["source_commit"])):
-        raise DomainError("A full lowercase source commit is required.")
-    key = body.get("idempotency_key")
-    if "idempotency_key" in body and (operation not in {"submit", "collect"} or not isinstance(key, str) or not 8 <= len(key) <= 160 or not key.isprintable()):
-        raise DomainError("A stable printable key is accepted only for submit or collect.")
-    return operation, args, key
-
-
-DEFAULT_WEB_ORIGINS = frozenset({"https://spiceowl-dev.github.io", "https://chipdock-dev.github.io"})
-CONNECTOR_CAPABILITIES = {
-    "ssh_setup": True,
-    "ssh_import": True,
-    "embed": True,
-    "acp": True,
-    "mcp_server": True,
-    "chipdock_workbench": True,
-}
-_ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9._-]+(?::\d{1,5})?$")
-_HOST_HEADER_RE = re.compile(r"^(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9._-]+)(?::\d{1,5})?$")
-
-
-def _build_static_routes() -> dict[str, tuple[str, str]]:
-    routes: dict[str, tuple[str, str]] = {
-        "/": ("index.html", "text/html; charset=utf-8"),
-        "/app.js": ("app.js", "text/javascript; charset=utf-8"),
-        "/app.css": ("app.css", "text/css; charset=utf-8"),
-        "/owl.svg": ("owl.svg", "image/svg+xml"),
-        "/workflow.html": ("workflow.html", "text/html; charset=utf-8"),
-        "/workflow.js": ("workflow.js", "text/javascript; charset=utf-8"),
-        "/workflow.css": ("workflow.css", "text/css; charset=utf-8"),
-    }
-    for filename in (
-        "bootstrap-dut.publication.scs",
-        "bootstrap-tb.publication.scs",
-        "inverter-dut.publication.scs",
-        "bootstrap-evidence.publication.json",
-        "source-manifest.json",
-    ):
-        routes["/" + filename] = (
-            filename,
-            "application/json; charset=utf-8" if filename.endswith(".json") else "text/plain; charset=utf-8",
-        )
-    media_types = {
-        ".js": "text/javascript; charset=utf-8",
-        ".css": "text/css; charset=utf-8",
-        ".json": "application/json; charset=utf-8",
-        ".svg": "image/svg+xml",
-        ".webp": "image/webp",
-    }
-    for filename in SHOWCASE_ASSETS:
-        routes["/" + filename] = (filename, media_types["." + filename.rsplit(".", 1)[1]])
-    return routes
-
-
-_STATIC_ROUTES = _build_static_routes()
-_DISCOVERY_ENDPOINTS = {
-    "health": "GET /health",
-    "auth.verify": "POST /api/auth/verify",
-    "state": "GET /api/state",
-    "hosts.list": "GET /api/hosts",
-    "hosts.register": "POST /api/hosts",
-    "hosts.probe": "POST /api/hosts/{host_id}/probe",
-    "direct.runs.list": "GET /api/direct/runs",
-    "direct.runs.submit": "POST /api/direct/submit",
-    "direct.runs.inspect": "GET /api/direct/runs/{run_id}",
-    "direct.runs.waveforms": "GET /api/direct/runs/{run_id}/waveforms",
-    "direct.batches.list": "GET /api/direct/batches",
-    "watch.events": "GET /api/direct/watch-events",
-    "watch.policy": "GET /api/direct/watch-policy",
-}
-
-
-def _connect_page_html(target_origin: str, port: int, nonce: str) -> bytes:
-    """Render the 1-click local Connector authorization popup for the official web app."""
-    safe_origin = html_escape(target_origin, quote=True)
-    safe_nonce = html_escape(nonce, quote=True)
-    js_origin = json.dumps(target_origin)
-    js_nonce = json.dumps(nonce)
-    js_base = json.dumps(f"http://127.0.0.1:{port}")
-    body = f"""<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>授权 SpiceOwl 本机连接器</title>
-<style>
-body{{margin:0;padding:24px;font:14px/1.6 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#f4f5f0;color:#172e35}}
-.card{{max-width:460px;margin:16px auto;background:#fff;border:1px solid #d7dcd3;border-radius:10px;padding:22px;box-shadow:0 8px 24px rgba(23,46,53,.08)}}
-h1{{margin:0 0 8px;font-size:19px}}p{{margin:0 0 12px;color:#4a5d62}}
-code{{background:#eef2ee;padding:2px 6px;border-radius:4px;font-size:12px}}
-ul{{margin:8px 0 16px;padding-left:18px;color:#2f474d}}li{{margin-bottom:4px}}
-.actions{{display:flex;gap:10px;margin-top:16px}}
-button{{border:0;border-radius:6px;padding:10px 16px;font:600 14px/1 inherit;cursor:pointer}}
-.primary{{background:#1f6f54;color:#fff}}.secondary{{background:#eef2ee;color:#172e35}}
-.err{{color:#b42318;font-size:13px;min-height:18px}}
-</style>
-</head>
-<body>
-<div class="card">
-  <h1>🦉 授权网页连接本机 SpiceOwl Connector</h1>
-  <p>以下网页请求连接您本机后台运行的服务（<code>127.0.0.1:{port}</code>）：</p>
-  <p><strong>{safe_origin}</strong></p>
-  <ul>
-    <li>读取本机 <code>~/.ssh/config</code> 别名并校验远端 EDA 服务器</li>
-    <li>按您的操作提交 SSH / LSF / Slurm 仿真与流式读取远端大波形</li>
-    <li>连接本机已安装的 Codex / Gemini 等 ACP Agent 并接收夜间值守事件</li>
-  </ul>
-  <p style="font-size:12px">授权仅保存在当前浏览器标签页，关闭标签页或点击“断开连接”后立即失效。</p>
-  <div id="err" class="err"></div>
-  <div class="actions">
-    <button id="approve" class="primary" type="button">确认授权并回到网页</button>
-    <button id="cancel" class="secondary" type="button">取消</button>
-  </div>
-</div>
-<script>
-const targetOrigin = {js_origin};
-const nonce = {js_nonce};
-const baseUrl = {js_base};
-document.getElementById('cancel').onclick = () => {{ window.close(); }};
-document.getElementById('approve').onclick = async () => {{
-  const btn = document.getElementById('approve');
-  btn.disabled = true;
-  document.getElementById('err').textContent = '';
-  try {{
-    const res = await fetch('/connect/approve', {{
-      method: 'POST',
-      headers: {{'Content-Type': 'application/json'}},
-      body: JSON.stringify({{origin: targetOrigin, nonce}}),
-    }});
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error?.message || '授权失败');
-    if (window.opener) {{
-      window.opener.postMessage({{type: 'spiceowl.connector.authorized', token: data.token, baseUrl, version: data.version, capabilities: data.capabilities || null}}, targetOrigin);
-    }}
-    window.close();
-  }} catch (e) {{
-    btn.disabled = false;
-    document.getElementById('err').textContent = e.message || '授权失败';
-  }}
-}};
-</script>
-</body>
-</html>"""
-    return body.encode("utf-8")
+from spiceowl.web.payload_helpers import (
+    prepare_kwargs_from_payload as _prepare_kwargs_from_payload,
+    register_and_probe_diagnosed_host as _register_and_probe_diagnosed_host,
+)
+from spiceowl.web.static_routes import (
+    APP_SCRIPT_MODULES,
+    CONNECTOR_CAPABILITIES,
+    DEFAULT_WEB_ORIGINS,
+    _DISCOVERY_ENDPOINTS,
+    _HOST_HEADER_RE,
+    _ORIGIN_RE,
+    _STATIC_ROUTES,
+    _LoopbackHTTPServer,
+    _build_static_routes,
+    _connect_page_html,
+    _live_request,
+    _unique,
+)
 
 
 def make_server(controller, port=0, live_client_config=None, *, codex_executable=None,
@@ -291,68 +121,6 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
             "view_name": view_name,
             "source_origin": resolved_origin,
         })
-
-    def _prepare_kwargs_from_payload(payload: dict, *, allow_recheck: bool = False) -> tuple[dict, bool]:
-        allowed = {
-            "run_key", "netlist_text", "support_files", "host_id", "host_ids", "backend", "simulator",
-            "output_format", "expected_version", "pin_version", "cpus", "memory_gib",
-            "wall_seconds", "license_queue_seconds", "enforce_rlimit_as", "scheduler",
-            "include_dirs", "remote_python", "remote_root", "source_commit", "recovery_policy",
-            "remote_env",
-            "project_name", "library_name", "cell_name", "view_name",
-            "submission_group_id", "submission_label", "source_origin",
-        }
-        if allow_recheck:
-            allowed.add("recheck_resources")
-        if set(payload) - allowed or not {"run_key", "netlist_text"} <= set(payload):
-            label = "Direct submit" if allow_recheck else "Direct prepare"
-            raise DomainError(f"{label} requires run_key, netlist_text, and supported direct parameters only.")
-        recheck_resources = payload.get("recheck_resources", False)
-        if allow_recheck and type(recheck_resources) is not bool:
-            raise DomainError("recheck_resources must be boolean.")
-        cpus = payload.get("cpus", 1)
-        memory_gib = payload.get("memory_gib", 4.0)
-        wall_seconds = payload.get("wall_seconds", 3600)
-        lq_seconds = payload.get("license_queue_seconds", 120)
-        enforce_as = payload.get("enforce_rlimit_as", False)
-        if type(cpus) is not int or not 1 <= cpus <= 4096:
-            raise DomainError("cpus must be an integer between 1 and 4096.")
-        if isinstance(memory_gib, bool) or not isinstance(memory_gib, (int, float)) or not 0.0625 <= float(memory_gib) <= 16384:
-            raise DomainError("memory_gib must be a number between 0.0625 and 16384.")
-        limits = {
-            "cpu_count": cpus,
-            "memory_bytes": int(round(float(memory_gib) * 2**30)),
-            "wall_seconds": wall_seconds,
-            "license_queue_seconds": lq_seconds,
-            "enforce_rlimit_as": enforce_as,
-        }
-        return {
-            "run_key": payload["run_key"],
-            "netlist_text": payload["netlist_text"],
-            "support_files": payload.get("support_files"),
-            "host_id": payload.get("host_id"),
-            "host_ids": payload.get("host_ids"),
-            "backend": payload.get("backend", "ssh_direct"),
-            "simulator": payload.get("simulator", "spectre"),
-            "expected_version": payload.get("expected_version"),
-            "pin_version": payload.get("pin_version", True),
-            "limits": limits,
-            "scheduler": payload.get("scheduler"),
-            "output_format": payload.get("output_format", "psfascii"),
-            "include_dirs": payload.get("include_dirs"),
-            "remote_python": payload.get("remote_python", "/usr/bin/python3"),
-            "remote_root": payload.get("remote_root", ".spiceowl-runs"),
-            "remote_env": payload.get("remote_env"),
-            "source_commit": payload.get("source_commit"),
-            "recovery_policy": payload.get("recovery_policy"),
-            "project_name": payload.get("project_name"),
-            "library_name": payload.get("library_name"),
-            "cell_name": payload.get("cell_name"),
-            "view_name": payload.get("view_name"),
-            "submission_group_id": payload.get("submission_group_id"),
-            "submission_label": payload.get("submission_label"),
-            "source_origin": payload.get("source_origin"),
-        }, bool(recheck_resources)
 
     def record_ui_patch(kind: str, payload: dict) -> int:
         with agent_ui_lock:
@@ -483,48 +251,6 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
     supervisor_ref["supervisor"] = direct_supervisor
     direct_monitor = direct_supervisor.monitor
     direct_supervisor.resume()
-
-    def _register_and_probe_diagnosed_host(hosts, alias: str, diag: dict):
-        from spiceowl.onboarding_wizard import quick_register_eda_host
-        remote = diag.get("remote") or {}
-        r_host = remote.get("hostname")
-        r_user = remote.get("username")
-        if not r_host or not r_user:
-            return None, False, None
-        host_id = re.sub(r"[^A-Za-z0-9_-]", "-", alias).strip("-") or "eda-host"
-        if not host_id[0].isalnum():
-            host_id = "h-" + host_id
-        host_id = host_id[:96]
-        sim = "spectre" if remote.get("spectre") else ("ngspice" if remote.get("ngspice") else "spectre")
-        sim_exe = remote.get("spectre") or remote.get("ngspice") or None
-        try:
-            host, created = quick_register_eda_host(
-                hosts,
-                host_id=host_id,
-                label=f"EDA ({alias})",
-                ssh_target=alias,
-                expected_host=r_host,
-                expected_user=r_user,
-                simulator=sim,
-                simulator_executable=sim_exe,
-            )
-        except DomainError as exc:
-            if exc.code != "conflict":
-                raise
-            hosts.remove(host_id)
-            host, created = quick_register_eda_host(
-                hosts,
-                host_id=host_id,
-                label=f"EDA ({alias})",
-                ssh_target=alias,
-                expected_host=r_host,
-                expected_user=r_user,
-                simulator=sim,
-                simulator_executable=sim_exe,
-            )
-        probe_res = hosts.probe(host["host_id"])
-        host = hosts.inspect(host["host_id"])
-        return host, created, probe_res
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "SpiceOwl"

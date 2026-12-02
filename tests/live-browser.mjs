@@ -47,7 +47,10 @@ function codexEvent(method, params) {
   }
 }
 const requests = [], pageErrors = [], blocked = [], dialogs = [];
-const staticTypes = {'/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'],
+const staticTypes = {'/': ['index.html', 'text/html'],
+  '/app-core.js': ['app-core.js', 'text/javascript'], '/app-direct.js': ['app-direct.js', 'text/javascript'],
+  '/app-library.js': ['app-library.js', 'text/javascript'], '/app-overview.js': ['app-overview.js', 'text/javascript'],
+  '/app-agent.js': ['app-agent.js', 'text/javascript'], '/app.js': ['app.js', 'text/javascript'],
   '/app.css': ['app.css', 'text/css'], '/owl.svg': ['owl.svg', 'image/svg+xml']};
 const server = createServer(async (request, response) => {
   const url = new URL(request.url, 'http://fixture.invalid');

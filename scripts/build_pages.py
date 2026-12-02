@@ -17,6 +17,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from spiceowl.web.showcase_assets import SHOWCASE_ASSETS
+from spiceowl.web.static_routes import APP_SCRIPT_MODULES
 
 PUBLICATION_HASHES = {
     "bootstrap-dut.publication.scs": "808da690214b9e8ee1c0b2ce05c4dbf7eda69d6d71a198776d3cd5c53597b2c0",
@@ -25,7 +26,7 @@ PUBLICATION_HASHES = {
     "bootstrap-evidence.publication.json": "17b278721a52a292232a7ea1454ee335d382a6ed35124ad5b28a171939ff69b4",
     "source-manifest.json": "676a0cf396562560b9c343dd165dc427c8a212b300081b59c36d57d01fdc0a70",
 }
-ASSETS = ("index.html", "app.js", "app.css", "owl.svg", "demo.js",
+ASSETS = ("index.html", *APP_SCRIPT_MODULES, "app.css", "owl.svg", "demo.js",
           "workflow.html", "workflow.js", "workflow.css", *PUBLICATION_HASHES, *SHOWCASE_ASSETS)
 OUTPUT_FILES = frozenset((*ASSETS, "demo-data.js", "build.json", ".nojekyll", "LICENSE.txt"))
 REPOSITORY = "https://github.com/spiceowl-dev/spiceowl"
@@ -175,15 +176,17 @@ def build(output=None, *, commit="local", repository_url=REPOSITORY, build_date=
     policy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src http://127.0.0.1:8765 http://127.0.0.1:18765 http://127.0.0.1:28765 http://127.0.0.1:38765 http://127.0.0.1:48765 https:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src spiceowl:"
     index = index.replace('<meta charset="utf-8">', '<meta charset="utf-8">\n  <meta http-equiv="Content-Security-Policy" content="' + policy + '">', 1)
     cache_v = metadata["build_id"][:10]
-    for name in ("app.js", "app.css", "owl.svg"):
+    for name in (*APP_SCRIPT_MODULES, "app.css", "owl.svg"):
         index = index.replace('"/' + name + '"', '"./' + name + '"')
-    match = list(re.finditer(r'<script\b[^>]*\bsrc="(?:\./)?app\.js"[^>]*></script>', index))
+    first_script = APP_SCRIPT_MODULES[0]
+    match = list(re.finditer(rf'<script\b[^>]*\bsrc="(?:\./)?{re.escape(first_script)}"[^>]*></script>', index))
     if len(match) != 1 or "demo-data.js" in index or 'src="./demo.js"' in index:
-        raise ValueError("The local index must contain one app.js entry and no injected demo scripts.")
+        raise ValueError("The local index must contain the ordered app scripts and no injected demo scripts.")
     insertion = f'<script src="./demo-data.js?v={cache_v}"></script>\n  <script src="./demo.js?v={cache_v}"></script>\n  '
     index = index[:match[0].start()] + insertion + index[match[0].start():]
     index = index.replace('href="./app.css"', f'href="./app.css?v={cache_v}"', 1)
-    index = index.replace('src="./app.js"', f'src="./app.js?v={cache_v}"', 1)
+    for script_name in APP_SCRIPT_MODULES:
+        index = index.replace(f'src="./{script_name}"', f'src="./{script_name}?v={cache_v}"', 1)
     assets["index.html"] = index.encode("utf-8")
     assets["demo-data.js"] = ("window.__SPICEOWL_DEMO_DATA__=" + encoded(data).replace("<", "\\u003c") + ";\n").encode()
     assets["build.json"] = (json.dumps(metadata, indent=2) + "\n").encode()

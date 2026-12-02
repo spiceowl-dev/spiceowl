@@ -452,7 +452,11 @@ class PureCliInstallersAndPackagingTests(unittest.TestCase):
             self.assertNotIn("--allow-host-relocation", text)
             self.assertNotIn("--auto-resume-watch", text)
 
-        app_js = (ROOT / "src" / "spiceowl" / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        static_dir = ROOT / "src" / "spiceowl" / "web" / "static"
+        app_js = "\n".join(
+            (static_dir / name).read_text(encoding="utf-8")
+            for name in ("app-core.js", "app-direct.js", "app-library.js", "app-overview.js", "app-agent.js", "app.js")
+        )
         self.assertIn('data-cli-install-card="1"', app_js)
         self.assertIn('data-cli-quickstart="1"', app_js)
         self.assertIn("scripts/install-cli.sh", app_js)

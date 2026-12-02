@@ -67,7 +67,8 @@ async function inspectBuild(directory) {
   }
   await visit(directory);
   const expectedFiles = [
-    '.nojekyll', 'LICENSE.txt', 'app.css', 'app.js', 'build.json', 'demo-data.js', 'demo.js', 'index.html', 'owl.svg',
+    '.nojekyll', 'LICENSE.txt', 'app-agent.js', 'app-core.js', 'app-direct.js', 'app-library.js', 'app-overview.js',
+    'app.css', 'app.js', 'build.json', 'demo-data.js', 'demo.js', 'index.html', 'owl.svg',
     'workflow.html', 'workflow.js', 'workflow.css', 'bootstrap-dut.publication.scs', 'inverter-dut.publication.scs',
     'bootstrap-tb.publication.scs', 'bootstrap-evidence.publication.json', 'source-manifest.json',
     'demo-poster-01.webp', 'demo-poster-02.webp', 'demo-poster-03.webp', 'demo-poster-04a.webp', 'demo-poster-04b.webp',
