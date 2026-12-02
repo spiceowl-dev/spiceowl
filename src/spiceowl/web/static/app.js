@@ -262,7 +262,7 @@ document.addEventListener('change', event => {
   }
   if (event.target.id === 'codex-rec-confirm') {
     codexPanelState.recoveryConfirmed = event.target.checked;
-    if (!location.hash || location.hash === '#quickstart') render();
+    if (!location.hash || location.hash === '#hosts' || location.hash === '#quickstart') render();
     else renderCodexActivity();
   }
   if (event.target.matches('[data-host-select]')) {
@@ -373,7 +373,7 @@ document.addEventListener('click', async event => {
       codexPanelState.recoverySnapshot = await api('/api/codex/recovery');
       codexPanelState.recoveryConfirmed = false;
     } catch (error) { codexPanelState.error = error.message; toast(error.message); }
-    if (!location.hash || location.hash === '#quickstart') render();
+    if (!location.hash || location.hash === '#hosts' || location.hash === '#quickstart') render();
     else renderCodexActivity();
     return;
   }
@@ -554,7 +554,7 @@ document.addEventListener('click', async event => {
     if (approval) Object.assign(approval, {status: 'unknown', can_approve: false, can_deny: false});
   } finally {
     codexPanelState.busy = false;
-    if (!location.hash || location.hash === '#quickstart') render();
+    if (!location.hash || location.hash === '#hosts' || location.hash === '#quickstart') render();
     else renderCodexActivity();
   }
 });

@@ -1533,10 +1533,24 @@ function buildSimAgentContextSummary() {
 function directAgentSetupPanel(hostsList) {
   const pub = isPublicDemo();
   if (pub) {
+    const standbySourceBar = `
+      <div class="sim-source-bar" data-standalone-library-entry="true">
+        <div class="sim-source-meta">
+          <div class="sim-source-title">
+            <strong>📚 Library Manager · 选择电路项目或导入网表</strong>
+            <span class="chip">待连接</span>
+          </div>
+          <small>连接本机后可浏览 SSH 服务器上的 Virtuoso schematic / cds.lib 与网表，或导入本地项目文件夹。</small>
+        </div>
+        <div class="direct-actions" style="flex:none">
+          <button type="button" class="button secondary small" data-action="connector-open">连接本机后打开</button>
+        </div>
+      </div>`;
+
     const standbyAgentCard = `
       <section class="sim-agent-card" data-sim-agent-mode="standby" data-public-demo-info="direct">
         <div class="sim-card-head">
-          <h2>✧ Agent 仿真配置助手 <span class="chip">未连接本机</span></h2>
+          <h2>✧ AI 仿真助手 <span class="chip">未连接本机</span></h2>
           <div class="direct-actions">
             <button type="button" class="button primary small" data-action="connector-open">连接本机</button>
           </div>
@@ -1549,11 +1563,11 @@ function directAgentSetupPanel(hostsList) {
           </div>
         </div>
         <div class="sim-standby-empty">
-          <strong>连接本机连接器后即可使用 Agent 辅助仿真</strong>
-          <p>无需手填 API Key。连上本机连接器并授权 Codex 后，即可直接用自然语言查找远端电路库、修改参数、提交 Spectre/ngspice 仿真，并在完成后自动生成交互式 HTML 网页报告。</p>
+          <strong>连接本机连接器后即可使用 AI 仿真助手</strong>
+          <p>无需手填 API Key 或繁琐表单。连上本机连接器并授权 Codex / ACP Agent 后，直接用自然语言查找远端电路库、启动 Spectre/ngspice 仿真，并在完成后自动生成交互式 HTML 报告。</p>
           <div class="direct-actions" style="justify-content:center">
             <button type="button" class="button primary" data-action="connector-open">🔌 连接本机连接器</button>
-            <a class="button secondary" href="#quickstart">首页引导 →</a>
+            <a class="button secondary" href="#hosts">查看服务器与连接 →</a>
           </div>
         </div>
         <div class="codex-composer sim-ai-composer">
@@ -1567,77 +1581,11 @@ function directAgentSetupPanel(hostsList) {
         </div>
       </section>`;
 
-    const standbyConfigCard = `
-      <section class="sim-config-card">
-        <div class="sim-card-head">
-          <h2>▷ 仿真配置与一键启动</h2>
-          <span class="subtle-note">未连接本机连接器</span>
-        </div>
-        <div class="sim-source-bar" data-standalone-library-entry="true">
-          <div class="sim-source-meta">
-            <div class="sim-source-title">
-              <strong>📚 选择电路项目或导入网表</strong>
-              <span class="chip">待连接</span>
-            </div>
-            <small>连接本机后可浏览 SSH 服务器上的 Virtuoso schematic / cds.lib 与网表，或导入本地项目文件夹。</small>
-          </div>
-          <div class="direct-actions" style="flex:none">
-            <button type="button" class="button secondary small" data-action="connector-open">连接本机后打开</button>
-          </div>
-        </div>
-        <div class="direct-grid">
-          <label class="direct-wide">目标服务器
-            <select disabled>
-              <option value="">请先连接本机连接器</option>
-            </select>
-          </label>
-          <label>仿真器
-            <select disabled>
-              <option value="spectre" selected>Cadence Spectre</option>
-              <option value="ngspice">ngspice</option>
-            </select>
-          </label>
-          <label>任务名称
-            <input value="${escape(directDraft.run_key)}" disabled placeholder="sim-first-01">
-          </label>
-        </div>
-        <div class="direct-file-row" style="margin-top:10px">
-          <label>网表内容（input.scs · 连接后可从 Library Manager 导入或由左侧 Agent 填入）</label>
-        </div>
-        <textarea class="direct-netlist" disabled placeholder="连接本机连接器后，可从远端 Virtuoso schematic / 电路库导入网表，或让左侧 Agent 自动读取并配置仿真…"></textarea>
-        <div class="direct-actions" style="margin-top:12px">
-          <button type="button" class="button primary" data-action="connector-open">🔌 连接本机以启动仿真</button>
-          <a class="button secondary" href="#local">安装本机连接器</a>
-        </div>
-      </section>`;
-
-    return `<div class="sim-setup-grid">${standbyAgentCard}${standbyConfigCard}</div>`;
+    return `<div class="sim-setup-grid">${standbySourceBar}${standbyAgentCard}</div>`;
   }
 
-  const bestHostId = pickMostIdleHostId();
-  const bestLive = bestHostId ? hostLiveState.byId.get(bestHostId) : null;
-  const bestRes = bestLive?.ok ? bestLive.resources : hostsList.find(h => h.host_id === bestHostId)?.last_resources?.resources;
   const status = codexPanelState.status;
   const agentReady = Boolean(status?.connected);
-
-  const hostOptionLabel = h => {
-    const lv = hostLiveState.byId.get(h.host_id);
-    const r = lv?.ok ? lv.resources : h.last_resources?.resources;
-    const cpu = Number.isFinite(r?.cpu_busy_percent) ? `CPU ${r.cpu_busy_percent.toFixed(1)}%` : '';
-    const mem = Number.isFinite(r?.memory_available_bytes) ? `空闲 ${(r.memory_available_bytes / 2**30).toFixed(0)} GiB` : '';
-    const rec = h.host_id === bestHostId && cpu ? ' · 推荐' : '';
-    const extra = [cpu, mem].filter(Boolean).join(' · ');
-    return `${h.host_id}${extra ? `（${extra}${rec}）` : ''}`;
-  };
-
-  const schedBox = directDraft.backend === 'lsf'
-    ? `<div class="direct-sched-box"><strong>LSF 集群参数（bsub）</strong><div class="direct-grid"><label>Queue（必填）<input id="direct-queue" value="${escape(directDraft.queue)}" placeholder="analog_long" required></label><label>Project（可选）<input id="direct-project" value="${escape(directDraft.project)}" placeholder="adc_proj"></label><label class="direct-wide">Job group（可选）<input id="direct-job-group" value="${escape(directDraft.job_group)}" placeholder="/analog/sim"></label></div><div class="direct-check-row"><label><input id="direct-exclusive" type="checkbox" ${directDraft.exclusive ? 'checked' : ''}> 独占计算节点 (-x)</label></div></div>`
-    : directDraft.backend === 'slurm'
-    ? `<div class="direct-sched-box"><strong>Slurm 集群参数（sbatch）</strong><div class="direct-grid"><label>Partition（必填）<input id="direct-partition" value="${escape(directDraft.partition)}" placeholder="sim_compute" required></label><label>Account（可选）<input id="direct-account" value="${escape(directDraft.account)}" placeholder="analog_lab"></label><label class="direct-wide">QoS（可选）<input id="direct-qos" value="${escape(directDraft.qos)}" placeholder="normal"></label></div><div class="direct-check-row"><label><input id="direct-exclusive" type="checkbox" ${directDraft.exclusive ? 'checked' : ''}> 独占计算节点 (--exclusive)</label></div></div>`
-    : '';
-
-  const recBox = `<details class="host-form-details" ${directDraft.rec_enabled ? 'open' : ''}><summary>夜间有界自动恢复（OOM 扩内存 / License 退避重试）</summary><div class="direct-check-row"><label><input id="direct-rec-enabled" type="checkbox" ${directDraft.rec_enabled ? 'checked' : ''}> 启用有界自动恢复</label></div><div class="direct-grid"><label>最大恢复次数 (0–5)<input id="direct-rec-attempts" type="number" min="0" max="5" value="${escape(directDraft.rec_max_attempts)}" ${directDraft.rec_enabled ? '' : 'disabled'}></label><label>内存上限 (GiB)<input id="direct-rec-maxmem" type="number" min="1" max="16384" value="${escape(directDraft.rec_max_memory_gib)}" ${directDraft.rec_enabled ? '' : 'disabled'}></label><label>许可证退避 (秒)<input id="direct-rec-backoff" type="number" min="0" max="3600" value="${escape(directDraft.rec_license_backoff)}" ${directDraft.rec_enabled ? '' : 'disabled'}></label><label>时间预算 (分钟)<input id="direct-rec-elapsed" type="number" min="1" max="10080" value="${escape(directDraft.rec_max_elapsed_min)}" ${directDraft.rec_enabled ? '' : 'disabled'}></label></div><div class="direct-check-row"><label><input id="direct-rec-lic" type="checkbox" ${directDraft.rec_retry_license ? 'checked' : ''} ${directDraft.rec_enabled ? '' : 'disabled'}> License 退避重试</label><label><input id="direct-rec-oom" type="checkbox" ${directDraft.rec_retry_oom ? 'checked' : ''} ${directDraft.rec_enabled ? '' : 'disabled'}> OOM 自动内存翻倍</label><label><input id="direct-rec-relocate" type="checkbox" ${directDraft.rec_allow_relocate ? 'checked' : ''} ${directDraft.rec_enabled ? '' : 'disabled'}> 允许迁移空闲主机</label></div></details>`;
-
   const circuitGitManaged = isCircuitGitManagedEntry();
   const activeThread = codexPanelState.threads.find(item => item.id === codexPanelState.selectedThread);
   const hasChatMessages = Boolean((activeThread?.items || []).length || codexPanelState.pending);
@@ -1746,12 +1694,8 @@ function directAgentSetupPanel(hostsList) {
       </div>
     </section>`;
 
-  const bestBanner = bestHostId && Number.isFinite(bestRes?.cpu_busy_percent)
-    ? `<div class="sim-rec-host-bar"><span>💡 当前最空闲推荐节点：<strong>${escape(bestHostId)}</strong>（CPU ${bestRes.cpu_busy_percent.toFixed(1)}% · 可用内存 ${Number.isFinite(bestRes.memory_available_bytes) ? (bestRes.memory_available_bytes / 2**30).toFixed(0) + ' GiB' : '—'}）</span>${directDraft.host_id !== bestHostId ? `<button type="button" class="button secondary small" data-action="direct-pick-host" data-id="${escape(bestHostId)}">一键切到 ${escape(bestHostId)}</button>` : '<span>✓ 已选中</span>'}</div>`
-    : '';
-
   const launchBanner = directState.quickLaunchNote
-    ? `<div class="sim-launch-status"><strong>${escape(directState.quickLaunchNote)}</strong><div class="direct-actions"><a class="button primary small" href="#overview" data-open-direct-run="${escape(directState.selectedId || '')}">去仿真总览查看与控制 →</a><a class="button secondary small" href="#hosts">回服务器池看紫色资源条</a></div></div>`
+    ? `<div class="sim-launch-status"><strong>${escape(directState.quickLaunchNote)}</strong><div class="direct-actions"><a class="button primary small" href="#overview" data-open-direct-run="${escape(directState.selectedId || '')}">去仿真总览查看与控制 →</a><a class="button secondary small" href="#hosts">回服务器与连接看资源 →</a></div></div>`
     : directState.quickLaunchError
     ? `<div class="sim-launch-status err"><strong>启动未完成：</strong><span>${escape(directState.quickLaunchError)}</span></div>`
     : '';
@@ -1861,62 +1805,6 @@ function directAgentSetupPanel(hostsList) {
       ${!circuitGitManaged ? `<div style="margin-top:8px"><button type="button" class="button secondary small" data-action="direct-clear-support">清除已附带依赖</button></div>` : ''}
     </details>` : '') + maestroSummaryHtml;
 
-  const configCard = `
-    <section class="sim-config-card">
-      <div class="sim-card-head">
-        <h2>▷ 仿真配置与一键启动</h2>
-        <span class="subtle-note">${hostsList.length ? `已连接 ${hostsList.length} 台服务器` : '尚未连接服务器'}</span>
-      </div>
-      ${sourceBarHtml}
-      ${bestBanner}
-      <form id="direct-prepare-form">
-        <div class="direct-grid">
-          <label class="direct-wide">目标服务器
-            <select id="direct-host-id" ${!hostsList.length ? 'disabled' : ''}>
-              ${hostsList.length ? hostsList.map(h => `<option value="${escape(h.host_id)}" ${h.host_id === directDraft.host_id ? 'selected' : ''}>${escape(hostOptionLabel(h))}</option>`).join('') : '<option value="">请先在首页连接服务器</option>'}
-            </select>
-          </label>
-          <label>仿真器
-            <select id="direct-simulator">
-              <option value="spectre" ${directDraft.simulator === 'spectre' ? 'selected' : ''}>Cadence Spectre</option>
-              <option value="ngspice" ${directDraft.simulator === 'ngspice' ? 'selected' : ''}>ngspice</option>
-            </select>
-          </label>
-          <label>任务名称
-            <input id="direct-run-key" value="${escape(directDraft.run_key)}" required maxlength="128" pattern="[A-Za-z0-9][A-Za-z0-9_\\-]*" placeholder="sim-first-01">
-          </label>
-        </div>
-        <div class="direct-file-row" style="margin-top:10px">
-          <label for="direct-netlist">网表内容（${escape(simSourceState.fileName || 'input.scs')} · 可从 Library Manager 选择、粘贴或由左侧 Agent 填入）</label>
-        </div>
-        <textarea id="direct-netlist" class="direct-netlist" required placeholder="${circuitGitManaged ? '当前网表已由 CircuitGit 提供…' : '点上方「打开 Library Manager」浏览远端 Virtuoso schematic / 电路库或导入本地网表，也可直接粘贴…'}">${escape(directDraft.netlist_text)}</textarea>
-        ${supportFilesHtml}
-        <details class="host-form-details" style="margin-top:10px">
-          <summary>更多选项（执行后端 SSH/LSF/Slurm · CPU/内存/波形格式 · 远端环境与夜间恢复）</summary>
-          <div class="direct-grid" style="margin-top:8px">
-            <label>执行后端<select id="direct-backend"><option value="ssh_direct" ${directDraft.backend === 'ssh_direct' ? 'selected' : ''}>SSH 直连工作站</option><option value="lsf" ${directDraft.backend === 'lsf' ? 'selected' : ''}>LSF 集群 (bsub)</option><option value="slurm" ${directDraft.backend === 'slurm' ? 'selected' : ''}>Slurm 集群 (sbatch)</option></select></label>
-            <label>选机方式<select id="direct-target-mode"><option value="host" ${directDraft.target_mode === 'host' ? 'selected' : ''}>指定单台主机</option><option value="pool" ${directDraft.target_mode === 'pool' ? 'selected' : ''}>按资源自动推荐</option></select></label>
-            <label>CPU 核数<input id="direct-cpus" type="number" min="1" max="4096" value="${escape(directDraft.cpus)}" required></label>
-            <label>内存 (GiB)<input id="direct-memory" type="number" min="0.1" step="any" max="16384" value="${escape(directDraft.memory_gib)}" required></label>
-            <label>最大时长 (秒)<input id="direct-wall" type="number" min="10" max="604800" value="${escape(directDraft.wall_seconds)}" required></label>
-            <label>波形格式<select id="direct-format"><option value="psfbin" ${directDraft.output_format === 'psfbin' ? 'selected' : ''}>PSF Binary</option><option value="psfascii" ${directDraft.output_format === 'psfascii' ? 'selected' : ''}>PSF ASCII</option><option value="psfxl" ${directDraft.output_format === 'psfxl' ? 'selected' : ''}>PSFXL</option></select></label>
-            <label>远端 Python3 路径<input id="direct-python" value="${escape(directDraft.remote_python)}"></label>
-            <label>远端工作根目录<input id="direct-root" value="${escape(directDraft.remote_root)}" placeholder=".spiceowl-runs"></label>
-            <label>远端 Modules（选填）<input id="direct-env-modules" value="${escape(directDraft.env_modules)}" placeholder="cadence/spectre-23.1"></label>
-            <label>远端 Setup 脚本（选填）<input id="direct-env-scripts" value="${escape(directDraft.env_scripts)}" placeholder="/opt/cadence/env.sh"></label>
-            <label class="direct-wide">Include 目录（每行一个绝对路径，选填）<textarea id="direct-includes" rows="2" placeholder="/opt/pdk/models">${escape(directDraft.include_dirs)}</textarea></label>
-          </div>
-          ${schedBox}
-          ${recBox}
-        </details>
-        <div class="direct-actions" style="margin-top:12px">
-          <button type="button" class="button primary" data-action="direct-quick-launch" ${directState.busy || !hostsList.length ? 'disabled' : ''}>${directState.busy ? '正在准备并启动…' : '🚀 一键准备并启动仿真'}</button>
-          <button type="submit" class="button secondary" ${directState.busy || !hostsList.length ? 'disabled' : ''}>仅冻结计划 (Prepare)</button>
-        </div>
-      </form>
-      ${launchBanner}
-    </section>`;
-
-  return `<div class="sim-setup-grid">${agentCard}${configCard}</div>`;
+  return `<div class="sim-setup-grid">${sourceBarHtml}${supportFilesHtml}${launchBanner}${agentCard}</div>`;
 }
 

@@ -177,36 +177,28 @@ async function remotePages(page, report, label) {
 
 async function interactiveUnifiedWorkspace(page, report, label) {
   // 0. Streamlined 4-item sidebar matches live connected workspace
-  assert.equal(await page.locator('aside.sidebar nav[aria-label="Main navigation"] a[data-nav]').count(), 4,
-    'Sidebar must expose only the 4 streamlined workspace pages');
-  assert.equal(await page.locator('[data-nav="agents"], [data-nav="connections"], [data-nav="live"]').count(), 0,
+  assert.equal(await page.locator('aside.sidebar nav[aria-label="Main navigation"] a[data-nav]').count(), 3,
+    'Sidebar must expose only the 3 streamlined workspace pages');
+  assert.equal(await page.locator('[data-nav="quickstart"], [data-nav="agents"], [data-nav="connections"], [data-nav="live"]').count(), 0,
     'Removed legacy sidebar links must stay absent');
   await page.locator('#connector-trigger').waitFor({state: 'visible'});
 
-  // 1. Page 1 (#quickstart): 2 Agent cards, 1 SSH card, Next Step card
-  await page.locator('[data-nav="quickstart"]').click();
-  await page.locator('.home-shell').waitFor();
-  assert.equal(await page.locator('.home-agent-card').count(), 2, 'Expected 2 clean Agent connect cards');
+  // 1. Page 1 (#hosts): unified connection + servers + 4 KPI cards
+  await page.locator('[data-nav="hosts"]').click();
+  await page.locator('.unified-conn-panel').waitFor();
   await page.locator('[data-action="home-connect-codex"]').waitFor({state: 'visible'});
   await page.locator('[data-action="home-connect-ssh"]').waitFor({state: 'visible'});
-  await page.locator('.home-next-card').waitFor({state: 'visible'});
-  await noOverflow(page, report, `${label}-quickstart`);
-  if (label === 'desktop') await snapshot(page, report, `${label}-home`);
-
-  // 2. Page 2 (#hosts): same 4-KPI + standby card layout as connected server pool
-  await page.locator('[data-action="home-next-hosts"]').click();
-  await page.locator('[data-public-demo-info="hosts"]').waitFor();
   assert.equal(await page.locator('.pool-kpi-card').count(), 4, 'Expected unified 4 KPI cards on #hosts');
   await noOverflow(page, report, `${label}-hosts`);
   if (label === 'desktop') await snapshot(page, report, `${label}-hosts`);
 
-  // 3. Page 3 (#direct): unified 2-tab Agent-assisted simulation layout (setup + recovery)
+  // 2. Page 2 (#direct): simplified 2-tab AI + Night Watch layout (zero manual config form)
   await page.locator('[data-nav="direct"]').click();
   await page.locator('.direct-tabs').waitFor();
   assert.equal(await page.locator('.direct-tab').count(), 2, 'Expected unified 2 tabs on #direct');
   await page.locator('.sim-setup-grid').waitFor();
   await page.locator('.sim-agent-card').waitFor();
-  await page.locator('.sim-config-card').waitFor();
+  assert.equal(await page.locator('.sim-config-card').count(), 0, 'Manual sim config card must stay removed');
   await noOverflow(page, report, `${label}-direct-setup`);
   if (label === 'desktop') await snapshot(page, report, `${label}-direct-setup`);
 
@@ -214,14 +206,14 @@ async function interactiveUnifiedWorkspace(page, report, label) {
   await page.locator('[data-public-demo-info="direct-recovery"]').waitFor();
   await noOverflow(page, report, `${label}-direct-recovery`);
 
-  // 4. Page 4 (#overview): same 4-KPI + standby archive layout as connected overview
+  // 3. Page 3 (#overview): same 4-KPI + standby archive layout as connected overview
   await page.locator('[data-nav="overview"]').click();
   await page.locator('[data-public-demo-info="overview"]').waitFor();
   assert.equal(await page.locator('.stat-card').count(), 4, 'Expected unified 4 KPI cards on #overview');
   await noOverflow(page, report, `${label}-overview-unified`);
   if (label === 'desktop') await snapshot(page, report, `${label}-overview-unified`);
 
-  report.checks.push(`${label}: unified 4-page workspace matches connected shell with zero overflow`);
+  report.checks.push(`${label}: unified 3-page workspace matches connected shell with zero overflow`);
 }
 
 async function exercise(page, origin, report, label) {

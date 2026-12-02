@@ -152,7 +152,8 @@ class OnboardingWizardCliAndWebTests(unittest.TestCase):
 
                 with urlopen(f"{base}/", timeout=5) as resp:
                     index_html = resp.read().decode("utf-8")
-                self.assertIn('data-nav="quickstart"', index_html)
+                self.assertIn('data-nav="hosts"', index_html)
+                self.assertIn('服务器与连接', index_html)
 
                 with urlopen(f"{base}/api/state", timeout=5) as resp:
                     token = json.loads(resp.read().decode("utf-8"))["csrf_token"]

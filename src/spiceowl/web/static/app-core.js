@@ -1954,7 +1954,7 @@ async function refreshWizard() {
   } finally {
     wizardState.loaded = true;
     wizardState.loading = false;
-    if (!location.hash || location.hash === '#quickstart') render();
+    if (!location.hash || location.hash === '#hosts' || location.hash === '#quickstart') render();
   }
 }
 
@@ -1968,7 +1968,7 @@ function applySshAliasToDraft(aliasObj) {
   if (aliasObj.user) wizardDraft.expected_user = aliasObj.user;
 }
 
-function quickstartPage() {
+function renderUnifiedConnectionStrip() {
   const pub = isPublicDemo();
   const isRemoteServerView = !pub && (state?.server_mode === true || connectorState.mode === 'remote_server');
   const codexConnected = !pub && Boolean(codexPanelState.status?.connected);
@@ -1991,119 +1991,99 @@ function quickstartPage() {
   const totalVerifiedHosts = Math.max(verifiedAliasCount, verifiedHosts.length);
 
   const codexNeedsRecovery = !pub && Boolean(codexPanelState.status?.recovery_required);
-  const codexStatusTag = codexConnected
-    ? '<span class="home-status-tag ready">● 已连接</span>'
-    : codexNeedsRecovery
-    ? '<span class="home-status-tag amber">● 上次会话中断待解锁</span>'
-    : pub
-    ? '<span class="home-status-tag">网页一键授权</span>'
-    : '<span class="home-status-tag">待连接</span>';
-
   const agentLabel = activeAgentLabel();
   const selBackendId = effectiveAgentBackendId();
   const selBackendMeta = agentBackendMeta(selBackendId);
   const isMcpMode = !pub && codexPanelState.connectMode === 'mcp';
-  const homeBackendPicker = (!pub && !codexNeedsRecovery && codexPanelState.backends.length > 0 && (!codexConnected || isMcpMode))
-    ? `<div class="home-agent-picker"><select id="home-agent-backend" aria-label="选择本机 AI Agent" ${codexPanelState.busy || codexPanelState.mcpBusy ? 'disabled' : ''}>${renderAgentBackendOptions(selBackendId)}</select>${renderAgentProtocolToggle()}${!isMcpMode && selBackendMeta && !selBackendMeta.installed && selBackendMeta.install_hint ? `<small class="subtle-note">未检测到本机 CLI，可先安装：<code>${escape(selBackendMeta.install_hint)}</code></small>` : ''}</div>`
-    : (!pub && codexConnected && !codexNeedsRecovery ? renderAgentProtocolToggle() : '');
-
   const recSnap = codexNeedsRecovery ? codexPanelState.recoverySnapshot : null;
   const recTools = (recSnap?.unresolved_approvals || []).map(a => a?.params?.tool || a?.method).filter(Boolean);
-  const codexBtn = isMcpMode
-    ? renderMcpModePanel({compact: true})
-    : codexConnected
-    ? '<a class="button primary" href="#direct">打开 Agent 仿真助手 →</a>'
-    : codexNeedsRecovery
-    ? `<div class="home-recovery-box">${recSnap
-        ? `<p class="subtle-note">挂起记录：${recTools.length ? `未完成审批 <code>${escape(recTools.join(', '))}</code>` : `受影响请求 ${recSnap.interrupted_requests.length} 条`}（未自动重放）。</p>${recSnap.has_possible_side_effects ? `<label class="direct-check-row" style="margin:6px 0"><input id="codex-rec-confirm" type="checkbox" ${codexPanelState.recoveryConfirmed ? 'checked' : ''}> 我已核对远端无重复任务，确认归档旧会话</label>` : ''}<button type="button" class="button primary" data-action="codex-reconcile" data-reconnect="1" ${codexPanelState.busy || (recSnap.has_possible_side_effects && !codexPanelState.recoveryConfirmed) ? 'disabled' : ''}>归档旧会话并重新连接</button>`
-        : `<button type="button" class="button primary" data-action="codex-inspect-recovery" ${codexPanelState.busy ? 'disabled' : ''}>检查中断详情并解锁</button>`}</div>`
-    : `<button type="button" class="button primary" data-action="home-connect-codex" ${codexPanelState.busy ? 'disabled' : ''}>${codexPanelState.busy ? `正在连接 ${escape(agentLabel)}…` : `一键连接 ${escape(agentLabel)}`}</button>`;
-
   const isEmbeddedCircuitGit = isCircuitGitEmbedded() || (!pub && state.agent_channel?.mode === 'embedded_in_circuitgit');
 
-  const agentSection = isRemoteServerView ? `
-    <section class="home-section" aria-label="服务端守夜与外部 Agent 接入">
-      <div class="home-section-head">
-        <h2><span class="home-step-num">1</span> 服务端夜间守夜与 AI Agent 接入</h2>
-        <span class="home-status-tag ready">● L1 确定性守夜 24h 在线（合盖不断）</span>
-      </div>
-      <div class="home-agent-grid">
-        <article class="home-agent-card featured is-connected">
-          <div>
-            <div class="home-agent-top"><span class="home-agent-icon" aria-hidden="true">☾</span><span class="home-status-tag ready">● 服务端常驻</span></div>
-            <h3>夜间自治守夜（无需联网）</h3>
-            <p>当前 SpiceOwl Server 常驻在 EDA 算力机上：电脑合盖后照常盯守队列，遇 OOM 自动扩容重提、FlexLM 退避并自动回收波形。</p>
-          </div>
-          <a class="button primary" href="#direct">进入仿真与夜间值守 →</a>
-        </article>
-        <article class="home-agent-card">
-          <div>
-            <div class="home-agent-top"><span class="home-agent-icon" aria-hidden="true">✧</span><span class="home-status-tag">复用个人订阅</span></div>
-            <h3>本机 Codex / Claude 接入</h3>
-            <p>算力机保持离线安全；在你个人电脑的 Codex / Claude Code 中用轻量命令 <code>spiceowl remote api GET /api/direct/runs</code> 即可按标准 API 读取状态并复用订阅。</p>
-          </div>
-          <a class="button secondary" href="#overview">查看仿真总览与报告 →</a>
-        </article>
-      </div>
-    </section>` : isEmbeddedCircuitGit ? `
-    <section class="home-section" aria-label="ChipDock 统一 AI 助手" data-agent-channel="circuitgit" data-agent-mode="embedded_in_circuitgit">
-      <div class="home-section-head">
-        <h2><span class="home-step-num">1</span> ChipDock 统一 AI 助手</h2>
-        <span class="home-status-tag ready">● 单一 AI 通道 · 不重复启动第二个 Agent</span>
-      </div>
-      <div class="home-agent-grid">
-        <article class="home-agent-card featured is-connected">
-          <div>
-            <div class="home-agent-top"><span class="home-agent-icon" aria-hidden="true">◉</span><span class="home-status-tag ready">● 由 ChipDock 统一承载</span></div>
-            <h3>ChipDock 统一 AI（ACP / MCP）</h3>
-            <p>所有 AI 对话（Codex · Claude · Gemini · DeepSeek · Cursor · OpenCode · Kimi）与仿真工具调用均通过 ChipDock 唯一 AI 窗口与统一 MCP 入口完成，SpiceOwl 专注算力池、仿真执行、波形与夜间守夜。</p>
-          </div>
-          <div class="direct-actions">
-            ${isCircuitGitEmbedded()
-              ? '<button type="button" class="button primary" data-action="circuitgit-ask-agent" data-prompt="请结合当前 SpiceOwl 仿真上下文，协助我检查服务器池、配置并提交仿真。">✧ 在 ChipDock AI 中继续</button>'
-              : `<a class="button primary" href="${circuitGitEntry}" target="_blank" rel="noopener noreferrer">前往 ChipDock ↗</a>`}
-            <a class="button secondary" href="#direct">进入仿真与夜间值守 →</a>
-          </div>
-        </article>
-      </div>
-    </section>` : `
-    <section class="home-section" aria-label="连接 AI Agent">
-      <div class="home-section-head">
-        <h2><span class="home-step-num">1</span> 连接你的 AI Agent</h2>
-        <span class="home-status-tag ${codexConnected ? 'ready' : ''}">${codexConnected ? `● ${escape(agentLabel)} 已就绪，可接收夜间异常交接` : codexNeedsRecovery ? '上次重启/断线有未决请求，先归档解锁即可恢复连接' : '支持 Codex 原生与 Gemini / Claude / Kimi 等 ACP Agent，复用本机订阅'}</span>
-      </div>
-      <div class="home-agent-grid">
-        <article class="home-agent-card featured ${codexConnected ? 'is-connected' : ''}">
-          <div>
-            <div class="home-agent-top"><span class="home-agent-icon" aria-hidden="true">✧</span>${codexStatusTag}</div>
-            <h3>${escape(pub ? 'Codex / Gemini (ACP)' : agentLabel)}</h3>
-            <p>${codexNeedsRecovery ? '上次连接器重启或断线时有一条未完成的 Agent 请求被安全挂起（防止自动重放），归档解锁后即可重新连接。' : '直接复用本机已登录的 Codex 或 ACP Agent（Gemini、Claude Code、Kimi、OpenCode 等），零 API Key 手填并自动挂载 SpiceOwl 仿真工具。'}</p>
-            ${homeBackendPicker}
-          </div>
-          ${codexBtn}
-        </article>
-        <article class="home-agent-card">
-          <div>
-            <div class="home-agent-top"><span class="home-agent-icon" aria-hidden="true">◉</span><span class="home-status-tag">协同模式</span></div>
-            <h3>ChipDock</h3>
-            <p>与原理图和 Git 共用同一条 Agent 对话窗口，不重复启动第二个助手。</p>
-          </div>
-          <a class="button secondary" href="${circuitGitEntry}" target="_blank" rel="noopener noreferrer">前往 ChipDock ↗</a>
-        </article>
-      </div>
-    </section>`;
-
-  let serverInner = '';
-  if (pub) {
-    serverInner = `
-      <div class="home-server-row">
-        <div class="home-server-copy">
-          <h3>连接你的 EDA 仿真服务器</h3>
-          <p>无需手写配置文件或复杂表单。连上本机连接器后，已有 SSH 别名点一下即通；新服务器在向导里只需填地址和用户名。</p>
+  let agentBar = '';
+  if (isEmbeddedCircuitGit) {
+    agentBar = `
+      <div class="unified-agent-bar" data-agent-channel="circuitgit" data-agent-mode="embedded_in_circuitgit">
+        <div class="unified-agent-meta">
+          <strong>◉ ChipDock 统一 AI</strong>
+          <span class="home-status-tag ready">● 共用 ChipDock 对话</span>
         </div>
         <div class="direct-actions">
-          <button type="button" class="button primary" data-action="home-connect-ssh">一键识别我的 SSH 服务器</button>
-          <button type="button" class="button secondary" data-action="open-ssh-setup-wizard">新增服务器向导 ↗</button>
+          ${isCircuitGitEmbedded()
+            ? '<button type="button" class="button primary small" data-action="circuitgit-ask-agent" data-prompt="请结合当前 SpiceOwl 服务器池与仿真状态协助分析。">✧ 在 ChipDock AI 中继续</button>'
+            : `<a class="button secondary small" href="${circuitGitEntry}">打开 ChipDock</a>`}
+          <a class="button secondary small" href="#direct">夜间值守 →</a>
+        </div>
+      </div>`;
+  } else if (isRemoteServerView) {
+    agentBar = `
+      <div class="unified-agent-bar">
+        <div class="unified-agent-meta">
+          <strong>☾ 服务端常驻守夜</strong>
+          <span class="home-status-tag ready">● L1 确定性守夜 24h 在线</span>
+        </div>
+        <div class="direct-actions">
+          <a class="button secondary small" href="#direct">进入夜间值守 →</a>
+          <a class="button secondary small" href="#overview">仿真总览 →</a>
+        </div>
+      </div>`;
+  } else if (pub) {
+    agentBar = `
+      <div class="unified-agent-bar">
+        <div class="unified-agent-meta">
+          <strong>✧ AI Agent 与本机连接器</strong>
+          <span class="home-status-tag">未连接本机</span>
+        </div>
+        <div class="direct-actions">
+          <button type="button" class="button primary small" data-action="home-connect-codex">一键连接本机连接器</button>
+          <a class="button secondary small" href="${circuitGitEntry}" target="_blank" rel="noopener noreferrer">ChipDock ↗</a>
+        </div>
+      </div>`;
+  } else {
+    const picker = (!codexNeedsRecovery && codexPanelState.backends.length > 0 && (!codexConnected || isMcpMode))
+      ? `<select id="home-agent-backend" aria-label="选择本机 AI Agent" ${codexPanelState.busy || codexPanelState.mcpBusy ? 'disabled' : ''}>${renderAgentBackendOptions(selBackendId)}</select>`
+      : '';
+    const statusTag = codexConnected
+      ? `<span class="home-status-tag ready">● ${escape(agentLabel)} 已连接</span>`
+      : codexNeedsRecovery
+      ? '<span class="home-status-tag amber">● 上次会话中断待解锁</span>'
+      : '<span class="home-status-tag">待连接</span>';
+    const actionBtn = isMcpMode
+      ? renderMcpModePanel({compact: true})
+      : codexConnected
+      ? '<a class="button secondary small" href="#direct">打开 AI 与值守 →</a>'
+      : codexNeedsRecovery
+      ? `<div class="home-recovery-box">${recSnap
+          ? `<p class="subtle-note">挂起记录：${recTools.length ? `未完成审批 <code>${escape(recTools.join(', '))}</code>` : `受影响请求 ${recSnap.interrupted_requests.length} 条`}（未自动重放）。</p>${recSnap.has_possible_side_effects ? `<label class="direct-check-row" style="margin:6px 0"><input id="codex-rec-confirm" type="checkbox" ${codexPanelState.recoveryConfirmed ? 'checked' : ''}> 我已核对远端无重复任务，确认归档旧会话</label>` : ''}<button type="button" class="button primary small" data-action="codex-reconcile" data-reconnect="1" ${codexPanelState.busy || (recSnap.has_possible_side_effects && !codexPanelState.recoveryConfirmed) ? 'disabled' : ''}>归档旧会话并重新连接</button>`
+          : `<button type="button" class="button primary small" data-action="codex-inspect-recovery" ${codexPanelState.busy ? 'disabled' : ''}>检查中断详情并解锁</button>`}</div>`
+      : `<button type="button" class="button primary small" data-action="home-connect-codex" ${codexPanelState.busy ? 'disabled' : ''}>${codexPanelState.busy ? `正在连接 ${escape(agentLabel)}…` : `连接 ${escape(agentLabel)}`}</button>`;
+    agentBar = `
+      <div class="unified-agent-bar">
+        <div class="unified-agent-meta">
+          <strong>✧ AI Agent</strong>
+          ${statusTag}
+          ${!isMcpMode && !codexConnected && !codexNeedsRecovery && selBackendMeta && !selBackendMeta.installed && selBackendMeta.install_hint ? `<small class="subtle-note">安装：<code>${escape(selBackendMeta.install_hint)}</code></small>` : ''}
+        </div>
+        <div class="direct-actions" style="flex-wrap:wrap;align-items:center">
+          ${picker}
+          ${!codexNeedsRecovery ? renderAgentProtocolToggle() : ''}
+          ${actionBtn}
+        </div>
+      </div>`;
+  }
+
+  let sshStrip = '';
+  if (pub) {
+    sshStrip = `
+      <div class="unified-ssh-bar">
+        <div class="unified-ssh-head">
+          <div>
+            <strong>EDA 服务器连接</strong>
+            <small class="subtle-note">连接本机 SpiceOwl Connector 后，已有 ~/.ssh/config 别名点一下即通，零密钥上云。</small>
+          </div>
+          <div class="direct-actions">
+            <button type="button" class="button primary small" data-action="home-connect-ssh">一键识别我的 SSH 服务器</button>
+            <button type="button" class="button secondary small" data-action="open-ssh-setup-wizard">+ 新增服务器 ↗</button>
+          </div>
         </div>
       </div>`;
   } else {
@@ -2137,101 +2117,49 @@ function quickstartPage() {
     const localHostChips = localVerifiedHosts.map(h => {
       const toolKinds = (h.tools || []).map(t => t.kind).filter(Boolean);
       const toolText = toolKinds.length ? `本机直跑 · ${toolKinds.join('/')}` : '本机直跑 · 零 SSH';
-      return `<a class="home-alias-btn verified" href="#direct" title="当前服务端所在算力机已自动纳管，点击直接进入仿真"><span>✓ ${escape(h.label || h.host_id)}</span><small>${escape(toolText)}</small></a>`;
+      return `<span class="home-alias-btn verified"><span>✓ ${escape(h.label || h.host_id)}</span><small>${escape(toolText)}</small></span>`;
     }).join('');
     const hasAnyReady = aliases.length > 0 || localVerifiedHosts.length > 0;
-    serverInner = wizardState.loading && !wizardState.loaded && !hasAnyReady
-      ? `<div class="home-server-row"><div class="home-server-copy"><h3>正在识别 EDA 仿真服务器…</h3><p>正在读取当前算力机与已保存的服务器列表。</p></div></div>`
-      : hasAnyReady
-      ? `
-      <div class="home-server-row">
-        <div class="home-server-copy">
-          <h3>${totalVerifiedHosts ? `已就绪 ${totalVerifiedHosts} 台 EDA 服务器` : `已发现 ${aliases.length} 个 SSH 服务器，点一下直接连通`}</h3>
-          <p>${localVerifiedHosts.length ? '当前服务器已作为本机算力节点自动纳管（零 SSH 直接浏览电路库、跑仿真、读波形）；如需顺带纳管同机房其他服务器，点右侧添加内网 SSH。' : (verifiedAliasCount ? '绿色为已连接，再点一下可断开连接（保留 SSH 配置）；未连接点一下即连，新增或编辑点右侧配置向导。' : '点击下方任意服务器即可自动识别主机与仿真器并完成连通（无需填写复杂表单）。')}</p>
+    sshStrip = `
+      <div class="unified-ssh-bar">
+        <div class="unified-ssh-head">
+          <div class="unified-agent-meta">
+            <strong>SSH 快速连接</strong>
+            <span class="home-status-tag ${totalVerifiedHosts ? 'ready' : ''}">${totalVerifiedHosts ? `● ${totalVerifiedHosts} 台已连通` : (aliases.length ? `发现 ${aliases.length} 个 SSH 别名` : '尚未配置 SSH')}</span>
+            <small class="subtle-note">${verifiedAliasCount ? '绿色为已连接（再点可断开），灰色点击即连' : '点击别名自动校验并接入服务器池'}</small>
+          </div>
+          <div class="direct-actions">
+            <button type="button" class="button secondary small" data-action="wizard-refresh" ${wizardState.loading ? 'disabled' : ''}>↻ 扫描别名</button>
+            <button type="button" class="button primary small" data-action="open-ssh-setup-wizard">+ 添加 SSH ↗</button>
+          </div>
         </div>
-        <div class="direct-actions">
-          <button type="button" class="button primary small" data-action="open-ssh-setup-wizard">+ 添加其他服务器 (SSH) ↗</button>
-          <button type="button" class="button secondary small" data-action="wizard-refresh" ${wizardState.loading ? 'disabled' : ''}>刷新</button>
-          <a class="button secondary small" href="#hosts">服务器池 →</a>
-        </div>
-      </div>
-      <div class="home-alias-list">${localHostChips}${aliasChips}</div>
-      ${statusBanner}
-      <details class="home-advanced" ${wizardState.firstSim?.run ? 'open' : ''}>
-        <summary>进阶：跑一条零 PDK 烟雾仿真测试 / 高级手动配置</summary>
-        ${renderLocalEdaOnboardingPanel()}
-      </details>`
-      : `
-      <div class="home-server-row">
-        <div class="home-server-copy">
-          <h3>还没有配置 SSH 服务器</h3>
-          <p>打开图形化向导，只需填服务器地址和用户名（可选跳板机），密钥、指纹和连通校验全自动搞定。</p>
-        </div>
-        <div class="direct-actions">
-          <button type="button" class="button primary" data-action="open-ssh-setup-wizard">+ 打开 SSH 配置向导 ↗</button>
-          <button type="button" class="button secondary small" data-action="wizard-refresh" ${wizardState.loading ? 'disabled' : ''}>刷新</button>
-        </div>
-      </div>
-      ${statusBanner}`;
+        ${hasAnyReady ? `<div class="home-alias-list">${localHostChips}${aliasChips}</div>` : ''}
+        ${statusBanner}
+      </div>`;
   }
 
-  const serverSection = `
-    <section class="home-section" aria-label="连接 EDA 服务器">
-      <div class="home-section-head">
-        <h2><span class="home-step-num">2</span> ${isRemoteServerView ? '已纳管的 EDA 仿真服务器池' : '连接你的 EDA 仿真服务器'}</h2>
-        <span class="home-status-tag ${totalVerifiedHosts ? 'ready' : ''}">${totalVerifiedHosts ? `● ${totalVerifiedHosts} 台已验证` : '复用本机 OpenSSH · 零密钥上云'}</span>
-      </div>
-      <div class="home-server-card">${serverInner}</div>
-    </section>`;
-
-  const nextStepSection = `
-    <section class="home-section" aria-label="下一步">
-      <div class="home-section-head">
-        <h2><span class="home-step-num">3</span> 下一步</h2>
-        <span class="home-status-tag ${totalVerifiedHosts ? 'ready' : ''}">${totalVerifiedHosts ? `已就绪 ${totalVerifiedHosts} 台服务器` : '连接服务器后即可查看实时资源'}</span>
-      </div>
-      <div class="home-next-card">
-        <div class="home-server-copy">
-          <h3>查看服务器池资源情况</h3>
-          <p>${totalVerifiedHosts ? `前往下一页查看当前已就绪的 ${totalVerifiedHosts} 台服务器的 CPU、内存、磁盘占用，以及正在运行的仿真情况。` : '前往下一页查看所有已连接服务器的 CPU、内存、磁盘占用，以及当前正在运行的仿真情况。'}</p>
-        </div>
-        <a class="button primary" href="#hosts" data-action="home-next-hosts">查看服务器池资源 →</a>
-      </div>
-    </section>`;
-
   const cliEntrySection = pub ? `
-    <details class="home-advanced" style="margin-top:14px" data-cli-quickstart="1">
-      <summary>只想用命令行（纯 CLI 轻量化入口 · 不开网页 · 无后台常驻）</summary>
+    <details class="home-advanced" style="margin-top:10px" data-cli-quickstart="1">
+      <summary>纯命令行轻量化入口（CLI · 不开网页 · 无后台常驻）</summary>
       <div style="padding-top:10px">
-        <p class="subtle-note" style="margin:0 0 8px">SpiceOwl 是零第三方依赖的 Python 3.11+ CLI 包，可直接一行安装到用户 <code>PATH</code>，无需连接器与浏览器：</p>
-        <pre class="public-command" style="margin:8px 0"># macOS / Linux
+        <pre class="public-command" style="margin:6px 0"># macOS / Linux
 curl -fsSL https://raw.githubusercontent.com/spiceowl-dev/spiceowl/${escape(demoSource().branch)}/scripts/install-cli.sh | sh
 
 # Windows PowerShell
 irm https://raw.githubusercontent.com/spiceowl-dev/spiceowl/${escape(demoSource().branch)}/scripts/install-cli.ps1 | iex
 
-# 初始化并一键运行仿真（Ctrl-C 仅退出前台监控，绝不杀远端任务）
-spiceowl init
-spiceowl direct run --netlist ./tb.scs --host &lt;host_id&gt;</pre>
+spiceowl init && spiceowl direct run --netlist ./tb.scs --host &lt;host_id&gt;</pre>
         <div class="direct-actions">
-          <a class="button secondary small" href="#local">查看完整 CLI 与连接器安装说明 →</a>
+          <a class="button secondary small" href="#local">完整安装说明 →</a>
           <a class="button secondary small" href="${demoDocument('docs/cli-guide.md')}" target="_blank" rel="noopener noreferrer">纯 CLI 指南 ↗</a>
         </div>
       </div>
     </details>` : '';
 
-  return `
-    <div class="home-shell">
-      <header class="home-hero">
-        <div class="home-hero-kicker">🦉 SPICEOWL · AGENT SIMULATION MANAGER</div>
-        <h1>你去休息，仿真我盯。</h1>
-        <p>只需在当前网页完成两步授权连接：接入你的 AI Agent 和 EDA 服务器，其余的排队盯守、查资源与重提全部交给它们。</p>
-      </header>
-      ${wizardState.error ? `<p class="error-text" role="alert">${escape(wizardState.error)}</p>` : ''}
-      ${agentSection}
-      ${serverSection}
-      ${nextStepSection}
-      ${cliEntrySection}
-    </div>`;
+  return `<section class="panel unified-conn-panel">${wizardState.error ? `<p class="error-text" role="alert">${escape(wizardState.error)}</p>` : ''}${sshStrip}${agentBar}${cliEntrySection}</section>`;
+}
+
+function quickstartPage() {
+  return hosts();
 }
 

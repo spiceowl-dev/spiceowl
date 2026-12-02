@@ -648,7 +648,7 @@ async function refreshCodexStatus() {
       void syncAgentUiPatches();
     }
   } catch (error) { codexPanelState.error = error.message; codexPanelState.loaded = true; }
-  finally { codexPanelState.loading = false; if (!location.hash || ['#quickstart', '#agents', '#direct'].includes(location.hash)) render(); }
+  finally { codexPanelState.loading = false; if (!location.hash || ['#hosts', '#quickstart', '#agents', '#direct'].includes(location.hash)) render(); }
   return ok;
 }
 
@@ -989,22 +989,19 @@ function render() {
     publicDemoChrome();
     return;
   }
-  const page = location.hash.slice(1) || 'quickstart';
+  const rawPage = location.hash.slice(1) || 'hosts';
+  const page = rawPage === 'quickstart' ? 'hosts' : rawPage;
   if (!['agents', 'direct', 'overview'].includes(page) || !isStandaloneAgent()) closeCodexEvents();
   const run = currentRun();
-  $('#location').textContent = isPublicDemo() && page === 'local' ? '连接器安装说明' : page === 'quickstart' ? '首页与连接' : page === 'direct' ? 'Agent 辅助仿真' : page === 'live' ? 'ChipDock 网关' : page === 'connections' ? '故障沙箱' : page === 'hosts' ? '服务器池资源' : page === 'agents' ? 'AI 助手' : run ? run.label : '仿真总览';
+  $('#location').textContent = isPublicDemo() && page === 'local' ? '连接器安装说明' : page === 'hosts' ? '服务器与连接' : page === 'direct' ? 'AI 与值守' : page === 'live' ? 'ChipDock 网关' : page === 'connections' ? '故障沙箱' : page === 'agents' ? 'AI 助手' : run ? run.label : '仿真总览';
   document.querySelectorAll('[data-nav]').forEach(a => a.classList.toggle('active', a.dataset.nav === page || (a.dataset.nav === 'overview' && page.startsWith('run/'))));
-  $('#main').innerHTML = isPublicDemo() && page === 'local' ? publicLocalPage() : page === 'quickstart' ? quickstartPage() : page === 'direct' ? directPage() : page === 'live' ? livePage() : page === 'connections' ? connections() : page === 'hosts' ? hosts() : page === 'agents' ? nativeChat() : page.startsWith('run/') ? runDetail(run) : overview();
+  $('#main').innerHTML = isPublicDemo() && page === 'local' ? publicLocalPage() : page === 'hosts' ? hosts() : page === 'direct' ? directPage() : page === 'live' ? livePage() : page === 'connections' ? connections() : page === 'agents' ? nativeChat() : page.startsWith('run/') ? runDetail(run) : overview();
   if (page === 'overview' && !isPublicDemo()) {
     if (!directState.loaded && !directState.loading) refreshDirect();
     if (isStandaloneAgent()) {
       if (!codexPanelState.loaded && !codexPanelState.loading) refreshCodexStatus();
       else if (codexPanelState.status?.connected) openCodexEvents();
     }
-  }
-  if (page === 'quickstart' && !isPublicDemo()) {
-    if (!wizardState.loaded && !wizardState.loading) refreshWizard();
-    if (isStandaloneAgent() && !codexPanelState.loaded && !codexPanelState.loading) refreshCodexStatus();
   }
   if (page === 'direct') {
     if (!directState.loaded && !directState.loading) refreshDirect();
@@ -1027,6 +1024,8 @@ function render() {
   if (page === 'live' && !isPublicDemo() && !live.loaded && !live.loading) refreshLive();
   if (run && selectedSession) pollSession();
   if (page === 'hosts' && !isPublicDemo()) {
+    if (!wizardState.loaded && !wizardState.loading) refreshWizard();
+    if (isStandaloneAgent() && !codexPanelState.loaded && !codexPanelState.loading) refreshCodexStatus();
     if ($('#execution-kind')) $('#execution-kind').value = plannedKind;
     if ($('#execution-ref')) $('#execution-ref').value = plannedReference;
     if (plannedHost && $('#execution-host')) $('#execution-host').value = plannedHost;

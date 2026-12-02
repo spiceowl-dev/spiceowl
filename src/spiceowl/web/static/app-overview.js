@@ -822,7 +822,7 @@ function renderOverviewRunDetailPanel(run) {
 }
 
 function liveOverview() {
-  const actions = `<div class="split-actions"><button type="button" class="button secondary" data-action="overview-refresh" ${directState.loading ? 'disabled' : ''}>${directState.loading ? '刷新中…' : '↻ 刷新记录'}</button><a class="button primary" href="#direct" data-action="overview-new-sim">＋ 新建仿真</a></div>`;
+  const actions = `<div class="split-actions"><button type="button" class="button secondary" data-action="overview-refresh" ${directState.loading ? 'disabled' : ''}>${directState.loading ? '刷新中…' : '↻ 刷新记录'}</button><a class="button primary" href="#direct">✧ AI 与值守</a></div>`;
   let html = heading(
     'SIMULATION HISTORY · 仿真历史归档',
     '仿真总览与历史记录',
@@ -839,7 +839,7 @@ function liveOverview() {
 
   const runs = directState.runs || [];
   if (!runs.length) {
-    return html + `<div class="empty"><img src="./owl.svg" alt=""><h1>还没有历史仿真记录</h1><p>前往「Agent 辅助仿真」导入远端 Virtuoso schematic / 网表，或让 AI 辅助配置并启动仿真；每次提交的仿真都会自动按项目与 TB 归档在这里。</p><div class="direct-actions" style="justify-content:center"><a class="button primary" href="#direct" data-action="overview-new-sim">前往 Agent 辅助仿真 →</a></div></div>`;
+    return html + `<div class="empty"><img src="./owl.svg" alt=""><h1>还没有历史仿真记录</h1><p>前往「AI 与值守」让助手帮你读取电路库并启动仿真；每次提交的仿真都会自动按项目与 TB 归档在这里。</p><div class="direct-actions" style="justify-content:center"><a class="button primary" href="#direct">前往 AI 与值守 →</a></div></div>`;
   }
 
   const tree = groupDirectRunsHierarchy(runs, overviewState);
@@ -1020,7 +1020,7 @@ function liveOverview() {
 
 function overview() {
   if (!isPublicDemo()) return liveOverview();
-  const actions = `<div class="split-actions"><button type="button" class="button primary" data-action="connector-open">🔌 连接本机连接器</button><a class="button secondary" href="#direct">＋ 新建仿真</a></div>`;
+  const actions = `<div class="split-actions"><button type="button" class="button primary" data-action="connector-open">🔌 连接本机连接器</button><a class="button secondary" href="#hosts">服务器与连接</a></div>`;
   const stats = [
     ['历史仿真总数', '0', '按提交与批次自动归档', '▦'],
     ['项目 / Testbench', '0 / 0', '按项目与 TB 分层管理', '▤'],
@@ -1034,7 +1034,7 @@ function overview() {
     actions,
   );
   html += `<div class="stat-grid">${stats.map(([label, value, note, glyph]) => `<div class="stat-card"><div class="stat-label">${label}<span class="stat-glyph" aria-hidden="true">${glyph}</span></div><div class="stat-value">${value}</div><div class="stat-note">${note}</div></div>`).join('')}</div>`;
-  html += `<div class="empty" data-public-demo-info="overview"><img src="./owl.svg" alt=""><h1>连接本机连接器以查看历史仿真与网页报告</h1><p>连上本机后，所有提交的仿真都会按项目（Library）与 Testbench（TB）自动归档在这里，支持自动更新状态与可下载的交互式 HTML 仿真报告。</p><div class="direct-actions" style="justify-content:center"><button type="button" class="button primary" data-action="connector-open">🔌 连接本机连接器</button><a class="button secondary" href="#direct">前往 Agent 辅助仿真 →</a></div></div>`;
+  html += `<div class="empty" data-public-demo-info="overview"><img src="./owl.svg" alt=""><h1>连接本机连接器以查看历史仿真与网页报告</h1><p>连上本机后，所有提交的仿真都会按项目（Library）与 Testbench（TB）自动归档在这里，支持自动更新状态与可下载的交互式 HTML 仿真报告。</p><div class="direct-actions" style="justify-content:center"><button type="button" class="button primary" data-action="connector-open">🔌 连接本机连接器</button><a class="button secondary" href="#hosts">前往服务器与连接 →</a></div></div>`;
   return html;
 }
 
@@ -1375,7 +1375,6 @@ function renderHostLiveCard(host) {
       </div>
       <div class="pool-live-foot">
         <span>最近采样：${escape(obsTime)}</span>
-        <button type="button" class="button secondary small" data-action="direct-use-placement" data-id="${escape(host.host_id)}">在此机新建仿真 →</button>
       </div>
     </article>`;
 }
@@ -1384,18 +1383,20 @@ function hosts() {
   if (isPublicDemo()) return publicHostPage();
   syncHostSelection();
   let html = heading(
-    'SERVER POOL & LIVE SIMULATIONS',
-    '服务器池资源与运行中仿真',
-    '实时展示已连接服务器的 CPU、内存、磁盘占用与 SPICE License 余量。',
-    `<div class="host-page-actions"><button type="button" class="button secondary" data-action="host-live-refresh" ${hostLiveState.loading || !state.hosts.length ? 'disabled' : ''}>${hostLiveState.loading ? '采样中…' : '刷新资源'}</button><button type="button" class="button secondary" data-action="open-ssh-setup-wizard">＋ 管理服务器 ↗</button><button type="button" class="button primary" data-action="hosts-next-sim" ${!state.hosts.length ? 'disabled' : ''}>${directState.runs.length ? '下一步：配置仿真 →' : '下一步：运行第一个仿真 →'}</button></div>`
+    'SERVERS & CONNECTIONS',
+    '服务器与连接',
+    '一站管理 SSH 服务器连接、AI Agent 状态、实时 CPU / 内存 / 磁盘占用与 SPICE License 余量。',
+    `<div class="host-page-actions"><button type="button" class="button secondary" data-action="host-live-refresh" ${hostLiveState.loading || !state.hosts.length ? 'disabled' : ''}>${hostLiveState.loading ? '采样中…' : '↻ 刷新资源'}</button><button type="button" class="button primary" data-action="open-ssh-setup-wizard">＋ 添加 SSH ↗</button></div>`
   );
+
+  html += renderUnifiedConnectionStrip();
 
   if (hostLiveState.error) {
     html += `<p class="error-text" role="alert">${escape(hostLiveState.error)}</p>`;
   }
 
   if (!state.hosts.length) {
-    html += `<div class="empty"><h2>尚未连接任何 EDA 服务器</h2><p>请先在「首页与连接」中完成服务器配置与连接，连上的服务器会自动在这里展示实时资源占用与运行中的仿真。</p><div class="direct-actions" style="justify-content:center"><a class="button primary" href="#quickstart">返回首页与连接 →</a><button type="button" class="button secondary" data-action="open-ssh-setup-wizard">＋ 打开 SSH 配置向导 ↗</button></div></div>`;
+    html += `<div class="empty"><h2>尚未连接任何 EDA 服务器</h2><p>点击上方任意 SSH 别名即可验证并接入，或点击右上角「＋ 添加 SSH ↗」通过向导配置；连上的服务器会自动在这里展示实时资源与仿真进程。</p></div>`;
   } else {
     const s = hostLiveState.summary;
     const totalMemGiB = s && s.total_memory_bytes ? (s.total_memory_bytes / 2 ** 30).toFixed(0) : '—';

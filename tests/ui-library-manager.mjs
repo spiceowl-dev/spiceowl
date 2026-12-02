@@ -355,23 +355,27 @@ assert(renderedLibHtml.includes('id="lib-mgr-include-maestro"'), 'Maestro import
 assert(renderedLibHtml.includes('从 Schematic 导出并导入'), 'Export schematic CTA must render');
 assert.match(css, /\.lib-mgr-check input\[type="checkbox"\][\s\S]*width:\s*auto/, 'Checkbox width must not stretch');
 
-// 7. Page 3 (#direct) keeps ONLY tabs 1 (Agent setup) and 5 (Night watch & recovery -> renumbered 2) in live mode
+// 7. Page 2 (#direct) keeps ONLY tabs 1 (AI Assistant) and 2 (Night watch & recovery) and drops manual config form
 ex.setDirectState(st => {
   st.activeTab = 'runs'; // removed tab must coerce cleanly back to setup
   st.runs = [];
   st.recoveryReports = [];
 });
 const liveDirectHtml = ex.directPage();
-assert(liveDirectHtml.includes('1. Agent 辅助仿真'), 'Live Page 3 keeps Agent setup tab');
-assert(liveDirectHtml.includes('2. 夜间值守与恢复'), 'Live Page 3 keeps Night watch & recovery tab renumbered to 2');
-assert(!liveDirectHtml.includes('波形与周期切片'), 'Live Page 3 must remove useless waveforms tab');
-assert(!liveDirectHtml.includes('PVT / MC 批量'), 'Live Page 3 must remove useless PVT/MC batch tab');
-assert(!liveDirectHtml.includes('任务列表与控制'), 'Live Page 3 must remove redundant runs tab');
-assert(!liveDirectHtml.includes('data-tab="waveforms"'), 'Live Page 3 must not expose waveforms tab button');
-assert(!liveDirectHtml.includes('data-tab="batches"'), 'Live Page 3 must not expose batches tab button');
-assert(!liveDirectHtml.includes('data-tab="runs"'), 'Live Page 3 must not expose runs tab button');
+assert(liveDirectHtml.includes('1. AI 仿真助手'), 'Live Page 2 keeps AI assistant tab');
+assert(liveDirectHtml.includes('2. 夜间值守与恢复'), 'Live Page 2 keeps Night watch & recovery tab renumbered to 2');
+assert(!liveDirectHtml.includes('sim-config-card'), 'Live Page 2 must remove manual simulation config form');
+assert(!liveDirectHtml.includes('direct-prepare-form'), 'Live Page 2 must not render manual prepare form');
+assert(!liveDirectHtml.includes('波形与周期切片'), 'Live Page 2 must remove useless waveforms tab');
+assert(!liveDirectHtml.includes('PVT / MC 批量'), 'Live Page 2 must remove useless PVT/MC batch tab');
+assert(!liveDirectHtml.includes('任务列表与控制'), 'Live Page 2 must remove redundant runs tab');
+assert(!liveDirectHtml.includes('data-tab="waveforms"'), 'Live Page 2 must not expose waveforms tab button');
+assert(!liveDirectHtml.includes('data-tab="batches"'), 'Live Page 2 must not expose batches tab button');
+assert(!liveDirectHtml.includes('data-tab="runs"'), 'Live Page 2 must not expose runs tab button');
 const indexHtml = fs.readFileSync(new URL('../src/spiceowl/web/static/index.html', import.meta.url), 'utf8');
-assert(indexHtml.includes('Agent 辅助仿真'), 'Sidebar must label #direct as Agent 辅助仿真');
+assert(indexHtml.includes('服务器与连接'), 'Sidebar must merge connection and servers into 服务器与连接');
+assert(indexHtml.includes('AI 与值守'), 'Sidebar must label #direct as AI 与值守');
+assert(!indexHtml.includes('data-nav="quickstart"'), 'Sidebar must merge quickstart into hosts');
 assert(!indexHtml.includes('data-nav="agents"'), 'Sidebar must remove redundant AI 助手 nav item');
 assert(!indexHtml.includes('data-nav="connections"'), 'Sidebar must remove redundant 故障沙箱 nav item');
 assert(!indexHtml.includes('data-nav="live"'), 'Sidebar must remove redundant CircuitGit 网关 nav item');
