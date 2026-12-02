@@ -456,7 +456,7 @@ function directPage() {
   let html = heading(
     'AI & NIGHT WATCH',
     'AI 与夜间值守',
-    '直接用自然语言让 Agent 浏览电路库、协助仿真，或定制可编程夜间值守脚本（night_watch.py）；全部运行记录与报告归档在「仿真总览」。',
+    '直接用自然语言让 Agent 浏览电路库、协助仿真，或定制可编程夜间值守脚本（night_watch.py）；全部运行记录与报告归档在「仿真历史」。',
   );
 
   const tabs = [
@@ -1548,7 +1548,7 @@ spiceowl connector install</pre></details>
         <a class="button primary" href="#quickstart">回到首页与连接</a>
         <a class="button secondary" href="${demoDocument('docs/cli-guide.md')}" target="_blank" rel="noopener noreferrer">完整纯 CLI 使用指南 ↗</a>
         <a class="button secondary" href="${demoDocument('docs/host-onboarding.md')}" target="_blank" rel="noopener noreferrer">SSH 服务器接入指南 ↗</a>
-        <a class="button secondary" href="#overview">返回仿真总览</a>
+        <a class="button secondary" href="#overview">返回仿真历史</a>
       </div>
     </div></section>`;
 }

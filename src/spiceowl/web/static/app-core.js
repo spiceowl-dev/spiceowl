@@ -2023,7 +2023,7 @@ function renderUnifiedConnectionStrip() {
         </div>
         <div class="direct-actions">
           <a class="button secondary small" href="#direct">进入夜间值守 →</a>
-          <a class="button secondary small" href="#overview">仿真总览 →</a>
+          <a class="button secondary small" href="#overview">仿真历史 →</a>
         </div>
       </div>`;
   } else if (pub) {

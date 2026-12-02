@@ -825,7 +825,7 @@ function liveOverview() {
   const actions = `<div class="split-actions"><button type="button" class="button secondary" data-action="overview-refresh" ${directState.loading ? 'disabled' : ''}>${directState.loading ? '刷新中…' : '↻ 刷新记录'}</button><a class="button primary" href="#direct">✧ AI 与值守</a></div>`;
   let html = heading(
     'SIMULATION HISTORY · 仿真历史归档',
-    '仿真总览与历史记录',
+    '仿真历史',
     '按项目（Library）与 Testbench（TB）统一管理所有历史仿真；同一次提交、同一批次或自动重试链的多个仿真自动归档到一起。',
     actions,
   );
@@ -1029,7 +1029,7 @@ function overview() {
   ];
   let html = heading(
     'SIMULATION HISTORY · 仿真历史归档',
-    '仿真总览与历史记录',
+    '仿真历史',
     '按项目（Library）与 Testbench（TB）统一管理所有历史仿真；同一次提交、同一批次或自动重试链的多个仿真自动归档到一起。',
     actions,
   );
@@ -1048,7 +1048,7 @@ function connections() {
     const fields = [['传输层 Transport', status.transport || 'unchecked'], ['身份校验 Auth', status.authentication || 'unchecked'], ['模型列表 Catalog', status.catalog || 'unchecked'], ['推理权限 Inference', status.inference_access || 'unverified']];
     return `<article class="panel connection-card"><div class="connection-main"><div class="provider-icon" aria-hidden="true">${c.kind === 'agent' ? '✧' : '⌁'}</div><div class="connection-name"><h3>${escape(c.label)} ${chip(c.enabled ? 'enabled' : 'disabled', c.enabled ? 'green' : '')}</h3><p>${c.kind === 'agent' ? 'Agent 运行时' : '模型 API'} · 离线沙箱 · 演练场景：${escape(title(c.scenario))}</p></div><div class="connection-actions"><button class="button secondary small" data-action="probe" data-id="${escape(c.connection_id)}" ${c.enabled ? '' : 'disabled'}>测试元数据 (Probe)</button><button class="button secondary small" data-action="toggle" data-id="${escape(c.connection_id)}">${c.enabled ? '停用' : '启用'}</button><button class="button secondary small" data-action="remove" data-id="${escape(c.connection_id)}" aria-label="Remove ${escape(c.label)}">删除</button></div></div><div class="connection-readiness">${fields.map(([name, value]) => `<div class="readiness-field"><span>${name}</span><strong>${escape(title(value))}</strong></div>`).join('')}</div><div class="connection-bottom"><span>全部状态来自本地离线模拟，无真实外部调用。</span><span>Revision ${c.revision} · 零凭据</span></div></article>`;
   }).join('')}</div>`;
-  if (isPublicDemo()) return html + `<div class="planned-note"><strong>提示：这页用来做什么？</strong><p>你可以在这里新建「中途断线」或「越权拦截」模拟连接，然后回到 <a href="#overview">仿真总览</a> 点开任意场景，在右侧诊断框选中该连接，就能亲眼看到 SpiceOwl 如何拦截危险操作并保留原请求。也可前往 <a href="#agents">AI 助手与评测</a> 或 <a href="#local">本地运行</a>。</p></div>`;
+  if (isPublicDemo()) return html + `<div class="planned-note"><strong>提示：这页用来做什么？</strong><p>你可以在这里新建「中途断线」或「越权拦截」模拟连接，然后回到 <a href="#overview">仿真历史</a> 点开任意场景，在右侧诊断框选中该连接，就能亲眼看到 SpiceOwl 如何拦截危险操作并保留原请求。也可前往 <a href="#agents">AI 助手与评测</a> 或 <a href="#local">本地运行</a>。</p></div>`;
   return html + `<div class="planned-note"><strong>关于真实 AI 助手</strong><p>本页连接卡片仅用于离线沙箱演练。要连接本机真实 Codex 对话或查看 ChipDock 嵌入通道，请前往 <a href="#agents">AI 助手与评测</a>。</p></div>`;
 }
 

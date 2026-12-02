@@ -337,7 +337,7 @@ function applyAgentUiPatch(patch) {
     hostLiveState.loaded = false;
     void refreshDirect();
     if (data.ai_report_ready) {
-      toast(`✨ AI 已自动生成 ${data.run_id || ''} 的仿真报告（可在「仿真总览」查看）`);
+      toast(`✨ AI 已自动生成 ${data.run_id || ''} 的仿真报告（可在「仿真历史」查看）`);
       if (reportModalState.open && reportModalState.scope === 'run' && reportModalState.runId === data.run_id) {
         void fetchReportModalData();
       }
@@ -962,7 +962,7 @@ function memoryChart(run) {
 }
 
 function runDetail(run) {
-  if (!run) return '<div class="empty"><h1>未找到该仿真记录</h1><a class="button secondary" href="#overview">返回仿真总览</a></div>';
+  if (!run) return '<div class="empty"><h1>未找到该仿真记录</h1><a class="button secondary" href="#overview">返回仿真历史</a></div>';
   const states = [
     ['执行状态 · Execution', run.execution, '进程是否结束'],
     ['观测新鲜度 · Observation', run.observation, '状态是否最新'],
@@ -993,7 +993,7 @@ function render() {
   const page = rawPage === 'quickstart' ? 'hosts' : rawPage;
   if (!['agents', 'direct', 'overview'].includes(page) || !isStandaloneAgent()) closeCodexEvents();
   const run = currentRun();
-  $('#location').textContent = isPublicDemo() && page === 'local' ? '连接器安装说明' : page === 'hosts' ? '服务器与连接' : page === 'direct' ? 'AI 与值守' : page === 'live' ? 'ChipDock 网关' : page === 'connections' ? '故障沙箱' : page === 'agents' ? 'AI 助手' : run ? run.label : '仿真总览';
+  $('#location').textContent = isPublicDemo() && page === 'local' ? '连接器安装说明' : page === 'hosts' ? '服务器与连接' : page === 'direct' ? 'AI 与值守' : page === 'live' ? 'ChipDock 网关' : page === 'connections' ? '故障沙箱' : page === 'agents' ? 'AI 助手' : run ? run.label : '仿真历史';
   document.querySelectorAll('[data-nav]').forEach(a => a.classList.toggle('active', a.dataset.nav === page || (a.dataset.nav === 'overview' && page.startsWith('run/'))));
   $('#main').innerHTML = isPublicDemo() && page === 'local' ? publicLocalPage() : page === 'hosts' ? hosts() : page === 'direct' ? directPage() : page === 'live' ? livePage() : page === 'connections' ? connections() : page === 'agents' ? nativeChat() : page.startsWith('run/') ? runDetail(run) : overview();
   if (page === 'overview' && !isPublicDemo()) {

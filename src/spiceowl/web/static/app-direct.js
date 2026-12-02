@@ -1695,7 +1695,7 @@ function directAgentSetupPanel(hostsList) {
     </section>`;
 
   const launchBanner = directState.quickLaunchNote
-    ? `<div class="sim-launch-status"><strong>${escape(directState.quickLaunchNote)}</strong><div class="direct-actions"><a class="button primary small" href="#overview" data-open-direct-run="${escape(directState.selectedId || '')}">去仿真总览查看与控制 →</a><a class="button secondary small" href="#hosts">回服务器与连接看资源 →</a></div></div>`
+    ? `<div class="sim-launch-status"><strong>${escape(directState.quickLaunchNote)}</strong><div class="direct-actions"><a class="button primary small" href="#overview" data-open-direct-run="${escape(directState.selectedId || '')}">去仿真历史查看与控制 →</a><a class="button secondary small" href="#hosts">回服务器与连接看资源 →</a></div></div>`
     : directState.quickLaunchError
     ? `<div class="sim-launch-status err"><strong>启动未完成：</strong><span>${escape(directState.quickLaunchError)}</span></div>`
     : '';
