@@ -153,7 +153,7 @@ async function ready(page, origin) {
   await page.goto(origin + PREFIX, {waitUntil: 'networkidle'});
   await page.locator('#public-demo-banner').waitFor();
   await page.waitForFunction(() => typeof window.SpiceOwlDemo?.request === 'function');
-  await page.locator('.home-shell').waitFor();
+  await page.locator('.unified-conn-panel').waitFor();
   assert.ok(new URL(page.url()).pathname.startsWith(PREFIX));
   const state = await demoState(page);
   assert.equal(state.public_demo, true, 'Build must identify public demo state');
