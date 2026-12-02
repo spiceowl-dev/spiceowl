@@ -202,6 +202,7 @@ class CodexBridge:
         self.closed = False
         self.closing_transport = False
         self.config = {}
+        self._live_threads = {}
         self.data = {'schema': 'spiceowl.codex-journal.v1', 'state': 'disconnected',
             'connection_id': None, 'connection_profile': {}, 'model': model,
             'permission_mode': 'safe', 'thread_permission_mode': None,
@@ -685,6 +686,7 @@ class CodexBridge:
                     _check(not rpc.closed, 'Codex disconnected during initialization.', 'codex_disconnected')
                     # Retain names only. Never persist configuration values or authentication data.
                     self.config = {'mcp_server_names': list(servers)}
+                    self._live_threads.clear()
                     self.data['state'] = 'connected'
                     self._event('bridge/connected', {
                         'model': self.data['model'],
@@ -765,6 +767,7 @@ class CodexBridge:
                            and reply.get('sandbox', {}).get('type') == 'dangerFullAccess',
                            'Codex did not confirm the full-access sandbox and approval policy.', 'codex_policy_unconfirmed')
                 with self.lock:
+                    self._live_threads[thread_id] = mode
                     self.data.update(state='ready', thread_id=thread_id, turn_id=None, request_key=None,
                         model=reply.get('model', self.data['model']),
                         permission_mode=mode, thread_permission_mode=mode)
@@ -775,6 +778,36 @@ class CodexBridge:
                 with self.lock:
                     self._unknown('thread_start_unconfirmed')
                 raise
+
+    def select_thread(self, thread_id):
+        """Switch active thread to an existing live thread in this session (or resume via Codex)."""
+        _id(thread_id, 'thread ID')
+        with self.operation_lock:
+            with self.lock:
+                self._active()
+                _check(self.data['state'] not in ACTIVE, 'The current turn is still active.', 'codex_turn_busy')
+                if thread_id in self._live_threads or thread_id == self.data.get('thread_id'):
+                    mode = self._live_threads.get(thread_id, self.data.get('permission_mode', 'safe'))
+                    self._live_threads[thread_id] = mode
+                    self.data.update(state='ready', thread_id=thread_id, turn_id=None, request_key=None,
+                        thread_permission_mode=mode)
+                    self._event('bridge/thread', {'thread_id': thread_id, 'permission_mode': mode, 'resumed': True})
+                    return {'schema': 'spiceowl.codex-thread.v1', 'thread_id': thread_id, 'state': 'ready',
+                            'permission_mode': mode, 'resumed': True}
+                rpc = self.rpc
+                mode = self.data.get('permission_mode', 'safe')
+            try:
+                reply = rpc.call('thread/resume', {'threadId': thread_id})
+                resumed_id = _id((reply.get('thread') or {}).get('id') or thread_id, 'thread ID')
+            except Exception:
+                raise BridgeError('Thread is no longer active in this session.', 'codex_thread_not_found') from None
+            with self.lock:
+                self._live_threads[resumed_id] = mode
+                self.data.update(state='ready', thread_id=resumed_id, turn_id=None, request_key=None,
+                    thread_permission_mode=mode)
+                self._event('bridge/thread', {'thread_id': resumed_id, 'permission_mode': mode, 'resumed': True})
+            return {'schema': 'spiceowl.codex-thread.v1', 'thread_id': resumed_id, 'state': 'ready',
+                    'permission_mode': mode, 'resumed': True}
 
     def list_models(self):
         """Read the local Codex model catalog (matching CircuitGit's model/list projection)."""
@@ -1324,6 +1357,7 @@ class CodexBridge:
             if self.pool:
                 self.pool.shutdown(wait=False, cancel_futures=True)
             with self.lock:
+                self._live_threads.clear()
                 if self.data['state'] != 'unknown':
                     self.data['state'] = 'disconnected'
                 self._save()

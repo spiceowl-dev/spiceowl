@@ -124,6 +124,9 @@ class UnifiedAgentBridge:
     def create_thread(self, permission_mode=None):
         return self._current().create_thread(permission_mode=permission_mode)
 
+    def select_thread(self, thread_id):
+        return self._current().select_thread(thread_id)
+
     def send_message(self, thread_id, text, request_key, model=None, reasoning_effort=None):
         return self._current().send_message(
             thread_id,

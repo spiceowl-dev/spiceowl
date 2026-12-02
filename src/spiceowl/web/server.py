@@ -741,6 +741,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 'connect': ({'backend', 'auth_method', 'model', 'profile', 'permission_mode', 'confirmed_full_access'}, set()),
                 'permission': ({'permission_mode', 'confirmed_full_access'}, {'permission_mode'}),
                 'thread': ({'permission_mode'}, set()),
+                'thread-select': ({'thread_id'}, {'thread_id'}),
                 'message': ({'thread_id', 'text', 'request_key', 'model', 'reasoning_effort'}, {'thread_id', 'text', 'request_key'}),
                 'approval': ({'approval_id', 'decision'}, {'approval_id', 'decision'}),
                 'interrupt': (set(), set()),
@@ -756,6 +757,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
             if action == 'connect': return bridge.connect(body)
             if action == 'permission': return bridge.set_permission_mode(**body)
             if action == 'thread': return bridge.create_thread(**body)
+            if action == 'thread-select': return bridge.select_thread(**body)
             if action == 'message': return bridge.send_message(**body)
             if action == 'approval': return bridge.decide(**body)
             if action == 'interrupt': return bridge.interrupt()

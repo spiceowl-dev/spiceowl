@@ -1012,6 +1012,47 @@ class AcpBridge:
                     "model": self.data.get("model"),
                 }
 
+    def select_thread(self, thread_id: str) -> dict:
+        sid = str(thread_id or "").strip()
+        _check(bool(sid) and len(sid) <= 200, "Invalid session/thread ID.")
+        with self.operation_lock:
+            with self.lock:
+                self._active()
+                _check(self.data["state"] not in ACTIVE, "当前对话回合仍在执行中。", "codex_turn_busy")
+                mode = self.data.get("permission_mode", "safe")
+                if sid in self._session_turn_counts or sid == self.data.get("thread_id"):
+                    self._session_turn_counts.setdefault(sid, 0)
+                    self.data.update(state="ready", thread_id=sid, turn_id=None, request_key=None, thread_permission_mode=mode)
+                    self._event("bridge/thread", {"thread_id": sid, "permission_mode": mode, "backend": self.backend_id, "resumed": True})
+                    return {
+                        "schema": "spiceowl.codex-thread.v1",
+                        "thread_id": sid,
+                        "state": "ready",
+                        "permission_mode": mode,
+                        "backend": self.backend_id,
+                        "resumed": True,
+                    }
+                rpc = self.rpc
+                cwd = str(self.workspace_dir or self.directory)
+                mcp_servers = self._mcp_server_spec()
+            assert rpc is not None
+            try:
+                rpc.call("session/load", {"sessionId": sid, "cwd": cwd, "mcpServers": mcp_servers}, timeout=max(self.timeout, 20.0))
+            except Exception:
+                raise BridgeError("Session is no longer active in this process.", "codex_thread_not_found") from None
+            with self.lock:
+                self._session_turn_counts.setdefault(sid, 0)
+                self.data.update(state="ready", thread_id=sid, turn_id=None, request_key=None, thread_permission_mode=mode)
+                self._event("bridge/thread", {"thread_id": sid, "permission_mode": mode, "backend": self.backend_id, "resumed": True})
+                return {
+                    "schema": "spiceowl.codex-thread.v1",
+                    "thread_id": sid,
+                    "state": "ready",
+                    "permission_mode": mode,
+                    "backend": self.backend_id,
+                    "resumed": True,
+                }
+
     def list_models(self) -> dict:
         with self.lock:
             self._active()
