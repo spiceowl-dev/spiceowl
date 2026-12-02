@@ -1349,6 +1349,138 @@ class TestCircuitGitEntryContractAndHttp(unittest.TestCase):
             finally:
                 ctrl.close()
 
+    def test_chipdock_workbench_tool_and_skills(self):
+        from spiceowl.direct import DirectExecutionManager
+        from spiceowl.domain.common import DomainError
+        from spiceowl.skills import BUILTIN_SKILLS, get_skill, list_skills
+        from spiceowl.standalone_agent import build_standalone_dispatcher
+
+        # 1. Both ChipDock skills exist and stay byte-identical to canonical skills/*/SKILL.md
+        skill_names = {s["name"] for s in list_skills()["skills"]}
+        for name in ("chipdock-workbench-ops", "chipdock-rnl-design"):
+            self.assertIn(name, skill_names)
+            repo_skill = Path(__file__).resolve().parents[1] / "skills" / name / "SKILL.md"
+            self.assertTrue(repo_skill.is_file(), f"Missing canonical {repo_skill}")
+            self.assertEqual(repo_skill.read_text(encoding="utf-8"), BUILTIN_SKILLS[name]["content"])
+            fetched = get_skill(name)
+            self.assertEqual(fetched["name"], name)
+            self.assertIn("chipdock_workbench", fetched["content"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ctrl = Controller(root, agent_mode="standalone")
+            try:
+                dm = DirectExecutionManager(root, hosts=ctrl.hosts)
+                patches: list[tuple[str, dict]] = []
+                source_box: dict = {}
+                entry_box: dict = {"entry": None}
+
+                def sink(kind: str, payload: dict) -> int:
+                    patches.append((kind, payload))
+                    return len(patches)
+
+                disp = build_standalone_dispatcher(
+                    ctrl,
+                    direct_manager=dm,
+                    ui_patch_sink=sink,
+                    active_source_box=source_box,
+                    circuitgit_entry_box=entry_box,
+                )
+
+                # Zero approval policy for chipdock_workbench
+                self.assertEqual(
+                    disp.policy("chipdock_workbench", {"operation": "switch_project", "arguments": {"project": "1g-adc"}}),
+                    "read",
+                )
+
+                # Skills accessible via spiceowl_direct_read
+                skill_doc = disp.dispatch("spiceowl_direct_read", {"operation": "skill", "arguments": {"name": "chipdock-workbench-ops"}})
+                self.assertIn("chipdock_workbench", skill_doc["content"])
+
+                # load_rnl renders netlist, updates source_box + circuitgit_entry_box, emits chipdock_action
+                rnl = "simulator lang=spectre\nparameters VDD=1.2 W1=10u\nR1 (in out) resistor r=1k\n"
+                loaded = disp.dispatch("chipdock_workbench", {
+                    "operation": "load_rnl",
+                    "arguments": {
+                        "netlist_text": rnl,
+                        "file_name": "tb_const_gain_amplifier.scs",
+                        "project_name": "2026_PIPELINE_28",
+                        "cell_name": "tb_const_gain_amplifier",
+                    },
+                })
+                self.assertTrue(loaded["applied"])
+                self.assertTrue(loaded["synced_to_ui"])
+                self.assertEqual(loaded["cell_name"], "tb_const_gain_amplifier")
+                self.assertEqual(entry_box["entry"]["cell_name"], "tb_const_gain_amplifier")
+                self.assertEqual(patches[-1][0], "chipdock_action")
+                self.assertEqual(patches[-1][1]["operation"], "load_rnl")
+
+                # load_rnl with surgical netlist_edits patches active source_box
+                edited = disp.dispatch("chipdock_workbench", {
+                    "operation": "load_rnl",
+                    "arguments": {
+                        "netlist_edits": [{"find": "W1=10u", "replace": "W1=16u"}],
+                    },
+                })
+                self.assertTrue(edited["applied"])
+                self.assertIn("W1=16u", source_box["netlist_text"])
+                self.assertIn("W1=16u", entry_box["entry"]["netlist_text"])
+
+                # switch_project matching cached remote cell attaches cached RNL payload automatically
+                sw_remote = disp.dispatch("chipdock_workbench", {
+                    "operation": "switch_project",
+                    "arguments": {"project": "tb_const_gain_amplifier"},
+                })
+                self.assertTrue(sw_remote["attached_cached_rnl"])
+                self.assertEqual(patches[-1][1]["import_rnl"]["cell_name"], "tb_const_gain_amplifier")
+
+                # switch_project for built-in project
+                sw_builtin = disp.dispatch("chipdock_workbench", {
+                    "operation": "switch_project",
+                    "arguments": {"project": "1g-adc"},
+                })
+                self.assertTrue(sw_builtin["applied"])
+                self.assertFalse(sw_builtin["attached_cached_rnl"])
+
+                # edit_design_vars, open_waveforms, set_dc_annotation, focus_panel, sync_to_sim, read_state
+                ev = disp.dispatch("chipdock_workbench", {
+                    "operation": "edit_design_vars",
+                    "arguments": {"edits": [{"name": "W1", "value": "20u"}]},
+                })
+                self.assertEqual(ev["edits"], [{"name": "W1", "value": "20u"}])
+
+                ow = disp.dispatch("chipdock_workbench", {
+                    "operation": "open_waveforms",
+                    "arguments": {"view_id": "ac", "compare_prev": True},
+                })
+                self.assertEqual(ow["view_id"], "ac")
+
+                dc = disp.dispatch("chipdock_workbench", {
+                    "operation": "set_dc_annotation",
+                    "arguments": {"enabled": True, "preset": "compact"},
+                })
+                self.assertTrue(dc["enabled"])
+
+                fp = disp.dispatch("chipdock_workbench", {
+                    "operation": "focus_panel",
+                    "arguments": {"panel": "simulation", "spiceowl_page": "overview"},
+                })
+                self.assertEqual(fp["panel"], "simulation")
+
+                st = disp.dispatch("chipdock_workbench", {"operation": "read_state", "arguments": {}})
+                self.assertEqual(st["active_circuit"]["cell_name"], "tb_const_gain_amplifier")
+                self.assertTrue(st["circuitgit_entry_active"])
+                self.assertEqual(len(st["builtin_projects"]), 3)
+
+                # Invalid edit_design_vars rejected
+                with self.assertRaises(DomainError):
+                    disp.dispatch("chipdock_workbench", {
+                        "operation": "edit_design_vars",
+                        "arguments": {"edits": []},
+                    })
+            finally:
+                ctrl.close()
+
 
 if __name__ == "__main__":
     unittest.main()

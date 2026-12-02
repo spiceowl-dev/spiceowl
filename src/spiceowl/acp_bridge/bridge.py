@@ -53,14 +53,15 @@ _MAX_FS_READ_BYTES = 2 * 1024 * 1024
 
 _ACP_FAST_PATH_ADDENDUM = (
     "\nACP MCP & Speed Rules:\n"
-    "- All SpiceOwl tools listed above (`spiceowl_library_browse`, `spiceowl_library_open`, "
-    "`spiceowl_ui_configure`, `spiceowl_direct_read`, `spiceowl_direct_control`, `spiceowl_list_hosts`, "
-    "`spiceowl_recommend_hosts`, `spiceowl_adctools`, etc.) are attached via the `spiceowl` MCP server.\n"
+    "- All SpiceOwl & ChipDock tools listed above (`chipdock_workbench`, `spiceowl_library_browse`, "
+    "`spiceowl_library_open`, `spiceowl_ui_configure`, `spiceowl_direct_read`, `spiceowl_direct_control`, "
+    "`spiceowl_list_hosts`, `spiceowl_recommend_hosts`, `spiceowl_adctools`, etc.) are attached via the `spiceowl` MCP server.\n"
+    "- 1-Shot ChipDock Workbench Fast Path (`chipdock-workbench-ops`): To switch projects, push an RNL/Spectre schematic to ChipDock's canvas, edit design variables (`VDD`/`W1`/etc.), load waveforms, toggle DC back-annotation, or focus panels, call `chipdock_workbench` ONCE (zero approval). NEVER run shell `commandExecution` to search or modify ChipDock browser state!\n"
     "- 1-Shot Library Open Fast Path: When `spiceowl_library_browse(operation=\"find\", query=...)` returns a clear "
     "top `schematic` or `netlist` match (`matches[0]` with `path` and `cds_lib`), IMMEDIATELY call "
-    "`spiceowl_library_open` on that match—NEVER run a second `find` or full directory scan just to double-check "
+    "`spiceowl_library_open` on that match (it automatically syncs the schematic to ChipDock's canvas too)—NEVER run a second `find` or full directory scan just to double-check "
     "abbreviated or fuzzy cell names (e.g., `tb_opamp` -> `tb_opamp_ac`).\n"
-    "- Keep chain-of-thought concise for routine operations (library lookup/open, UI tweaks, watch toggle, status checks): "
+    "- Keep chain-of-thought concise for routine operations (ChipDock project/var/waveform ops, library lookup/open, UI tweaks, watch toggle, status checks): "
     "execute the minimal 1-2 tool calls right away and reply briefly with concrete facts.\n"
 )
 

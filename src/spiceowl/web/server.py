@@ -66,7 +66,14 @@ def _live_request(body):
 
 
 DEFAULT_WEB_ORIGINS = frozenset({"https://spiceowl-dev.github.io", "https://chipdock-dev.github.io"})
-CONNECTOR_CAPABILITIES = {"ssh_setup": True, "embed": True, "acp": True, "mcp_server": True}
+CONNECTOR_CAPABILITIES = {
+    "ssh_setup": True,
+    "ssh_import": True,
+    "embed": True,
+    "acp": True,
+    "mcp_server": True,
+    "chipdock_workbench": True,
+}
 _ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9._-]+(?::\d{1,5})?$")
 _HOST_HEADER_RE = re.compile(r"^(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9._-]+)(?::\d{1,5})?$")
 
@@ -390,6 +397,12 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 meta["source"] = payload.get("source")
                 meta["note"] = payload.get("note")
                 meta["rules"] = payload.get("rules")
+            elif kind == "chipdock_action" and isinstance(payload, dict):
+                meta["operation"] = payload.get("operation")
+                if payload.get("project"):
+                    meta["project"] = payload.get("project")
+                if payload.get("panel"):
+                    meta["panel"] = payload.get("panel")
             bridge_obj.emit_ui_patch(meta)
         return rev
 
@@ -440,6 +453,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
             handoff_manager=handoff_manager,
             ui_patch_sink=record_ui_patch, ssh_dir=ssh_dir,
             active_source_box=workspace_source_box,
+            circuitgit_entry_box=circuitgit_entry_box,
             on_run_launched=on_run_launched,
             ui_base_url_box=ui_base_url_box)
         definitions = [{key: row[key] for key in ('name', 'description', 'inputSchema')}

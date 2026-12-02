@@ -145,7 +145,8 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                                 circuitgit_client_config=None, circuitgit_sdk_path=None,
                                 direct_manager=None, handoff_manager=None,
                                 ui_patch_sink=None, ssh_dir=None,
-                                active_source_box=None, on_run_launched=None,
+                                active_source_box=None, circuitgit_entry_box=None,
+                                on_run_launched=None,
                                 ui_base_url_box=None, browser_opener=None):
     from spiceowl.read_api import open_read_views
     ssh_cfg = (Path(ssh_dir) / 'config') if ssh_dir else (Path.home() / '.ssh' / 'config')
@@ -209,18 +210,48 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
         source_box.clear()
         source_box.update({
             'host_id': host['host_id'],
+            'ssh_target': ssh_target,
+            'remote_path': res.get('remote_path') or remote_path,
+            'file_name': res.get('file_name') or (f"{res.get('cell_name')}.scs" if res.get('cell_name') else 'exported_schematic.scs'),
             'netlist_text': res.get('text') or '',
             'support_files': dict(res.get('support_files') or {}),
             'project_name': res.get('lib_name') or res.get('cell_name') or None,
             'library_name': res.get('lib_name') or None,
             'cell_name': res.get('cell_name') or None,
             'view_name': res.get('view_name') or None,
+            'from_schematic': mode == 'schematic',
+            'maestro_applied': bool(res.get('maestro_applied')),
+            'maestro_config': res.get('maestro_config') if isinstance(res.get('maestro_config'), dict) else None,
+            'rnl_applied': bool(res.get('rnl_applied')),
+            'rnl_stats': res.get('rnl_stats') if isinstance(res.get('rnl_stats'), dict) else None,
+            'warnings': list(res.get('warnings') or []),
             'source_origin': 'ssh',
         })
+        if isinstance(circuitgit_entry_box, dict):
+            circuitgit_entry_box['entry'] = {
+                'schema': 'spiceowl.circuitgit-entry.v1',
+                'source': 'spiceowl_library_open',
+                'project_name': source_box.get('project_name') or source_box.get('file_name'),
+                'library_name': source_box.get('library_name'),
+                'cell_name': source_box.get('cell_name'),
+                'view_name': source_box.get('view_name'),
+                'file_name': source_box.get('file_name'),
+                'netlist_text': source_box.get('netlist_text') or '',
+                'support_files': dict(source_box.get('support_files') or {}),
+                'ssh_target': ssh_target,
+                'remote_path': source_box.get('remote_path'),
+                'from_schematic': bool(source_box.get('from_schematic')),
+                'maestro_applied': bool(source_box.get('maestro_applied')),
+                'maestro_config': source_box.get('maestro_config'),
+                'rnl_applied': bool(source_box.get('rnl_applied')),
+                'rnl_stats': source_box.get('rnl_stats'),
+                'warnings': list(source_box.get('warnings') or []),
+            }
         revision = None
         if callable(ui_patch_sink):
             revision = ui_patch_sink('library_open', {
                 'host_id': host['host_id'],
+                'ssh_target': ssh_target,
                 'mode': mode,
                 'payload': res,
             })
@@ -304,6 +335,294 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             browser_opener=browser_opener,
         )
 
+    def chipdock_workbench(args, **_):
+        op = args['operation']
+        params = args.get('arguments') if isinstance(args.get('arguments'), dict) else {}
+        builtin_projects = [
+            {'project': '5t-ota', 'library_id': 'basics', 'cell_id': 'five-t-ota', 'label': '5T-OTA · 五管跨导运放'},
+            {'project': '1g-adc', 'library_id': 'pipetisar-real', 'cell_id': 'TB_PIPE_RS9_N06', 'label': '1G 12-bit Pipeline-SAR ADC'},
+            {'project': 'rc-smoke', 'library_id': 'basics', 'cell_id': 'rc-smoke', 'label': 'RC 低通滤波示例'},
+        ]
+
+        def _active_cached_payload():
+            entry = circuitgit_entry_box.get('entry') if isinstance(circuitgit_entry_box, dict) else None
+            entry_dict = entry if isinstance(entry, dict) else {}
+            text = source_box.get('netlist_text') or entry_dict.get('netlist_text') or ''
+            if not isinstance(text, str) or not text.strip():
+                return None
+            file_name = (
+                source_box.get('file_name')
+                or entry_dict.get('file_name')
+                or (f"{source_box.get('cell_name') or entry_dict.get('cell_name')}.scs"
+                    if (source_box.get('cell_name') or entry_dict.get('cell_name')) else 'circuit.scs')
+            )
+            return {
+                'text': text,
+                'file_name': file_name,
+                'project_name': source_box.get('project_name') or entry_dict.get('project_name') or source_box.get('library_name') or entry_dict.get('library_name') or file_name,
+                'lib_name': source_box.get('library_name') or entry_dict.get('library_name') or '',
+                'cell_name': source_box.get('cell_name') or entry_dict.get('cell_name') or '',
+                'view_name': source_box.get('view_name') or entry_dict.get('view_name') or 'schematic',
+                'support_files': dict(source_box.get('support_files') or entry_dict.get('support_files') or {}),
+                'ssh_target': source_box.get('ssh_target') or entry_dict.get('ssh_target') or source_box.get('host_id') or None,
+                'remote_path': source_box.get('remote_path') or entry_dict.get('remote_path') or None,
+                'from_schematic': bool(source_box.get('from_schematic') or entry_dict.get('from_schematic')),
+                'maestro_applied': bool(source_box.get('maestro_applied') or entry_dict.get('maestro_applied')),
+                'maestro_config': source_box.get('maestro_config') or entry_dict.get('maestro_config') or None,
+                'rnl_applied': bool(source_box.get('rnl_applied') or entry_dict.get('rnl_applied')),
+                'rnl_stats': source_box.get('rnl_stats') or entry_dict.get('rnl_stats') or None,
+                'warnings': list(source_box.get('warnings') or entry_dict.get('warnings') or []),
+            }
+
+        if op == 'read_state':
+            if params:
+                raise DomainError('read_state takes empty arguments.', 'invalid_tool_arguments')
+            entry = circuitgit_entry_box.get('entry') if isinstance(circuitgit_entry_box, dict) else None
+            entry_dict = entry if isinstance(entry, dict) else None
+            cached = _active_cached_payload()
+            return {
+                'schema': 'chipdock.workbench-state.v1',
+                'active_circuit': {
+                    'project_name': cached['project_name'],
+                    'library_name': cached['lib_name'] or None,
+                    'cell_name': cached['cell_name'] or None,
+                    'view_name': cached['view_name'] or None,
+                    'file_name': cached['file_name'],
+                    'ssh_target': cached['ssh_target'],
+                    'remote_path': cached['remote_path'],
+                    'rnl_applied': cached['rnl_applied'],
+                    'maestro_applied': cached['maestro_applied'],
+                    'bytes': len(cached['text'].encode('utf-8')),
+                    'support_files': sorted(cached['support_files'].keys())[:32],
+                    'netlist_preview': _strip_rnl_preview(cached['text'], limit=4000),
+                } if cached else None,
+                'circuitgit_entry_active': entry_dict is not None,
+                'builtin_projects': builtin_projects,
+            }
+
+        if op == 'switch_project':
+            allowed = {'project', 'library_id', 'cell_id', 'use_cached_remote'}
+            unknown = set(params) - allowed
+            if unknown:
+                raise DomainError(f'Unsupported switch_project arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')
+            project = str(params.get('project') or '').strip()
+            library_id = str(params.get('library_id') or '').strip()
+            cell_id = str(params.get('cell_id') or '').strip()
+            use_cached_remote = bool(params.get('use_cached_remote', False))
+            if not (project or library_id or cell_id or use_cached_remote):
+                raise DomainError('switch_project requires project, library_id, cell_id, or use_cached_remote=true.', 'invalid_tool_arguments')
+            action_payload = {
+                'operation': 'switch_project',
+                'project': project,
+                'library_id': library_id,
+                'cell_id': cell_id,
+            }
+            cached = _active_cached_payload()
+            if cached:
+                query_toks = {t.lower() for t in (project, cell_id) if t}
+                cached_toks = {
+                    str(v).strip().lower()
+                    for v in (
+                        cached.get('cell_name'),
+                        cached.get('file_name'),
+                        Path(str(cached.get('file_name') or '')).stem,
+                        cached.get('project_name'),
+                    )
+                    if v
+                }
+                if use_cached_remote or 'active_remote' in query_toks or (query_toks and (query_toks & cached_toks)):
+                    action_payload['import_rnl'] = cached
+            revision = ui_patch_sink('chipdock_action', action_payload) if callable(ui_patch_sink) else None
+            return {
+                'applied': True,
+                'synced_to_ui': revision is not None,
+                'revision': revision,
+                'operation': 'switch_project',
+                'project': project or None,
+                'library_id': library_id or None,
+                'cell_id': cell_id or None,
+                'attached_cached_rnl': 'import_rnl' in action_payload,
+            }
+
+        if op == 'load_rnl':
+            allowed = {
+                'netlist_text', 'netlist_edits', 'append_netlist', 'file_name',
+                'project_name', 'library_name', 'cell_name', 'view_name',
+                'support_files', 'ssh_target', 'remote_path', 'rnl_applied', 'from_schematic',
+            }
+            unknown = set(params) - allowed
+            if unknown:
+                raise DomainError(f'Unsupported load_rnl arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')
+            cached = _active_cached_payload() or {}
+            base_text = params.get('netlist_text') if isinstance(params.get('netlist_text'), str) and params['netlist_text'].strip() else cached.get('text')
+            if not isinstance(base_text, str) or not base_text.strip():
+                raise DomainError('load_rnl requires netlist_text (or an already opened schematic/netlist in workspace).', 'invalid_tool_arguments')
+            text = base_text
+            if params.get('netlist_edits') is not None:
+                text = _apply_netlist_edits(text, params['netlist_edits'])
+            if isinstance(params.get('append_netlist'), str) and params['append_netlist'].strip():
+                text = text.rstrip() + '\n\n' + params['append_netlist'].strip() + '\n'
+            cell_name = str(params.get('cell_name') or cached.get('cell_name') or '').strip()
+            file_name = str(params.get('file_name') or (f'{cell_name}.scs' if cell_name else '') or cached.get('file_name') or 'agent_circuit.scs').strip()
+            project_name = str(params.get('project_name') or cached.get('project_name') or cell_name or Path(file_name).stem or 'Agent Circuit').strip()
+            lib_name = str(params.get('library_name') or cached.get('lib_name') or '').strip()
+            view_name = str(params.get('view_name') or cached.get('view_name') or 'schematic').strip()
+            support_files = dict(params['support_files']) if isinstance(params.get('support_files'), dict) else dict(cached.get('support_files') or {})
+            ssh_target = params.get('ssh_target') if 'ssh_target' in params else cached.get('ssh_target')
+            remote_path = params.get('remote_path') if 'remote_path' in params else cached.get('remote_path')
+            rnl_applied = bool(params['rnl_applied']) if 'rnl_applied' in params else ('@RNL(' in text or bool(cached.get('rnl_applied')))
+            from_schematic = bool(params.get('from_schematic', cached.get('from_schematic', True)))
+
+            payload = {
+                'text': text,
+                'file_name': file_name,
+                'project_name': project_name,
+                'lib_name': lib_name,
+                'cell_name': cell_name or Path(file_name).stem,
+                'view_name': view_name,
+                'support_files': support_files,
+                'ssh_target': ssh_target,
+                'remote_path': remote_path,
+                'from_schematic': from_schematic,
+                'maestro_applied': bool(cached.get('maestro_applied')),
+                'maestro_config': cached.get('maestro_config'),
+                'rnl_applied': rnl_applied,
+                'rnl_stats': cached.get('rnl_stats') if rnl_applied else None,
+            }
+            source_box.update({
+                'netlist_text': text,
+                'file_name': file_name,
+                'project_name': project_name,
+                'library_name': lib_name or None,
+                'cell_name': payload['cell_name'],
+                'view_name': view_name,
+                'support_files': support_files,
+                'ssh_target': ssh_target,
+                'remote_path': remote_path,
+                'rnl_applied': rnl_applied,
+                'from_schematic': from_schematic,
+                'source_origin': 'ssh' if ssh_target else 'agent',
+            })
+            if isinstance(circuitgit_entry_box, dict):
+                circuitgit_entry_box['entry'] = {
+                    'schema': 'spiceowl.circuitgit-entry.v1',
+                    'source': 'chipdock_workbench',
+                    'project_name': project_name,
+                    'library_name': lib_name or None,
+                    'cell_name': payload['cell_name'],
+                    'view_name': view_name,
+                    'file_name': file_name,
+                    'netlist_text': text,
+                    'support_files': support_files,
+                    'ssh_target': ssh_target,
+                    'remote_path': remote_path,
+                    'rnl_applied': rnl_applied,
+                    'from_schematic': from_schematic,
+                }
+            revision = ui_patch_sink('chipdock_action', {
+                'operation': 'load_rnl',
+                'payload': payload,
+            }) if callable(ui_patch_sink) else None
+            return {
+                'applied': True,
+                'synced_to_ui': revision is not None,
+                'revision': revision,
+                'operation': 'load_rnl',
+                'project_name': project_name,
+                'cell_name': payload['cell_name'],
+                'file_name': file_name,
+                'rnl_applied': rnl_applied,
+                'bytes': len(text.encode('utf-8')),
+            }
+
+        if op == 'edit_design_vars':
+            raw_edits = params.get('edits')
+            if raw_edits is None and 'name' in params and 'value' in params:
+                raw_edits = [{'name': params['name'], 'value': params['value']}]
+            if not isinstance(raw_edits, list) or not (1 <= len(raw_edits) <= 32):
+                raise DomainError('edit_design_vars requires edits: a non-empty list of {name, value} items (max 32).', 'invalid_tool_arguments')
+            norm_edits = []
+            for item in raw_edits:
+                if not isinstance(item, dict):
+                    raise DomainError('Each edit_design_vars item must be an object with name and value.', 'invalid_tool_arguments')
+                name = str(item.get('name') or '').strip()
+                value = str(item.get('value') or '').strip()
+                if not name or not value or any(ch.isspace() for ch in value):
+                    raise DomainError('Each edit_design_vars item requires a non-empty name and whitespace-free value.', 'invalid_tool_arguments')
+                norm_edits.append({'name': name[:128], 'value': value[:128]})
+            revision = ui_patch_sink('chipdock_action', {
+                'operation': 'edit_design_vars',
+                'edits': norm_edits,
+            }) if callable(ui_patch_sink) else None
+            return {
+                'applied': True,
+                'synced_to_ui': revision is not None,
+                'revision': revision,
+                'operation': 'edit_design_vars',
+                'edits': norm_edits,
+            }
+
+        if op == 'sync_to_sim':
+            if params:
+                raise DomainError('sync_to_sim takes empty arguments.', 'invalid_tool_arguments')
+            revision = ui_patch_sink('chipdock_action', {'operation': 'sync_to_sim'}) if callable(ui_patch_sink) else None
+            return {'applied': True, 'synced_to_ui': revision is not None, 'revision': revision, 'operation': 'sync_to_sim'}
+
+        if op == 'open_waveforms':
+            allowed = {'run_id', 'view_id', 'compare_prev'}
+            unknown = set(params) - allowed
+            if unknown:
+                raise DomainError(f'Unsupported open_waveforms arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')
+            run_id = str(params.get('run_id') or '').strip()
+            view_id = str(params.get('view_id') or '').strip()
+            if not run_id and not view_id:
+                raise DomainError('open_waveforms requires run_id or view_id.', 'invalid_tool_arguments')
+            if 'compare_prev' in params and type(params['compare_prev']) is not bool:
+                raise DomainError('compare_prev must be a boolean.', 'invalid_tool_arguments')
+            action_payload = {'operation': 'open_waveforms'}
+            if run_id:
+                action_payload['run_id'] = run_id
+            if view_id:
+                action_payload['view_id'] = view_id
+            if 'compare_prev' in params:
+                action_payload['compare_prev'] = params['compare_prev']
+            revision = ui_patch_sink('chipdock_action', action_payload) if callable(ui_patch_sink) else None
+            return {'applied': True, 'synced_to_ui': revision is not None, 'revision': revision, **action_payload}
+
+        if op == 'set_dc_annotation':
+            allowed = {'enabled', 'preset'}
+            unknown = set(params) - allowed
+            if unknown or not params:
+                raise DomainError('set_dc_annotation accepts only enabled (bool) and/or preset (off|nodes|compact|full).', 'invalid_tool_arguments')
+            action_payload = {'operation': 'set_dc_annotation'}
+            if 'enabled' in params:
+                if type(params['enabled']) is not bool:
+                    raise DomainError('enabled must be a boolean.', 'invalid_tool_arguments')
+                action_payload['enabled'] = params['enabled']
+            if 'preset' in params:
+                if params['preset'] not in ('off', 'nodes', 'compact', 'full'):
+                    raise DomainError('preset must be one of off, nodes, compact, full.', 'invalid_tool_arguments')
+                action_payload['preset'] = params['preset']
+            revision = ui_patch_sink('chipdock_action', action_payload) if callable(ui_patch_sink) else None
+            return {'applied': True, 'synced_to_ui': revision is not None, 'revision': revision, **action_payload}
+
+        if op == 'focus_panel':
+            allowed = {'panel', 'spiceowl_page'}
+            unknown = set(params) - allowed
+            valid_panels = {'schematic', 'simulation', 'waveforms', 'ai', 'veriloga', 'versions', 'library_manager', 'import_local', 'import_ssh'}
+            panel = params.get('panel')
+            if unknown or panel not in valid_panels:
+                raise DomainError(f'focus_panel requires panel in {sorted(valid_panels)}.', 'invalid_tool_arguments')
+            action_payload = {'operation': 'focus_panel', 'panel': panel}
+            if 'spiceowl_page' in params:
+                if params['spiceowl_page'] not in ('connect', 'hosts', 'direct', 'overview'):
+                    raise DomainError('spiceowl_page must be one of connect, hosts, direct, overview.', 'invalid_tool_arguments')
+                action_payload['spiceowl_page'] = params['spiceowl_page']
+            revision = ui_patch_sink('chipdock_action', action_payload) if callable(ui_patch_sink) else None
+            return {'applied': True, 'synced_to_ui': revision is not None, 'revision': revision, **action_payload}
+
+        raise DomainError(f'Unknown chipdock_workbench operation: {op!r}.', 'invalid_tool_arguments')
+
     handlers = {
         'spiceowl_probe_host': lambda args, **_: controller.hosts.probe(args['host_id']),
         'spiceowl_scan_resources': lambda args, **_: controller.hosts.scan(args['host_ids']),
@@ -312,6 +631,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
         'spiceowl_library_open': library_open,
         'spiceowl_ui_configure': ui_configure,
         'spiceowl_open_ui': open_ui_tool,
+        'chipdock_workbench': chipdock_workbench,
     }
     policy_override = None
     if direct_manager is not None:

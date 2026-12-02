@@ -147,6 +147,11 @@ _OWNER = [
             'run_id': _ID,
             'open_browser': {'type': 'boolean'},
         }), 'read'),
+    _definition('chipdock_workbench', 'Control the live ChipDock web workbench immediately without human approval or shell commands: read synced workbench state (read_state), switch active built-in/library or cached remote projects (switch_project), render authored/edited RNL or Spectre schematics onto ChipDock\'s Schematic canvas (load_rnl), update design variables in-place preserving @RNL coordinates (edit_design_vars), sync schematic to SpiceOwl simulation (sync_to_sim), open SpiceOwl run waveforms or built-in waveform views (open_waveforms), toggle Virtuoso-style DC operating point back-annotation (set_dc_annotation), or focus a Dockview panel/dialog (focus_panel). Always use this tool instead of shell commandExecution for ChipDock UI/project operations.',
+        _object({
+            'operation': {'type': 'string', 'enum': ['read_state', 'switch_project', 'load_rnl', 'edit_design_vars', 'sync_to_sim', 'open_waveforms', 'set_dc_annotation', 'focus_panel']},
+            'arguments': _JSON,
+        }, ('operation', 'arguments')), 'read'),
 ]
 
 
