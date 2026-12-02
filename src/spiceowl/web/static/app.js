@@ -433,6 +433,43 @@ function notifyCircuitGitParent(type, payload = {}) {
   }
 }
 
+const SIDEBAR_COLLAPSED_STORAGE_KEY = 'spiceowl.sidebarCollapsed.v1';
+const EMBED_SIDEBAR_COLLAPSED_STORAGE_KEY = 'spiceowl.embed.sidebarCollapsed.v1';
+
+function applySidebarCollapsed(collapsed, {persist = false} = {}) {
+  const isCollapsed = Boolean(collapsed);
+  document.documentElement.dataset.sidebarCollapsed = isCollapsed ? '1' : '0';
+  const btn = document.getElementById('sidebar-toggle');
+  if (btn) {
+    btn.setAttribute('aria-expanded', String(!isCollapsed));
+    const label = isCollapsed ? '展开侧栏' : '收起侧栏为图标栏';
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+  }
+  if (persist) {
+    try {
+      if (isCircuitGitEmbedded()) {
+        sessionStorage.setItem(EMBED_SIDEBAR_COLLAPSED_STORAGE_KEY, isCollapsed ? '1' : '0');
+      } else {
+        localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, isCollapsed ? '1' : '0');
+      }
+    } catch { /* ignore storage restrictions */ }
+  }
+}
+
+function initSidebarRail() {
+  const embedded = isCircuitGitEmbedded();
+  let initial = embedded;
+  try {
+    const saved = embedded
+      ? sessionStorage.getItem(EMBED_SIDEBAR_COLLAPSED_STORAGE_KEY)
+      : localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY);
+    if (saved === '1') initial = true;
+    else if (saved === '0') initial = false;
+  } catch { /* ignore */ }
+  applySidebarCollapsed(initial, {persist: false});
+}
+
 function readCircuitGitUrlHandoff() {
   if (simSourceState.urlHandoffChecked) return;
   simSourceState.urlHandoffChecked = true;
@@ -442,6 +479,7 @@ function readCircuitGitUrlHandoff() {
       simSourceState.embedMode = true;
       document.documentElement.dataset.embed = '1';
     }
+    initSidebarRail();
     const parentOrigin = params.get('parent_origin') || '';
     if (isTrustedCircuitGitOrigin(parentOrigin)) {
       simSourceState.parentOrigin = parentOrigin;
@@ -10374,6 +10412,12 @@ window.addEventListener('message', event => {
 });
 
 document.addEventListener('click', event => {
+  const toggleBtn = event.target.closest('button[data-action="toggle-sidebar"]');
+  if (toggleBtn) {
+    const collapsed = document.documentElement.dataset.sidebarCollapsed === '1';
+    applySidebarCollapsed(!collapsed, {persist: true});
+    return;
+  }
   const btn = event.target.closest('button[data-action^="circuitgit-"]');
   if (!btn) return;
   const action = btn.dataset.action;
