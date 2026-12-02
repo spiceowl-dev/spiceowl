@@ -3189,13 +3189,22 @@ function effectiveAgentBackendId() {
   return codexPanelState.selectedBackend || codexPanelState.status?.backend || 'codex';
 }
 
+function cleanAgentDisplayName(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return 'Codex';
+  const cleaned = s
+    .replace(/\s*[（(]\s*(?:ACP|原生)(?:\s*[·•,/|-]\s*[^)）]*)?\s*[)）]/gi, '')
+    .trim();
+  return cleaned || s;
+}
+
 function activeAgentLabel() {
   if (codexPanelState.status?.connected && codexPanelState.status?.backend_label) {
-    return codexPanelState.status.backend_label;
+    return cleanAgentDisplayName(codexPanelState.status.backend_label);
   }
   const meta = agentBackendMeta(effectiveAgentBackendId());
-  if (meta?.label) return meta.label;
-  return effectiveAgentBackendId() === 'gemini' ? 'Gemini (ACP)' : 'Codex';
+  if (meta?.label) return cleanAgentDisplayName(meta.label);
+  return effectiveAgentBackendId() === 'gemini' ? 'Gemini' : 'Codex';
 }
 
 function buildAgentConnectPayload({includeModel = false, includeProfile = false} = {}) {
@@ -3212,12 +3221,12 @@ function buildAgentConnectPayload({includeModel = false, includeProfile = false}
 function renderAgentBackendOptions(selectedId) {
   const list = codexPanelState.backends || [];
   if (!list.length) {
-    return `<option value="codex" selected>Codex（原生）</option>`;
+    return `<option value="codex" selected>Codex</option>`;
   }
   return list.map(b => {
     const prefix = b.installed ? '✓ ' : '';
     const suffix = b.installed ? '' : '（未安装）';
-    return `<option value="${escape(b.id)}" ${b.id === selectedId ? 'selected' : ''}>${escape(prefix + b.label + suffix)}</option>`;
+    return `<option value="${escape(b.id)}" ${b.id === selectedId ? 'selected' : ''}>${escape(prefix + cleanAgentDisplayName(b.label) + suffix)}</option>`;
   }).join('');
 }
 
