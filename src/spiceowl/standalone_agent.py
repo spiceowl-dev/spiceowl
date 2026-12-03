@@ -280,12 +280,8 @@ def _build_new_project_template(
                 '.end\n'
             )
         return (
-            f'* {project_name} / {cell_name} — New Circuit Project\n'
-            '.param VDD=1.8 RLOAD=10k CLOAD=1p\n'
-            'Vdd vdd 0 {VDD}\n'
-            'Rload vdd out {RLOAD}\n'
-            'Cload out 0 {CLOAD}\n'
-            '.op\n'
+            f'* {project_name} / {cell_name} — Blank Schematic\n'
+            '.param VDD=1.8\n'
             '.end\n'
         )
     # Spectre default
@@ -337,13 +333,10 @@ def _build_new_project_template(
             'acSim ac start=100 stop=1G dec=40\n'
         )
     return (
-        f'// {project_name} / {cell_name} — New Circuit Project\n'
+        f'// {project_name} / {cell_name} — Blank Schematic\n'
         'simulator lang=spectre\n'
-        'parameters VDD=1.8 RLOAD=10k CLOAD=1p\n'
-        'Vdd (vdd 0) vsource dc=VDD\n'
-        'Rload (vdd out) resistor r=RLOAD\n'
-        'Cload (out 0) capacitor c=CLOAD\n'
-        'dcOp dc\n'
+        'global 0\n'
+        'parameters VDD=1.8\n'
     )
 
 
