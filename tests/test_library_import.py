@@ -1355,9 +1355,9 @@ class TestCircuitGitEntryContractAndHttp(unittest.TestCase):
         from spiceowl.skills import BUILTIN_SKILLS, get_skill, list_skills
         from spiceowl.standalone_agent import build_standalone_dispatcher
 
-        # 1. Both ChipDock skills exist and stay byte-identical to canonical skills/*/SKILL.md
+        # 1. All ChipDock skills exist and stay byte-identical to canonical skills/*/SKILL.md
         skill_names = {s["name"] for s in list_skills()["skills"]}
-        for name in ("chipdock-workbench-ops", "chipdock-rnl-design"):
+        for name in ("chipdock-workbench-ops", "chipdock-window-orchestration", "chipdock-rnl-design"):
             self.assertIn(name, skill_names)
             repo_skill = Path(__file__).resolve().parents[1] / "skills" / name / "SKILL.md"
             self.assertTrue(repo_skill.is_file(), f"Missing canonical {repo_skill}")
@@ -1693,10 +1693,130 @@ class TestCircuitGitEntryContractAndHttp(unittest.TestCase):
                 self.assertEqual(st_code, 200)
                 self.assertTrue(get_res["active"])
                 self.assertEqual(get_res["status"]["diagnostics"][0]["line"], 4)
+
+                # 6. Panels field round-trips through /api/chipdock/schematic-status
+                st_code, panel_post = req("POST", "/api/chipdock/schematic-status", {
+                    "schema": "chipdock.schematic-status.v1",
+                    "status": "ready",
+                    "revision": 3,
+                    "file_name": "cell_1.scs",
+                    "panels": {
+                        "open": ["ai", "schematic"],
+                        "visible": ["ai", "schematic"],
+                        "closed": ["simulation", "waveforms", "veriloga", "versions"],
+                        "active": "schematic",
+                        "maximized": None,
+                        "floating": [],
+                    },
+                })
+                self.assertEqual(st_code, 200)
+                self.assertEqual(panel_post["status"]["panels"]["open"], ["ai", "schematic"])
+                self.assertEqual(panel_post["status"]["panels"]["active"], "schematic")
             finally:
                 srv.shutdown()
                 srv.server_close()
                 http_ctrl.close()
+
+    def test_chipdock_manage_panels_orchestration_and_guardrails(self):
+        import threading
+        import time
+        from spiceowl.direct import DirectExecutionManager
+        from spiceowl.domain.common import DomainError
+        from spiceowl.standalone_agent import build_standalone_dispatcher, validate_chipdock_schematic_status
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ctrl = Controller(root, agent_mode="standalone")
+            try:
+                dm = DirectExecutionManager(root, hosts=ctrl.hosts)
+                patches: list[tuple[str, dict]] = []
+                status_box = {"cond": threading.Condition(), "seq": 0, "status": None, "client_seen": False}
+
+                def sink(kind: str, payload: dict) -> int:
+                    patches.append((kind, payload))
+                    return len(patches)
+
+                disp = build_standalone_dispatcher(
+                    ctrl,
+                    direct_manager=dm,
+                    ui_patch_sink=sink,
+                    chipdock_status_box=status_box,
+                )
+
+                # Zero approval policy for manage_panels
+                self.assertEqual(
+                    disp.policy("chipdock_workbench", {"operation": "manage_panels", "arguments": {"preset": "schematic"}}),
+                    "read",
+                )
+
+                # Guardrail: closing AI without allow_close_ai=True is rejected
+                with self.assertRaises(DomainError):
+                    disp.dispatch("chipdock_workbench", {
+                        "operation": "manage_panels",
+                        "arguments": {"close": ["ai"]},
+                    })
+
+                # Explicit allow_close_ai=True succeeds when user explicitly asks
+                closed_ai = disp.dispatch("chipdock_workbench", {
+                    "operation": "manage_panels",
+                    "arguments": {"close": ["ai"], "allow_close_ai": True},
+                })
+                self.assertTrue(closed_ai["applied"])
+                self.assertEqual(patches[-1][1]["close"], ["ai"])
+                self.assertTrue(patches[-1][1]["allow_close_ai"])
+
+                # Stage preset + spiceowl_page + synchronous panels receipt
+                with status_box["cond"]:
+                    status_box["client_seen"] = True
+
+                def fake_panel_ack():
+                    time.sleep(0.04)
+                    rec = validate_chipdock_schematic_status({
+                        "schema": "chipdock.schematic-status.v1",
+                        "status": "ready",
+                        "revision": len(patches) + 1,
+                        "panels": {
+                            "open": ["schematic", "waveforms", "ai"],
+                            "visible": ["schematic", "waveforms", "ai"],
+                            "closed": ["simulation", "veriloga", "versions"],
+                            "active": "waveforms",
+                            "maximized": None,
+                            "floating": [],
+                        },
+                    })
+                    with status_box["cond"]:
+                        status_box["seq"] += 1
+                        status_box["status"] = rec
+                        status_box["cond"].notify_all()
+
+                th = threading.Thread(target=fake_panel_ack, daemon=True)
+                th.start()
+                staged = disp.dispatch("chipdock_workbench", {
+                    "operation": "manage_panels",
+                    "arguments": {
+                        "preset": "analyze",
+                        "open": ["schematic", "waveforms"],
+                        "close": ["simulation"],
+                        "focus": "waveforms",
+                    },
+                })
+                th.join(timeout=2.0)
+                self.assertTrue(staged["applied"])
+                self.assertEqual(staged["preset"], "analyze")
+                self.assertEqual(staged["panels"]["open"], ["schematic", "waveforms", "ai"])
+                self.assertEqual(staged["panels"]["closed"], ["simulation", "veriloga", "versions"])
+
+                # read_state exposes top-level panels snapshot
+                st = disp.dispatch("chipdock_workbench", {"operation": "read_state", "arguments": {}})
+                self.assertEqual(st["panels"]["active"], "waveforms")
+
+                # Empty or invalid preset rejected
+                with self.assertRaises(DomainError):
+                    disp.dispatch("chipdock_workbench", {"operation": "manage_panels", "arguments": {}})
+                with self.assertRaises(DomainError):
+                    disp.dispatch("chipdock_workbench", {"operation": "manage_panels", "arguments": {"preset": "unknown"}})
+            finally:
+                ctrl.close()
 
 
 if __name__ == "__main__":

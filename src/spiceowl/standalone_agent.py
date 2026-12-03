@@ -347,7 +347,7 @@ def validate_chipdock_schematic_status(payload: object) -> dict:
     allowed = {
         'schema', 'status', 'revision', 'file_name', 'project_name', 'cell_name', 'origin',
         'source_sha256', 'layout_mode', 'auto_layout_applied', 'auto_layout_error',
-        'stats', 'diagnostics', 'error_count', 'warning_count', 'design_variables',
+        'stats', 'diagnostics', 'error_count', 'warning_count', 'design_variables', 'panels',
     }
     extra = set(payload) - allowed
     if extra:
@@ -435,7 +435,32 @@ def validate_chipdock_schematic_status(payload: object) -> dict:
         if vn and vv:
             design_variables.append({'name': vn, 'value': vv})
 
-    return {
+    valid_dock_panels = {'schematic', 'simulation', 'waveforms', 'ai', 'veriloga', 'versions'}
+    panels = None
+    raw_panels = payload.get('panels')
+    if isinstance(raw_panels, dict):
+        def _panel_list(val):
+            if not isinstance(val, list):
+                return []
+            out = []
+            for p in val[:12]:
+                sp = _str_opt(p, 32).lower()
+                if sp in valid_dock_panels and sp not in out:
+                    out.append(sp)
+            return out
+
+        active_p = _str_opt(raw_panels.get('active'), 32).lower()
+        max_p = _str_opt(raw_panels.get('maximized'), 32).lower()
+        panels = {
+            'open': _panel_list(raw_panels.get('open')),
+            'visible': _panel_list(raw_panels.get('visible')),
+            'closed': _panel_list(raw_panels.get('closed')),
+            'active': active_p if active_p in valid_dock_panels else None,
+            'maximized': max_p if max_p in valid_dock_panels else None,
+            'floating': _panel_list(raw_panels.get('floating')),
+        }
+
+    result = {
         'schema': 'chipdock.schematic-status.v1',
         'status': status,
         'revision': raw_rev,
@@ -454,6 +479,9 @@ def validate_chipdock_schematic_status(payload: object) -> dict:
         'design_variables': design_variables,
         'updated_at': utcnow(),
     }
+    if panels is not None:
+        result['panels'] = panels
+    return result
 
 
 def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=None,
@@ -789,6 +817,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             entry = circuitgit_entry_box.get('entry') if isinstance(circuitgit_entry_box, dict) else None
             entry_dict = entry if isinstance(entry, dict) else None
             cached = _active_cached_payload()
+            sch_status = _read_schematic_status()
             return {
                 'schema': 'chipdock.workbench-state.v1',
                 'active_circuit': {
@@ -805,7 +834,8 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                     'support_files': sorted(cached['support_files'].keys())[:32],
                     'netlist_preview': _strip_rnl_preview(cached['text'], limit=4000),
                 } if cached else None,
-                'schematic_status': _read_schematic_status(),
+                'schematic_status': sch_status,
+                'panels': sch_status.get('panels') if isinstance(sch_status, dict) else None,
                 'circuitgit_entry_active': entry_dict is not None,
                 'builtin_projects': builtin_projects,
             }
@@ -1128,6 +1158,112 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 action_payload['spiceowl_page'] = params['spiceowl_page']
             revision = ui_patch_sink('chipdock_action', action_payload) if callable(ui_patch_sink) else None
             return {'applied': True, 'synced_to_ui': revision is not None, 'revision': revision, **action_payload}
+
+        if op == 'manage_panels':
+            allowed = {
+                'open', 'close', 'focus', 'preset', 'maximize', 'restore',
+                'reset_layout', 'spiceowl_page', 'allow_close_ai',
+            }
+            unknown = set(params) - allowed
+            if unknown or not params:
+                raise DomainError(
+                    'manage_panels requires at least one of open, close, focus, preset, maximize, restore, reset_layout.',
+                    'invalid_tool_arguments',
+                )
+            valid_dock_panels = {'schematic', 'simulation', 'waveforms', 'ai', 'veriloga', 'versions'}
+            valid_open_panels = valid_dock_panels | {'library_manager', 'import_local', 'import_ssh'}
+            valid_close_panels = valid_dock_panels | {'library_manager'}
+            valid_presets = {'chat_only', 'schematic', 'simulate', 'analyze', 'waveforms', 'full'}
+            action_payload: dict = {'operation': 'manage_panels'}
+            allow_close_ai = params.get('allow_close_ai', False)
+            if type(allow_close_ai) is not bool:
+                raise DomainError('allow_close_ai must be a boolean.', 'invalid_tool_arguments')
+            if 'allow_close_ai' in params:
+                action_payload['allow_close_ai'] = allow_close_ai
+            has_action = False
+            if 'preset' in params:
+                preset = params['preset']
+                if preset not in valid_presets:
+                    raise DomainError(f'preset must be one of {sorted(valid_presets)}.', 'invalid_tool_arguments')
+                action_payload['preset'] = preset
+                has_action = True
+            if 'reset_layout' in params:
+                if type(params['reset_layout']) is not bool:
+                    raise DomainError('reset_layout must be a boolean.', 'invalid_tool_arguments')
+                action_payload['reset_layout'] = params['reset_layout']
+                if params['reset_layout']:
+                    has_action = True
+            if 'restore' in params:
+                if type(params['restore']) is not bool:
+                    raise DomainError('restore must be a boolean.', 'invalid_tool_arguments')
+                action_payload['restore'] = params['restore']
+                if params['restore']:
+                    has_action = True
+            if 'open' in params:
+                raw_open = params['open']
+                if not isinstance(raw_open, list) or len(raw_open) > 12:
+                    raise DomainError('open must be a list of panel names.', 'invalid_tool_arguments')
+                norm_open = []
+                for p in raw_open:
+                    if not isinstance(p, str) or p not in valid_open_panels:
+                        raise DomainError(f'open panels must be in {sorted(valid_open_panels)}.', 'invalid_tool_arguments')
+                    if p not in norm_open:
+                        norm_open.append(p)
+                action_payload['open'] = norm_open
+                if norm_open:
+                    has_action = True
+            if 'close' in params:
+                raw_close = params['close']
+                if not isinstance(raw_close, list) or len(raw_close) > 12:
+                    raise DomainError('close must be a list of panel names.', 'invalid_tool_arguments')
+                norm_close = []
+                for p in raw_close:
+                    if not isinstance(p, str) or p not in valid_close_panels:
+                        raise DomainError(f'close panels must be in {sorted(valid_close_panels)}.', 'invalid_tool_arguments')
+                    if p == 'ai' and not allow_close_ai:
+                        raise DomainError(
+                            "Closing the 'ai' panel requires allow_close_ai=true (only when the user explicitly requests hiding the AI panel).",
+                            'invalid_tool_arguments',
+                        )
+                    if p not in norm_close:
+                        norm_close.append(p)
+                action_payload['close'] = norm_close
+                if norm_close:
+                    has_action = True
+            if 'focus' in params:
+                focus = params['focus']
+                if not isinstance(focus, str) or focus not in valid_open_panels:
+                    raise DomainError(f'focus must be in {sorted(valid_open_panels)}.', 'invalid_tool_arguments')
+                action_payload['focus'] = focus
+                has_action = True
+            if 'maximize' in params:
+                mx = params['maximize']
+                if not isinstance(mx, str) or mx not in valid_dock_panels:
+                    raise DomainError(f'maximize must be in {sorted(valid_dock_panels)}.', 'invalid_tool_arguments')
+                action_payload['maximize'] = mx
+                has_action = True
+            if 'spiceowl_page' in params:
+                if params['spiceowl_page'] not in ('connect', 'hosts', 'direct', 'overview'):
+                    raise DomainError('spiceowl_page must be one of connect, hosts, direct, overview.', 'invalid_tool_arguments')
+                action_payload['spiceowl_page'] = params['spiceowl_page']
+            if not has_action:
+                raise DomainError(
+                    'manage_panels requires at least one effective panel action (open, close, focus, preset, maximize, restore=true, or reset_layout=true).',
+                    'invalid_tool_arguments',
+                )
+            before_seq, client_seen = _snapshot_status_seq()
+            revision = ui_patch_sink('chipdock_action', action_payload) if callable(ui_patch_sink) else None
+            receipt = _wait_for_render_receipt(
+                revision,
+                wait_for_render=True,
+                wait_seconds=1.5,
+                before_seq=before_seq,
+                client_seen=client_seen,
+            )
+            res = {'applied': True, 'synced_to_ui': revision is not None, 'revision': revision, **action_payload}
+            if isinstance(receipt, dict) and isinstance(receipt.get('panels'), dict):
+                res['panels'] = receipt['panels']
+            return res
 
         raise DomainError(f'Unknown chipdock_workbench operation: {op!r}.', 'invalid_tool_arguments')
 

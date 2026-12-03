@@ -1,6 +1,6 @@
 ---
 name: chipdock-workbench-ops
-description: 1-call fast-path operations for controlling the live ChipDock web workbench (create clean brand-new projects, switch built-in or remote Virtuoso/SSH projects, render RNL schematics on canvas with automatic compile/layout receipt, edit design variables preserving @RNL layout, open waveforms, toggle Virtuoso DC back-annotation, focus panels) without ever spiraling into shell commands.
+description: 1-call fast-path operations for controlling the live ChipDock web workbench (create clean brand-new projects, switch built-in or remote Virtuoso/SSH projects, render RNL schematics on canvas with automatic compile/layout receipt, edit design variables preserving @RNL layout, open waveforms, toggle Virtuoso DC back-annotation, orchestrate opening/closing/preset Dockview windows, focus panels) without ever spiraling into shell commands.
 ---
 
 # ChipDock 工作台极速操作指南（1 步直达 · 零 Shell 探测）
@@ -20,8 +20,9 @@ description: 1-call fast-path operations for controlling the live ChipDock web w
 | **同步当前画布原理图到仿真面板** | `chipdock_workbench(operation="sync_to_sim", arguments={})` | 无需重新导出或运行 shell |
 | **在 ChipDock 波形面板打开指定仿真运行或参考波形视图** | `chipdock_workbench(operation="open_waveforms", arguments={"run_id": "<run_id>"})` 或 `{"view_id": "ac" \| "tran" \| "dc" \| "cmrr" \| "noise" \| "dc_op", "compare_prev": true}` | 严禁让用户自己去切标签页或手写脚本画基础图 |
 | **开/关 Virtuoso 风格原理图 DC 工作点回标** | `chipdock_workbench(operation="set_dc_annotation", arguments={"enabled": true, "preset": "compact" \| "nodes" \| "full" \| "off"})` | 无需重新仿真即可即时切换显示层级 |
+| **按阶段动态打开/关闭/最大化/还原/重置工作台窗口**（详见 `chipdock-window-orchestration`） | `chipdock_workbench(operation="manage_panels", arguments={"open": ["schematic"], "close": ["waveforms"], "focus": "schematic"})` 或阶段预设 `{"preset": "chat_only" \| "schematic" \| "simulate" \| "analyze" \| "waveforms" \| "full"}` / `{"maximize": "waveforms"}` / `{"restore": true}` / `{"reset_layout": true}` | 严禁在用户原本全开窗口时擅自关窗，也严禁在未获明确要求时关闭 `ai` 面板 |
 | **显示/聚焦工作台指定面板或导入窗口** | `chipdock_workbench(operation="focus_panel", arguments={"panel": "schematic" \| "simulation" \| "waveforms" \| "ai" \| "veriloga" \| "library_manager" \| "import_ssh", "spiceowl_page": "overview"})` | — |
-| **查看当前 ChipDock 打开的电路、编译诊断与器件摆放数** | 先直接读消息附带的 `[ChipDock 工作台上下文]`（**0 次调用**）；需要详情或查看 `schematic_status` 时调 1 次 `chipdock_workbench(operation="read_state", arguments={})` | 严禁用 `ls` / `find` / `grep` 在磁盘里找网页状态 |
+| **查看当前 ChipDock 打开的电路、窗口开关态、编译诊断与器件摆放数** | 先直接读消息附带的 `[ChipDock 工作台上下文]`（**0 次调用**）；需要详情或查看 `schematic_status` / `panels` 时调 1 次 `chipdock_workbench(operation="read_state", arguments={})` | 严禁用 `ls` / `find` / `grep` 在磁盘里找网页状态 |
 
 ## 2. 铁律
 

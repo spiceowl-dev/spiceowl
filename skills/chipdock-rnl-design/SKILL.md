@@ -8,7 +8,8 @@ description: End-to-end ChipDock + SpiceOwl circuit design loop SOP: create a cl
 当用户要求在 ChipDock 中**新建项目、从零搭建电路、改型优化或验证仿真波形**时，遵循本 4 步极速闭环流程。
 
 ## Step 1：确认规格与边界（绝不编造私密 PDK / Corner / 验收指标）
-- 先读取消息头 `[ChipDock 工作台上下文]` 与 `[SPICEOWL_CTX]`，确认当前电路、设计变量、可用 EDA 主机与仿真器（`spectre` / `ngspice`）。
+- 先读取消息头 `[ChipDock 工作台上下文]` 与 `[SPICEOWL_CTX]`，确认当前电路、设计变量、**当前窗口开关态**、可用 EDA 主机与仿真器（`spectre` / `ngspice`）。
+- 若用户工作台一开始处于极简态（例如仅打开 `ai`，`schematic` / `simulation` / `waveforms` 均关闭），遵循 **`chipdock-window-orchestration`** 在各阶段通过 `chipdock_workbench(operation="manage_panels", ...)` 渐进开关窗口（画图开原理图 → 仿真开仿真 → 复盘开原理图+波形并收起仿真）；若用户原本 4 窗全开，则不擅自替用户关窗。
 - 仅使用真实给定的供电、器件模型、负载与 Spec；缺失的私密 PDK 路径、Corner 或目标阈值明确向用户确认，严禁凭空猜测（若用户只要教学/通用工艺演示，可明确说明使用内置 `mos1` / BSIM 通用模型）。
 
 ## Step 2：干净新建项目或局部更新原理图，并用 `render_receipt` 自检画布
