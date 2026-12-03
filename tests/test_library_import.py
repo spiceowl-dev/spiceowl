@@ -2005,7 +2005,13 @@ class TestOaEscapedCdsLibNames(unittest.TestCase):
                     (work_dir / "shadow_check.ok").write_text("OK\n", encoding="utf-8")
                     return b"", b""
 
-            ns["subprocess"].Popen = lambda *a, **kw: _FakeProc()
+            import types
+
+            ns["subprocess"] = types.SimpleNamespace(
+                Popen=lambda *a, **kw: _FakeProc(),
+                PIPE=subprocess.PIPE,
+                DEVNULL=subprocess.DEVNULL,
+            )
             ok, msg = ns["_shadow_check_and_save"](
                 str(work_dir),
                 str(cds_path),
