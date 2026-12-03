@@ -1,126 +1,166 @@
 ---
 name: spiceowl-sim-report-fast
-description: Fast (<1 min) simulation report SOP: write a concise engineering summary and let SpiceOwl's built-in template & SVG plotter assemble waveform plots and HTML automatically in 1 tool call.
+description: High-craft fast simulation & design report SOP: assemble publication-grade, spec-complete, offline HTML+SVG reports with Spec Compliance Matrix, Design Iteration Journey, clean Bode/Noise/Step plots, engineering tables, honest 5D status, and 1-round quality self-check & refinement.
 ---
 
-# SpiceOwl 极速仿真报告生成 SOP（Fast Mode，<1 分钟出稿）
+# SpiceOwl 高质量快速仿真与设计报告 SOP（Fast Mode · 精炼完整版）
 
-本技能是 SpiceOwl 默认的**极速仿真报告流程**，覆盖 **单次仿真（Single Run）**、**Testbench 汇总（Testbench Rollup）** 与 **项目汇总（Project Rollup）**。Agent 只需提炼真实工程结论与核心信号分组，由 SpiceOwl 内置模板与高精度 SVG 波形绘图引擎在 **1 次零审批工具调用**内自动组装离线自包含 HTML 报告。
+本技能是 SpiceOwl / AInalog 默认的**快速高质量仿真与电路设计报告流程**，覆盖 **单次仿真（Single Run）**、**多轮迭代电路设计交付**、**Testbench / Corner 汇总（Testbench Rollup）** 与 **项目汇总（Project Rollup）**。
 
-## 1. 铁律（反磨蹭规则 · 保证 20~60 秒、2~4 步完成）
+SpiceOwl 内置确定性 SVG 绘图引擎（原生支持线性/对数频率轴、`db20(X)` / `phase(X)` / `mag(X)` / `A - B` / `(A + B)/2` / `A / B` 表达式、自定义实测曲线 `series`、参考线与交越点标注）以及出版级零外链 HTML 模板。**Agent 的核心价值是做好电路工程归纳、指标逐项核对、清晰选图与一次快速自检精修**，而非把时间耗在手写 CSS 上。
 
-1. **绝不手写 HTML / CSS / JS**：严禁自己拼写网页骨架、样式表或脚本，排版全部交给内置模板自动生成。
-2. **绝不自己写 Python / matplotlib 画基础波形图**：常规时域/交流/直流波形以及差分/共模组合图全部交给内置 SVG 绘图引擎自动生成（除非用户明确要求特殊派生图如 FFT 频谱、眼图或直方图）。
-3. **绝不启动浏览器或截屏自检 HTML**：严禁调用浏览器、Playwright 或截图工具验证页面效果，SpiceOwl 前端自带隔离沙箱预览。
-4. **绝不反复多轮复算同一批数据**：提示词已附带关键仿真摘要与信号列表；补充数值最多做 1 次轻量读取即可出稿。
-5. **一切数字仍必须源自真实工具输出，严禁捏造**：严禁编造测量值、伪造趋势或补全缺失 Corner / Spec；未测项或失败项必须明确标注为「未测 / N/A / 失败」，并保持五维结论分离（执行状态、测量有效性、电路指标、工作区与 SOA、依赖来源）。
+## 1. 质量红线与合理自由度
 
-## 2. 标准 2 步极速流程
+1. **逐项回应用户全部指标（零遗漏）**：
+   - 用户提出过的每一项硬指标与关注点（如增益、带宽/UGBW、相位裕度、功耗/电流、噪声、建立时间/过冲、工艺角 TT/SS/FF、管子饱和区等），**都必须进入 `spec_table`（指标核对表）与 `kpis`（带 `spec` 和 `margin`）**。
+   - 若某项用户指标尚未仿真或超出当前测试台范围，必须明确列出并标注 `未测 / N/A` 及原因，绝不回避或默默略过。
+2. **波形图必须「按物理意义分组」，绝不乱堆**：
+   - **禁止把恒定偏置/电源轨（如 `vbias`、`vdd`、`vcm`）与小信号瞬态阶跃（如 `vinp`/`vout`）混在同一张图里**，避免纵轴被拉宽、压扁过冲与建立细节。
+   - **禁止把全部图位浪费在内部偏置节点而忽略最核心的分析域**：例如运放/放大器/滤波器设计，优先展示 **对数频率轴波特图**（`db20(loopGain)` + `phase(loopGain)` 或 `db20(vout / vinp)`，引擎自动标注 `0 dB` 与 `UGBW`）、**局部放大后的瞬态阶跃建立图**（善用 `x_min` / `x_max` 放大上升/下降沿），以及 **噪声频谱 / Corner 对比图**。
+   - **自由补充非索引曲线与派生图**：若某关键数据未被内置 `waveform_index` 索引（如 Spectre ASCII 噪声谱 `noise`、跨迭代/跨 Corner 叠加对比、FFT 频谱、柱状图等），**鼓励**通过 `plots[].series` 直接传入真实数值数组绘制高清交互 SVG（支持 `x_scale: "log"` / `y_scale: "log"`），或在有 Python 权限时用轻量脚本计算/绘制高分图并通过 `images`（`data:image/png;base64,...`）嵌入。
+3. **凡经历多轮迭代优化，必须讲清中间迭代历程（`iterations`）**：
+   - 使用 `iterations` 清晰呈现 `v1 → v2 → ... → 最终签核`：每一轮说明**未达标指标/瓶颈（`bottleneck`）→ 电路拓扑或器件尺寸修改（`changes`）→ 实测指标变化（`metrics`）→ 结论/是否采纳**（含对失败或剔除 run 的诚实说明）。
+   - 配合 `tables` 附上 **器件尺寸表**、**MOS 直流工作点与饱和裕度表**、**多工艺角（TT/SS/FF）对比表**等关键工程表格。
+4. **五维验证状态必须如实填写（告别一排 `unknown`）**：
+   - 主动填写 `dimensions`（`execution` / `measurement` / `performance` / `operating` / `dependencies`），每项给出准确状态与一句简明依据；确实未开展的验证项（如 SOA、Monte Carlo、版图寄生）写清 `未测（范围外）` 与边界说明。
+5. **赋予 Agent 自检与精修自由度（推荐 1 次快速复检，不做浏览器截屏）**：
+   - **默认复用内置模板引擎**（免手写大段 HTML/CSS/JS），也**不启动浏览器/Playwright 截屏**；
+   - 但在调用 `render_fast_report` / `render_fast_scope_report` 后，**务必检查工具返回的 `plot_manifest`、`sections_included` 与 `warnings`**（必要时可回读 `markdown` 或检查曲线范围）：
+     - 核对：用户关心的所有指标是否都已回应？有没有某张图提取失败、信号量级不匹配或时间窗未放大？有没有漏掉波特图/噪声图/迭代历程/器件表？
+     - 若发现任何不满意之处，**允许自由调整参数（重新分组 `plots`、设置 `x_min`/`x_max` 放大边沿、补充 `series`/`images`、完善 `spec_table`/`iterations`/`tables`/`dimensions`）后再次覆盖调用（1~2 次精修即可）**；
+     - 若用户明确需要高度自由的多栏定制排版或交互组件，可直接切入 `spiceowl-sim-report` 深度创作模式并用 `save_ai_report` / `save_scope_report` 落盘。
+6. **数据真实性铁律永不放松**：
+   - 一切数值、曲线、工作区、工艺角结论必须来自真实仿真/测量输出，严禁编造或脑补。
 
-### 第 1 步：核对任务真实结果（0~2 次只读调用）
-- 先直接核对提示词附带的仿真状态、关键诊断与波形信号索引。
-- 若需补充核心实测指标，最多调用 1 次零审批只读工具：`spiceowl_direct_read(operation="waveform_measure" | "waveform_query" | "report", ...)`；TB / Project 汇总可用 `list` 与必要 `report` 快速核对各任务状态。
+## 2. 标准 3 步高质量出稿流程
 
-### 第 2 步：1 次零审批调用自动绘图并归档
-- 单次仿真调用 `spiceowl_direct_control(operation="render_fast_report", ...)`；
-- Testbench / Project 汇总调用 `spiceowl_direct_control(operation="render_fast_scope_report", ...)`；
-- 只需填写结构化工程要点：
-  - `title`：简短中文报告标题；
-  - `summary`：2~4 句简洁明确的工程结论；
-  - `highlights`：3~5 条核心要点（字符串数组）；
-  - `kpis`（可选）：关键指标卡片数组（`label`、`value`、可选 `spec` / `status`: `pass` | `warn` | `fail` | `info`）；
-  - `plots`（可选）：挑选 2~3 组关键信号，例如 `[{"title": "差分输出", "signals": ["VOP", "VON"]}, {"title": "净差分与共模", "signals": ["VOP - VON", "(VOP + VON)/2"]}]`。引擎原生支持 `A - B` 差分与 `(A + B)/2` 共模表达式，**省略 `plots` 也会自动选图**；
-  - `comparison_rows`（仅 `render_fast_scope_report` 可选）：跨任务横向对比表；
-  - `notes`（可选）：告警说明、异常根因或下一步建议；
-  - `images`（可选）：仅当用户明确要求特殊派生图时，附带少量 `data:image/png;base64,...` 图像。
-- 以上工具均为**零审批弹窗**本机归档操作，调用后立即生成离线自包含 HTML 并实时刷新网页「仿真总览（Overview）」，同时返回可直接点击打开的 **`report_url`** 与 **`markdown_link`**。
-- **网页端一键可打开交付铁律**：最终回复用户时，**务必贴出工具返回的 `markdown_link`**（如 `[最终报告](http://127.0.0.1:8765/api/direct/...)`）；若额外保存了工程设计报告，也必须写成零外部 CDN 的自包含 `.html` 文件并用 `[报告名](/绝对路径/report.html)` 链接给出，确保在 AInalog 网页端一键打开预览，严禁只交付打不开的纯文本路径或依赖外部资源的网页。
+### 第 1 步：汇总真实证据与用户需求清单（0~2 次只读调用）
+- 列出用户提出的所有指标要求与验证维度，核对真实仿真结果、波形索引（`waveform_index`）及迭代/Corner 实测指标。
+- 规划 **2~5 张与指标强相关的精选图表**（每张图只放同物理量、同量级信号）。
 
-## 3. 零审批 JSON 调用示例
+### 第 2 步：1 次零审批调用组装完整 HTML 报告
+- 单次设计/验证报告调用 `spiceowl_direct_control(operation="render_fast_report", ...)`；
+- 多任务 / Corner / TB / Project 综合报告调用 `spiceowl_direct_control(operation="render_fast_scope_report", ...)`；
+- 推荐完整填齐以下结构化字段（全为可选，按任务实际提供）：
+  - `title`：清晰中文工程标题；
+  - `summary`：2~4 句总领结论（工艺/条件、硬指标是否全部达标、关键亮点与验证边界）；
+  - `highlights`：3~6 条高信息密度工程要点；
+  - `kpis`：4~6 张核心指标卡片（每张带 `label`、`value`、`spec`、`margin`、`status`: `pass|warn|fail|info`）；
+  - `spec_table`：**设计需求与实测核对表**（`metric`、`target`、`measured`、`margin`、`status`、`note`）——逐一回应用户提出的每个指标；
+  - `plots`：2~5 张精选交互 SVG 图表：
+    - 仿真数据集绘图：`{"title": "...", "dataset": "stbSim.stb", "signals": ["db20(loopGain)"], "x_scale": "log", "hlines": [...], "vlines": [...]}`；
+    - 瞬态局部放大：`{"title": "阶跃上升沿建立细节", "dataset": "tranSim.tran.tran", "signals": ["vinp", "vout"], "x_min": 14e-9, "x_max": 22e-9}`；
+    - 自定义实测曲线（如噪声谱、多角叠加）：`{"title": "输入等效噪声谱 (TT)", "series": [{"name": "TT 噪声", "x": [...], "y": [...], "unit": "nV/√Hz"}], "x_label": "freq", "x_unit": "Hz", "x_scale": "log", "y_scale": "log"}`；
+  - `iterations`：**设计迭代优化历程**（`version`、`title`、`run_id`、`bottleneck`、`changes`、`metrics`、`status`、`note`）；
+  - `tables`：**工程明细表数组**（如器件尺寸表、MOS 直流工作点与饱和裕度表、TT/SS/FF 工艺角对比表、噪声积分表），每表格式 `{"title": "...", "subtitle": "...", "columns": [...], "rows": [...], "note": "..."}`；
+  - `sections`（可选）：深度文字分析小节 `[{"title": "拓扑与折衷分析", "body": "...", "bullets": [...]}]`；
+  - `dimensions`：**五维验证状态** `{"execution": {"status": "pass", "label": "正常收敛", "detail": "..."}, "measurement": {...}, "performance": {...}, "operating": {...}, "dependencies": {...}}`；
+  - `notes`：验证范围边界、已知限制与下一步建议（支持字符串数组 `list[str]` 或字符串）；
+  - `images`（可选）：特殊派生图 `[{"title": "...", "data_uri": "data:image/png;base64,...", "caption": "..."}]`。
 
-### 3.1 单次仿真（Single Run）
+### 第 3 步：检查返回自检清单并交付可点击链接
+- 检查返回值中的 `plot_manifest`、`sections_included` 与 `warnings`：
+  - 若某张图失败（`ok: false`）、纵轴被无关信号拉偏、或遗漏了用户要求的关键指标/迭代记录，立即微调参数重新调用覆盖生成。
+- **网页端一键可打开交付铁律**：最终回复用户时，**务必贴出工具返回的 `markdown_link`**（如 `[T28 五管 OTA 最终设计验证报告](http://127.0.0.1:8765/api/direct/...)`）；若同时在项目目录另存了独立报告，也必须写成零外链自包含 `.html` 并用 `[报告名](/绝对路径/report.html)` 链接给出。
+
+## 3. 高质量零审批 JSON 调用示例（OTA 完整设计交付）
+
 ```json
 {
   "operation": "render_fast_report",
   "arguments": {
-    "run_id": "<run_id>",
-    "title": "tb_amp 瞬态响应极速仿真报告",
-    "summary": "瞬态仿真正常收敛完成，差分输出稳定建立。测得差分增益 7.38x、静态功耗 2.59 mW，共模电平维持在 0.60 V 附近且无明显过冲。",
+    "run_id": "<final_run_id>",
+    "title": "T28 五管 OTA 设计优化与最终验证报告（R5）",
+    "summary": "在 T28 0.9 V、27°C、VCM=0.65 V、CL=1 pF 条件下完成 5 轮尺寸迭代，最终版 R5 测得低频环路增益 43.45 dB、单位增益带宽 360.8 MHz、相位裕度 62.1°、总电源电流 0.527 mA，全部硬指标余量充足；TT/SS/FF 三角下 6 只 MOS 全部处于饱和区。",
     "highlights": [
-      "执行状态：Spectre 正常收敛退出，波形采集完整（psfbin）",
-      "输出摆幅：VOP - VON 峰峰值 442 mV，满足目标线性范围",
-      "共模稳定：(VOP + VON)/2 稳态 601 mV，纹波 < 3 mV"
+      "硬指标全面达标：A0 = 43.45 dB (>10 dB)、UGBW = 360.8 MHz (>100 MHz)、Itotal = 0.527 mA (<1 mA)",
+      "稳定性与噪声兼顾：相位裕度 62.10°，1 MHz 输入等效噪声 3.316 nV/√Hz，1 kHz–1 MHz 积分噪声 5.19 µVrms",
+      "五轮迭代排除尾电流管线性区与 PDK finger-width 越界，最终在 TT/SS/FF 三角全部保持饱和（最小 Vds-Vdsat = 25.9 mV）"
     ],
     "kpis": [
-      {"label": "差分增益", "value": "7.38x", "spec": "> 6.0x", "status": "pass"},
-      {"label": "静态功耗", "value": "2.59 mW", "spec": "< 3.0 mW", "status": "pass"},
-      {"label": "输出共模", "value": "601 mV", "spec": "600 ± 20 mV", "status": "pass"}
+      {"label": "单位增益带宽 UGBW", "value": "360.8 MHz", "spec": "> 100 MHz", "margin": "+260.8 MHz", "status": "pass"},
+      {"label": "低频环路增益 A0", "value": "43.45 dB", "spec": "> 10 dB", "margin": "+33.45 dB", "status": "pass"},
+      {"label": "总电源电流（含偏置）", "value": "0.527 mA", "spec": "< 1.0 mA", "margin": "-47.3%", "status": "pass"},
+      {"label": "相位裕度 PM", "value": "62.10°", "spec": "> 60° (建议)", "margin": "+2.10°", "status": "pass"},
+      {"label": "输入噪声 @1 MHz", "value": "3.316 nV/√Hz", "spec": "越低越佳", "note": "1k–1MHz 积分 5.19 µVrms", "status": "info"},
+      {"label": "MOS 饱和工作区", "value": "6 / 6 SAT", "spec": "全部 SAT", "margin": "min ΔV=25.9 mV", "status": "pass"}
+    ],
+    "spec_table": [
+      {"metric": "低频开环/环路增益 A0", "target": "> 10 dB", "measured": "43.45 dB (TT)", "margin": "+33.45 dB", "status": "pass", "note": "SS 44.32 dB / FF 42.78 dB"},
+      {"metric": "单位增益带宽 UGBW", "target": "> 100 MHz", "measured": "360.8 MHz (TT)", "margin": "+260.8 MHz", "status": "pass", "note": "SS 358.6 MHz / FF 363.5 MHz"},
+      {"metric": "总电源电流 Itotal", "target": "< 1.0 mA", "measured": "0.527 mA (TT)", "margin": "47.3% 余量", "status": "pass", "note": "含 M1–M5 与 Mb/IB 偏置支路"},
+      {"metric": "相位裕度 PM", "target": "≥ 60°（工程目标）", "measured": "62.10° (TT)", "margin": "+2.10°", "status": "pass", "note": "三工艺角均 > 62°"},
+      {"metric": "1% 闭环建立时间", "target": "快速无振铃", "measured": "2.24 / 2.30 ns", "margin": "—", "status": "pass", "note": "0.625→0.675 V 阶跃，微弱过冲"},
+      {"metric": "输入等效噪声", "target": "低噪优化", "measured": "3.32 nV/√Hz @1MHz", "margin": "—", "status": "info", "note": "1 kHz 处 51.54 nV/√Hz（加大 L 降 1/f 噪声）"}
     ],
     "plots": [
-      {"title": "差分输出", "signals": ["VOP", "VON"]},
-      {"title": "净差分与共模", "signals": ["VOP - VON", "(VOP + VON)/2"]}
+      {"title": "STB 环路增益波特图 · 幅度 (dB)", "dataset": "stbSim.stb", "signals": ["db20(loopGain)"], "x_scale": "log"},
+      {"title": "STB 环路增益波特图 · 相位 (°)", "dataset": "stbSim.stb", "signals": ["phase(loopGain)"], "x_scale": "log", "hlines": [{"y": 60, "label": "60° 目标线", "color": "#0f766e"}]},
+      {"title": "单位增益闭环阶跃响应（上升沿局部放大）", "dataset": "tranSim.tran.tran", "signals": ["vinp", "vout"], "x_min": 14e-9, "x_max": 24e-9, "caption": "仅展示输入与输出（已剥离无关直流偏置轨），清晰呈现 2.24 ns 建立与过冲形态"},
+      {"title": "全时段输入/输出瞬态验证", "dataset": "tranSim.tran.tran", "signals": ["vinp", "vout"]}
     ],
-    "notes": ["未配置 AC 稳定性分析，相位裕度标注为 N/A，建议后续补充 stb 验证。"]
+    "iterations": [
+      {
+        "version": "R1",
+        "title": "初始基准五管 OTA",
+        "run_id": "ota5t_tb-151412",
+        "bottleneck": "尾电流管 M5 落入线性区（LIN），且短沟道导致 1/f 噪声与沟道调制偏高",
+        "changes": "搭建对称五管核 M1–M5 + 偏置镜 Mb（IB=60 µA），初始短沟道尺寸验证闭环连通性",
+        "metrics": {"A0": "33.5 dB", "UGBW": "573 MHz", "Itotal": "0.469 mA", "SAT": "5/6 (M5 LIN)"},
+        "status": "fail"
+      },
+      {
+        "version": "R3",
+        "title": "拉大沟道长度 L 降噪并扩宽 M5 恢复饱和",
+        "run_id": "ota5t_tb-151803",
+        "bottleneck": "单指宽度超过 T28 PDK bin 上限，Spectre 报错拒跑",
+        "changes": "将单指宽度拆分为合法多指（W/finger = 1.5 µm / 2.0 µm），保持总宽不变且不放宽模型检查",
+        "status": "fail",
+        "note": "已修复多指参数后进入 R4/R5"
+      },
+      {
+        "version": "R5 (Final)",
+        "title": "三工艺角签核版（全部 SAT + 低噪达标）",
+        "run_id": "ota5t_tb-152215",
+        "changes": "最终定型 M1/M2=180µ/0.54µ (120f), M3/M4=120µ/0.72µ (80f), M5=288µ/0.30µ (144f), Mb=36µ/0.30µ (18f)",
+        "metrics": {"A0": "43.45 dB", "UGBW": "360.8 MHz", "PM": "62.10°", "Itotal": "0.527 mA", "Noise@1M": "3.32 nV/√Hz"},
+        "status": "pass"
+      }
+    ],
+    "tables": [
+      {
+        "title": "最终器件尺寸清单（R5）",
+        "rows": [
+          {"器件": "M1, M2", "模型": "nch_lvt_mac", "总宽 W": "180 µm", "沟长 L": "540 nm", "Fingers": 120, "单指宽": "1.5 µm"},
+          {"器件": "M3, M4", "模型": "pch_lvt_mac", "总宽 W": "120 µm", "沟长 L": "720 nm", "Fingers": 80, "单指宽": "1.5 µm"},
+          {"器件": "M5", "模型": "nch_mac", "总宽 W": "288 µm", "沟长 L": "300 nm", "Fingers": 144, "单指宽": "2.0 µm"},
+          {"器件": "Mb", "模型": "nch_mac", "总宽 W": "36 µm", "沟长 L": "300 nm", "Fingers": 18, "单指宽": "2.0 µm"}
+        ]
+      },
+      {
+        "title": "TT / SS / FF 三工艺角验证汇总",
+        "rows": [
+          {"Corner": "TT (27°C)", "A0 (dB)": 43.45, "UGBW (MHz)": 360.8, "PM (°)": 62.10, "Itotal (mA)": 0.527, "Noise@1M (nV/√Hz)": 3.32, "工作区": "SAT"},
+          {"Corner": "SS (27°C)", "A0 (dB)": 44.32, "UGBW (MHz)": 358.6, "PM (°)": 62.17, "Itotal (mA)": 0.526, "Noise@1M (nV/√Hz)": 3.34, "工作区": "SAT"},
+          {"Corner": "FF (27°C)", "A0 (dB)": 42.78, "UGBW (MHz)": 363.5, "PM (°)": 62.06, "Itotal (mA)": 0.529, "Noise@1M (nV/√Hz)": 3.30, "工作区": "SAT"}
+        ]
+      }
+    ],
+    "dimensions": {
+      "execution": {"status": "pass", "label": "正常完成", "detail": "Spectre 21.1 退出码 0，0 errors / 0 warnings"},
+      "measurement": {"status": "pass", "label": "实测有效", "detail": "STB 721 点、TRAN 2062 点与 ASCII 噪声数据交叉验证一致"},
+      "performance": {"status": "pass", "label": "硬指标全部通过", "detail": "A0、UGBW、Itotal、PM 在 TT/SS/FF 三角全部达标"},
+      "operating": {"status": "pass", "label": "DC 全饱和（未测 SOA）", "detail": "6 只 MOS 全部 region=2，最小 Vds-Vdsat=25.9 mV；未跑瞬态 SOA"},
+      "dependencies": {"status": "info", "label": "部分记录", "detail": "已记录网表 SHA-256 与观测模型文件，未做全量 PDK 审计"}
+    },
+    "notes": [
+      "本次验证范围为 TT/SS/FF @ 0.9 V、27°C、CL=1 pF；尚未覆盖全温度/电压 PVT、蒙特卡洛失配、版图 DRC/LVS 与提取寄生。",
+      "理想偏置电流源 IB=60 µA 的实际电路实现及其噪声贡献不在本测试台范围内，建议下阶段联调带隙/偏置产生电路。"
+    ]
   }
 }
 ```
 
-### 3.2 Testbench 汇总（同 TB 下多次仿真对比）
-```json
-{
-  "operation": "render_fast_scope_report",
-  "arguments": {
-    "scope": "testbench",
-    "project": "analog_lib",
-    "testbench": "tb_amp",
-    "run_ids": ["<run_id_1>", "<run_id_2>"],
-    "title": "analog_lib / tb_amp 跨任务快速对比报告",
-    "summary": "本 Testbench 共汇总 2 次仿真，均顺利收敛。TT 与 SS 条件下增益均高于 6x 规格下限，SS 下建立时间略增 14% 但仍在余量内。",
-    "highlights": [
-      "通过率：2 / 2 任务完成并采集波形",
-      "最差余量：SS 条件下建立时间 8.4 ns（Spec < 10 ns）",
-      "功耗区间：2.31 mW ~ 2.59 mW，整体受控"
-    ],
-    "kpis": [
-      {"label": "完成任务", "value": "2 / 2", "status": "pass"},
-      {"label": "最小增益", "value": "6.85x", "spec": "> 6.0x", "status": "pass"}
-    ],
-    "comparison_rows": [
-      {"run_id": "<run_id_1>", "condition": "TT 27C", "gain": "7.38x", "power": "2.59 mW", "status": "pass"},
-      {"run_id": "<run_id_2>", "condition": "SS 85C", "gain": "6.85x", "power": "2.31 mW", "status": "pass"}
-    ],
-    "plots": [
-      {"title": "净差分输出对比", "signals": ["VOP - VON"]}
-    ],
-    "notes": ["FF -40C 尚未运行，当前归类为未测。"]
-  }
-}
-```
+## 4. 何时切换到深度创作模式（`spiceowl-sim-report`）
 
-### 3.3 Project 汇总（同项目下全部 TB 总览）
-```json
-{
-  "operation": "render_fast_scope_report",
-  "arguments": {
-    "scope": "project",
-    "project": "analog_lib",
-    "run_ids": ["<run_id_1>", "<run_id_2>", "<run_id_3>"],
-    "title": "analog_lib 项目仿真总览报告",
-    "summary": "analog_lib 当前覆盖 2 个 Testbench、3 次仿真，核心瞬态指标全部达标，仅 tb_bias 存在 1 条轻微启动过冲告警待复查。",
-    "highlights": [
-      "tb_amp：2 / 2 通过，增益与共模余量充足",
-      "tb_bias：基准电流稳定，但上电阶段出现 6.2% 过冲",
-      "下一步建议：对 tb_bias 补充慢斜坡上电验证"
-    ],
-    "kpis": [
-      {"label": "覆盖 TB", "value": "2", "status": "info"},
-      {"label": "总通过率", "value": "3 / 3", "status": "pass"}
-    ],
-    "notes": ["未覆盖 Corner 均在对比表中显式标注 N/A。"]
-  }
-}
-```
-
-## 4. 何时改用深度创作模式（`spiceowl-sim-report`）
-
-仅当用户明确要求**自定义复杂多栏版式、深度电路机理剖析或专属交互/派生图表**（如相干 FFT 频谱、柱状线性度、自定义对比控件）时，再读取并遵循 `spiceowl-sim-report` 技能规范，使用 `save_ai_report` / `save_scope_report` 落盘。
+当用户明确要求**自定义复杂多栏交互版式、专题物理推导、多维 PVT 热力图或深度交互控件**时，切换到 `spiceowl-sim-report` 技能规范，可复用 `from spiceowl.report_builder import render_waveform_svg, wrap_editorial_html` 加速构建，并通过 `save_ai_report` / `save_scope_report` 落盘。

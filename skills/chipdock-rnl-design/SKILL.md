@@ -64,3 +64,4 @@ description: End-to-end ChipDock + SpiceOwl circuit design loop SOP: confirm PDK
    - 所有注释、符号文字与节点标签均使用纯 ASCII（避免 `→`/`·` 触发非 ASCII info 诊断），且第 1 行标题注释中不要出现字面 `@RNL`（`@RNL(type="header")` 固定放在第 2 行）；
    - 器件符号的 `@PIN` 坐标与实例 `@PLACE` 坐标全部取整数栅格，确保 `diagnostics == []`（0 error / 0 warning / 0 info）；
    - 使用真实代工厂 PDK 仿真后，第一时间检查 `dcOpInfo` 中所有晶体管工作区（`SAT`/`LIN`/`SUB`）与过驱动余量，若存在 `LIN` 或非预期 `SUB`，迭代尺寸直至目标管子全部进入 `SAT` 再切入最终波形验收。
+   - 完成全部仿真迭代后，遵循 `spiceowl-sim-report-fast` 规范交付最终 HTML 报告：务必通过 `spec_table` 逐项回应用户提出的全部指标、通过 `iterations` 完整呈现从首轮到最终签核的迭代瓶颈与尺寸改动、通过 `tables` 附上器件尺寸 / DC 工作点 / Corner 表、用对数频率波特图（`db20`/`phase`）与干净的瞬态阶跃图（不混入无关直流偏置）及必要噪声/派生图展示波形，填实 `dimensions` 五维结论并对照 `plot_manifest` / `warnings` 做一次快速复检精修后再交付 `markdown_link`。

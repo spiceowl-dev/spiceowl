@@ -1287,8 +1287,14 @@ class DirectExecutionManager:
         summary: str | None = None,
         highlights: list[str] | None = None,
         kpis: list[dict] | None = None,
+        spec_table: list[dict] | None = None,
+        iterations: list[dict] | None = None,
+        tables: list[dict] | None = None,
+        comparison_rows: list[dict] | None = None,
+        sections: list[dict] | None = None,
+        dimensions: dict | None = None,
         plots: list[dict] | None = None,
-        notes: str | None = None,
+        notes: str | list[str] | None = None,
         images: list[dict] | None = None,
         source: str = "agent_fast",
         mode: str = "fast",
@@ -1303,6 +1309,12 @@ class DirectExecutionManager:
             summary=summary,
             highlights=highlights,
             kpis=kpis,
+            spec_table=spec_table,
+            iterations=iterations,
+            tables=tables,
+            comparison_rows=comparison_rows,
+            sections=sections,
+            dimensions=dimensions,
             plots=plots,
             notes=notes,
             images=images,
@@ -1319,6 +1331,9 @@ class DirectExecutionManager:
             mode=built["mode"],
         )
         saved["plot_count"] = built["plot_count"]
+        saved["plot_manifest"] = built.get("plot_manifest", [])
+        saved["sections_included"] = built.get("sections_included", {})
+        saved["warnings"] = built.get("warnings", [])
         return saved
 
     def read_ai_report(self, run_id: str) -> dict | None:
@@ -1515,9 +1530,14 @@ class DirectExecutionManager:
         summary: str | None = None,
         highlights: list[str] | None = None,
         kpis: list[dict] | None = None,
+        spec_table: list[dict] | None = None,
+        iterations: list[dict] | None = None,
+        tables: list[dict] | None = None,
         comparison_rows: list[dict] | None = None,
+        sections: list[dict] | None = None,
+        dimensions: dict | None = None,
         plots: list[dict] | None = None,
-        notes: str | None = None,
+        notes: str | list[str] | None = None,
         images: list[dict] | None = None,
         source: str = "agent_fast",
         mode: str = "fast",
@@ -1535,7 +1555,12 @@ class DirectExecutionManager:
             summary=summary,
             highlights=highlights,
             kpis=kpis,
+            spec_table=spec_table,
+            iterations=iterations,
+            tables=tables,
             comparison_rows=comparison_rows,
+            sections=sections,
+            dimensions=dimensions,
             plots=plots,
             notes=notes,
             images=images,
@@ -1555,6 +1580,9 @@ class DirectExecutionManager:
             mode=built["mode"],
         )
         saved["plot_count"] = built["plot_count"]
+        saved["plot_manifest"] = built.get("plot_manifest", [])
+        saved["sections_included"] = built.get("sections_included", {})
+        saved["warnings"] = built.get("warnings", [])
         return saved
 
     def list_scope_reports(self) -> list[dict]:

@@ -17,7 +17,7 @@ description: Ultra-fast 1-call micro-operations for SpiceOwl Agents (toggle/tune
 | **改网表里的单个参数（温度 `temp`、仿时长 `stop`、电源电压 `vdd` 等）** | `spiceowl_ui_configure(netlist_edits=[{"find": "...", "replace": "..."}])`（若直接提交则直接传给 `submit` 的 `netlist_edits`） | 严禁复写整份几十 KB 网表 |
 | **查哪台服务器最空闲 / 查 SPICE License 余量** | 直接读消息附带的 `[SPICEOWL_CTX]`（**0 次工具调用**）；仅在缺少时调用 1 次只读 `spiceowl_recommend_hosts` | 严禁循环调用 `spiceowl_probe_host` 或 `spiceowl_scan_resources` |
 | **查单次任务状态 / 取消任务 / 拉取结果 / 删除草稿** | `spiceowl_direct_control(operation="status" \| "cancel" \| "collect" \| "delete", arguments={"run_id": "<run_id>"})` | 严禁循环轮询（后台每 4 秒已自动巡检与自动拉取） |
-| **单次/TB/项目快速出报告** | `spiceowl_direct_control(operation="render_fast_report" \| "render_fast_scope_report", ...)`（零审批） | 严禁手写 HTML/CSS/JS、严禁 matplotlib 画常规波形、严禁开浏览器自检 |
+| **单次/TB/项目快速出报告** | `spiceowl_direct_control(operation="render_fast_report" \| "render_fast_scope_report", ...)`（零审批，支持 `spec_table`、`iterations`、`tables`、`dimensions`、对数频率波特图与 `series`/`images`） | 不手写大段 CSS、不开浏览器截屏；但应检查 `plot_manifest`/`warnings` 并允许 1 次精修 |
 
 ## 2. 极速响应原则
 

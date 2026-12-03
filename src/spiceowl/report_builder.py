@@ -14,6 +14,7 @@ Pure Python standard library implementation (zero external dependencies, zero CD
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import cmath
 import html
 import json
 import math
@@ -97,13 +98,17 @@ _UNIT_EXP_BOUNDS: dict[str, tuple[int, int]] = {
 _NON_SI_UNITS = frozenset({
     "dB", "dBc", "dBm", "dBV", "deg", "°", "%", "x", "X", "bit", "bits",
     "LSB", "ppm", "cycles", "cycle", "pts", "samples",
+    "nV/√Hz", "nV/sqrt(Hz)", "uV/√Hz", "V/√Hz", "V/sqrt(Hz)",
+    "pA/√Hz", "fA/√Hz", "uVrms", "µVrms", "mVrms", "rad",
 })
 
 # Regex-only expression parser (NEVER uses eval())
 _SIG_ATOM = r"[A-Za-z0-9_./:$<>\\\[\]]+(?:\([^()]*\))?"
+_RE_FN_WRAP = re.compile(r"^(db20|db|phase|deg|mag|abs)\s*\(\s*(.+)\s*\)$", re.IGNORECASE)
 _RE_AVG_DIV = re.compile(rf"^\(\s*({_SIG_ATOM})\s*\+\s*({_SIG_ATOM})\s*\)\s*/\s*2(?:\.0+)?$")
 _RE_AVG_MUL_L = re.compile(rf"^(?:0\.5|\.5|1\s*/\s*2)\s*\*?\s*\(\s*({_SIG_ATOM})\s*\+\s*({_SIG_ATOM})\s*\)$")
 _RE_AVG_MUL_R = re.compile(rf"^\(\s*({_SIG_ATOM})\s*\+\s*({_SIG_ATOM})\s*\)\s*\*\s*(?:0\.5|\.5)$")
+_RE_RATIO = re.compile(rf"^({_SIG_ATOM})\s*/\s*({_SIG_ATOM})$")
 _RE_DIFF_SP = re.compile(rf"^({_SIG_ATOM})\s+-\s+({_SIG_ATOM})$")
 _RE_DIFF_TIGHT = re.compile(rf"^({_SIG_ATOM})\s*-\s*({_SIG_ATOM})$")
 _RE_SUM = re.compile(rf"^({_SIG_ATOM})\s*\+\s*({_SIG_ATOM})$")
@@ -264,40 +269,60 @@ def parse_signal_expression(expr: str, known_signals: set[str] | None = None) ->
 
     if known_signals:
         if text in known_signals:
-            return {"op": "raw", "raw_signals": [text], "label": text}
+            return {"op": "raw", "raw_signals": [text], "label": text, "transform": None}
         ci_exact = ci_lookup.get(text.lower()) or []
         if len(ci_exact) == 1:
-            return {"op": "raw", "raw_signals": [ci_exact[0]], "label": ci_exact[0]}
+            return {"op": "raw", "raw_signals": [ci_exact[0]], "label": ci_exact[0], "transform": None}
 
-    for pat in (_RE_AVG_DIV, _RE_AVG_MUL_L, _RE_AVG_MUL_R):
-        m = pat.match(text)
+    transform: str | None = None
+    inner_text = text
+    m_fn = _RE_FN_WRAP.match(text)
+    if m_fn:
+        fn_name = m_fn.group(1).lower()
+        transform = "db20" if fn_name in ("db20", "db") else ("phase" if fn_name in ("phase", "deg") else "mag")
+        inner_text = m_fn.group(2).strip()
+
+    def _parse_core(core: str) -> tuple[str, list[str]]:
+        if known_signals:
+            if core in known_signals:
+                return "raw", [core]
+            ci_hit = ci_lookup.get(core.lower()) or []
+            if len(ci_hit) == 1:
+                return "raw", [ci_hit[0]]
+
+        for pat in (_RE_AVG_DIV, _RE_AVG_MUL_L, _RE_AVG_MUL_R):
+            m = pat.match(core)
+            if m:
+                return "avg2", [_resolve(m.group(1)), _resolve(m.group(2))]
+
+        m = _RE_RATIO.match(core)
         if m:
             a, b = _resolve(m.group(1)), _resolve(m.group(2))
-            return {"op": "avg2", "raw_signals": [a, b], "label": text}
+            if not known_signals or (a in known_signals and b in known_signals):
+                return "ratio", [a, b]
 
-    m = _RE_DIFF_SP.match(text)
-    if m:
-        a, b = _resolve(m.group(1)), _resolve(m.group(2))
-        return {"op": "diff", "raw_signals": [a, b], "label": text}
+        m = _RE_DIFF_SP.match(core)
+        if m:
+            return "diff", [_resolve(m.group(1)), _resolve(m.group(2))]
 
-    m = _RE_DIFF_TIGHT.match(text)
-    if m:
-        a_tok, b_tok = m.group(1), m.group(2)
-        a, b = _resolve(a_tok), _resolve(b_tok)
-        if not known_signals or (a in known_signals and b in known_signals):
-            return {"op": "diff", "raw_signals": [a, b], "label": text}
+        m = _RE_DIFF_TIGHT.match(core)
+        if m:
+            a, b = _resolve(m.group(1)), _resolve(m.group(2))
+            if not known_signals or (a in known_signals and b in known_signals):
+                return "diff", [a, b]
 
-    m = _RE_SUM.match(text)
-    if m:
-        a, b = _resolve(m.group(1)), _resolve(m.group(2))
-        return {"op": "sum", "raw_signals": [a, b], "label": text}
+        m = _RE_SUM.match(core)
+        if m:
+            return "sum", [_resolve(m.group(1)), _resolve(m.group(2))]
 
-    m = _RE_NEG.match(text)
-    if m:
-        a = _resolve(m.group(1))
-        return {"op": "neg", "raw_signals": [a], "label": text}
+        m = _RE_NEG.match(core)
+        if m:
+            return "neg", [_resolve(m.group(1))]
 
-    return {"op": "raw", "raw_signals": [_resolve(text)], "label": text}
+        return "raw", [_resolve(core)]
+
+    op, raw_signals = _parse_core(inner_text)
+    return {"op": op, "raw_signals": raw_signals, "label": text, "transform": transform}
 
 
 def _to_sample_value(raw: Any) -> float | complex:
@@ -311,6 +336,24 @@ def _to_sample_value(raw: Any) -> float | complex:
 
 def _to_real(val: float | complex) -> float:
     return abs(val) if isinstance(val, complex) else float(val)
+
+
+def _unwrap_phase_deg(angles_deg: list[float]) -> list[float]:
+    """Continuously unwrap phase in degrees without +/-180 deg branch jumps."""
+    if not angles_deg:
+        return []
+    out: list[float] = [angles_deg[0]]
+    offset = 0.0
+    prev = angles_deg[0]
+    for cur in angles_deg[1:]:
+        diff = cur - prev
+        if diff > 180.0:
+            offset -= 360.0
+        elif diff < -180.0:
+            offset += 360.0
+        out.append(cur + offset)
+        prev = cur
+    return out
 
 
 def _compute_stats(
@@ -404,22 +447,46 @@ def evaluate_query_expressions(
         op = parsed["op"]
         raws = parsed["raw_signals"]
         label = parsed["label"]
+        transform = parsed.get("transform")
         sig_unit = _infer_signal_unit(raws[0], units_map.get(raws[0]))
+        if transform == "db20":
+            sig_unit = "dB"
+        elif transform == "phase":
+            sig_unit = "deg"
+        elif op == "ratio":
+            sig_unit = "V/V" if sig_unit == _infer_signal_unit(raws[1], units_map.get(raws[1])) else ""
+
+        def _apply_transform_vals(vals_complex: list[float | complex]) -> list[float]:
+            if transform == "db20":
+                return [20.0 * math.log10(max(1e-30, abs(v))) for v in vals_complex]
+            if transform == "phase":
+                raw_deg = [
+                    math.degrees(cmath.phase(v)) if isinstance(v, complex) else (0.0 if v >= 0 else 180.0)
+                    for v in vals_complex
+                ]
+                return _unwrap_phase_deg(raw_deg)
+            if transform == "mag":
+                return [abs(v) for v in vals_complex]
+            return [_to_real(v) for v in vals_complex]
 
         if is_exact:
             xs_raw = query_result.get("x") or []
             xs: list[float] = []
-            ys: list[float] = []
+            raw_vals: list[float | complex] = []
             if op in ("raw", "neg"):
                 vals = _as_dict(signals_block.get(raws[0])).get("values") or []
                 for x, rv in zip(xs_raw, vals):
                     if not _is_finite_number(x):
                         continue
                     sv = _to_sample_value(rv)
-                    y = (-_to_real(sv)) if (op == "neg" and not isinstance(sv, complex)) else _to_real(-sv if op == "neg" else sv)
-                    if math.isfinite(y):
+                    comb = -sv if op == "neg" else sv
+                    if isinstance(comb, complex):
+                        if math.isfinite(comb.real) and math.isfinite(comb.imag):
+                            xs.append(float(x))
+                            raw_vals.append(comb)
+                    elif math.isfinite(float(comb)):
                         xs.append(float(x))
-                        ys.append(float(y))
+                        raw_vals.append(float(comb))
             else:
                 vals_a = _as_dict(signals_block.get(raws[0])).get("values") or []
                 vals_b = _as_dict(signals_block.get(raws[1])).get("values") or []
@@ -432,12 +499,20 @@ def evaluate_query_expressions(
                         comb = va - vb
                     elif op == "sum":
                         comb = va + vb
+                    elif op == "ratio":
+                        if abs(vb) <= 1e-30:
+                            continue
+                        comb = va / vb
                     else:  # avg2
                         comb = 0.5 * (va + vb)
-                    y = _to_real(comb)
-                    if math.isfinite(y):
+                    if isinstance(comb, complex):
+                        if math.isfinite(comb.real) and math.isfinite(comb.imag):
+                            xs.append(float(x))
+                            raw_vals.append(comb)
+                    elif math.isfinite(float(comb)):
                         xs.append(float(x))
-                        ys.append(float(y))
+                        raw_vals.append(float(comb))
+            ys = _apply_transform_vals(raw_vals)
             series_out.append({
                 "name": label,
                 "x": xs,
@@ -489,6 +564,13 @@ def evaluate_query_expressions(
                         mid = ba["mid_y"] + bb["mid_y"]
                         lo = ba["min"] + bb["min"]
                         hi = ba["max"] + bb["max"]
+                    elif op == "ratio":
+                        denom = bb["mid_y"]
+                        if abs(denom) <= 1e-30:
+                            xs.pop()
+                            continue
+                        mid = ba["mid_y"] / denom
+                        lo = hi = mid
                     else:  # avg2
                         mid = 0.5 * (ba["mid_y"] + bb["mid_y"])
                         lo = 0.5 * (ba["min"] + bb["min"])
@@ -496,6 +578,12 @@ def evaluate_query_expressions(
                     ys.append(mid)
                     y_lo.append(min(lo, mid))
                     y_hi.append(max(hi, mid))
+            if transform in ("db20", "mag"):
+                ys = _apply_transform_vals(ys)
+                y_lo = _apply_transform_vals(y_lo)
+                y_hi = _apply_transform_vals(y_hi)
+                override_min = None
+                override_max = None
             series_out.append({
                 "name": label,
                 "x": xs,
@@ -570,10 +658,31 @@ def _dataset_rank(ds: dict) -> tuple[int, int, int]:
     return (kind_prio, cnt, sig_cnt)
 
 
-def auto_select_plot_specs(waveform_index: dict | None, max_plots: int = 3) -> list[dict]:
-    """Pick up to ``max_plots`` high-value plot specs automatically from a waveform_index.
+def _dataset_kind(ds: dict) -> str:
+    name = str(ds.get("dataset") or ds.get("name") or "").lower()
+    sweep_name = str(_as_dict(ds.get("sweep")).get("name") or "").lower()
+    if "stb" in name:
+        return "stb"
+    if "noise" in name:
+        return "noise"
+    if "ac" in name or sweep_name in ("freq", "frequency"):
+        return "ac"
+    if "tran" in name or sweep_name == "time":
+        return "tran"
+    if "dc" in name:
+        return "dc"
+    return "other"
 
-    Never invents signal names: every raw signal and derived operand exists in ``ds["signals"]``.
+
+def auto_select_plot_specs(waveform_index: dict | None, max_plots: int = 4) -> list[dict]:
+    """Pick up to ``max_plots`` high-value, multi-domain plot specs automatically.
+
+    Engineering grouping rules:
+    1. Cover multiple analysis domains first (STB/AC Bode plots alongside TRAN I/O)
+       instead of letting internal transient nodes consume every plot slot.
+    2. Never mix unrelated flat DC bias/supply rails (``vbias``, ``vdd``, ``vcm``)
+       into small-signal input/output transient step plots.
+    3. Never invent signal names: every raw signal exists in ``ds["signals"]``.
     """
     if not isinstance(waveform_index, dict) or max_plots <= 0:
         return []
@@ -594,16 +703,7 @@ def auto_select_plot_specs(waveform_index: dict | None, max_plots: int = 3) -> l
     if not eligible:
         return []
 
-    eligible.sort(key=_dataset_rank, reverse=True)
-    primary = eligible[0]
-    ds_name = str(primary.get("dataset") or primary.get("name") or "")
-    sigs = _extract_ds_signals(primary)
-
-    voltage_sigs = [s for s in sigs if not _is_current_signal(s)]
-    current_sigs = [s for s in sigs if _is_current_signal(s)]
-
     def _find_sig_by_base(pool: list[dict], target_base: str) -> str | None:
-        # Prefer exact case-insensitive match on raw name first, then unwrapped base name
         for s in pool:
             if s["name"].lower() == target_base:
                 return s["name"]
@@ -612,107 +712,198 @@ def auto_select_plot_specs(waveform_index: dict | None, max_plots: int = 3) -> l
                 return s["name"]
         return None
 
+    by_kind: dict[str, list[dict]] = {}
+    for ds in eligible:
+        by_kind.setdefault(_dataset_kind(ds), []).append(ds)
+    for k in by_kind:
+        by_kind[k].sort(key=_dataset_rank, reverse=True)
+
     specs: list[dict] = []
-    used_raw: set[str] = set()
+    has_freq_plot = False
 
-    # 1. Differential output pair detection
-    diff_pairs = (
-        ("vop", "von"),
-        ("outp", "outn"),
-        ("voutp", "voutn"),
-        ("out_p", "out_n"),
-        ("vout_p", "vout_n"),
-        ("vo_p", "vo_n"),
-        ("vout_pos", "vout_neg"),
-    )
-    diff_found: tuple[str, str] | None = None
-    for p_key, n_key in diff_pairs:
-        sp = _find_sig_by_base(voltage_sigs, p_key)
-        sn = _find_sig_by_base(voltage_sigs, n_key)
-        if sp and sn and sp != sn:
-            diff_found = (sp, sn)
-            break
-
-    if diff_found is not None:
-        sp, sn = diff_found
-        specs.append({
-            "title": f"差分输出波形 ({sp} / {sn})",
-            "dataset": ds_name,
-            "signals": [sp, sn],
-        })
-        used_raw.update({sp, sn})
-        if len(specs) < max_plots:
+    # 1. Frequency-domain stability (STB) Bode Gain + Phase (log frequency axis)
+    if by_kind.get("stb") and len(specs) < max_plots:
+        stb_ds = by_kind["stb"][0]
+        stb_name = str(stb_ds.get("dataset") or stb_ds.get("name") or "")
+        stb_sigs = _extract_ds_signals(stb_ds)
+        lg_sig = _find_sig_by_base(stb_sigs, "loopgain") or (stb_sigs[0]["name"] if stb_sigs else None)
+        if lg_sig:
             specs.append({
-                "title": "差分净输出与共模",
-                "dataset": ds_name,
-                "signals": [f"{sp} - {sn}", f"({sp} + {sn})/2"],
+                "title": f"环路增益波特图 · 幅度 ({lg_sig})",
+                "dataset": stb_name,
+                "signals": [f"db20({lg_sig})"],
+                "x_scale": "log",
             })
+            has_freq_plot = True
+            if len(specs) < max_plots:
+                specs.append({
+                    "title": f"环路增益波特图 · 相位 ({lg_sig})",
+                    "dataset": stb_name,
+                    "signals": [f"phase({lg_sig})"],
+                    "x_scale": "log",
+                })
 
-    # 2. Input / control / bias / single-ended output signals
-    priority_bases = (
-        "vip", "vin", "inp", "inn", "vinp", "vinn", "in_p", "in_n",
-        "vout", "out", "vo", "in", "vi",
-        "clk", "clock", "rst", "reset", "en",
-        "cmfb", "vcm", "vref", "vbias", "vbg", "vdd", "avdd", "dvdd",
-    )
-    picked_ctrl: list[str] = []
-    for base in priority_bases:
-        found = _find_sig_by_base(voltage_sigs, base)
-        if found and found not in used_raw and found not in picked_ctrl:
-            picked_ctrl.append(found)
-            if len(picked_ctrl) >= 4:
+    # 2. Frequency-domain AC Gain + Phase (if no STB already plotted, or as complementary plot)
+    if by_kind.get("ac") and not has_freq_plot and len(specs) < max_plots:
+        ac_ds = by_kind["ac"][0]
+        ac_name = str(ac_ds.get("dataset") or ac_ds.get("name") or "")
+        ac_sigs = [s for s in _extract_ds_signals(ac_ds) if not _is_current_signal(s) and not _is_ground_signal(s)]
+        diff_pairs_ac = (("vop", "von"), ("outp", "outn"), ("voutp", "voutn"), ("vout_p", "vout_n"))
+        ac_expr: str | None = None
+        for pk, nk in diff_pairs_ac:
+            sp = _find_sig_by_base(ac_sigs, pk)
+            sn = _find_sig_by_base(ac_sigs, nk)
+            if sp and sn and sp != sn:
+                ac_expr = f"{sp} - {sn}"
+                break
+        if ac_expr is None:
+            for key in ("vout", "out", "vo"):
+                found = _find_sig_by_base(ac_sigs, key)
+                if found:
+                    ac_expr = found
+                    break
+        if ac_expr is None and ac_sigs:
+            ac_expr = ac_sigs[0]["name"]
+        if ac_expr:
+            specs.append({
+                "title": f"AC 频响波特图 · 幅度 ({ac_expr})",
+                "dataset": ac_name,
+                "signals": [f"db20({ac_expr})"],
+                "x_scale": "log",
+            })
+            has_freq_plot = True
+            if len(specs) < max_plots:
+                specs.append({
+                    "title": f"AC 频响波特图 · 相位 ({ac_expr})",
+                    "dataset": ac_name,
+                    "signals": [f"phase({ac_expr})"],
+                    "x_scale": "log",
+                })
+
+    # 3. Primary Transient I/O plot (strictly separating signal waveforms from flat DC bias/supply rails)
+    used_tran_raw: set[str] = set()
+    tran_ds = by_kind["tran"][0] if by_kind.get("tran") else None
+    if tran_ds is not None and len(specs) < max_plots:
+        ds_name = str(tran_ds.get("dataset") or tran_ds.get("name") or "")
+        sigs = _extract_ds_signals(tran_ds)
+        voltage_sigs = [s for s in sigs if not _is_current_signal(s) and not _is_ground_signal(s)]
+        current_sigs = [s for s in sigs if _is_current_signal(s)]
+
+        diff_pairs = (
+            ("vop", "von"),
+            ("outp", "outn"),
+            ("voutp", "voutn"),
+            ("out_p", "out_n"),
+            ("vout_p", "vout_n"),
+            ("vo_p", "vo_n"),
+            ("vout_pos", "vout_neg"),
+        )
+        diff_found: tuple[str, str] | None = None
+        for p_key, n_key in diff_pairs:
+            sp = _find_sig_by_base(voltage_sigs, p_key)
+            sn = _find_sig_by_base(voltage_sigs, n_key)
+            if sp and sn and sp != sn:
+                diff_found = (sp, sn)
                 break
 
-    if picked_ctrl and len(specs) < max_plots:
-        plot_title = "输入 / 偏置与控制波形" if diff_found is not None else "关键节点波形"
-        specs.append({
-            "title": plot_title,
-            "dataset": ds_name,
-            "signals": picked_ctrl,
-        })
-        used_raw.update(picked_ctrl)
-
-    # 3. Supply / branch current plot if slot remains
-    if current_sigs and len(specs) < max_plots:
-        cur_names = [s["name"] for s in current_sigs[:4]]
-        specs.append({
-            "title": "电源与支路电流波形",
-            "dataset": ds_name,
-            "signals": cur_names,
-        })
-        used_raw.update(cur_names)
-
-    # 4. Fallback for arbitrary circuits on primary dataset
-    if len(specs) < max_plots:
-        non_gnd = [s["name"] for s in sigs if s["name"] not in used_raw and not _is_ground_signal(s)]
-        if not non_gnd and not specs:
-            non_gnd = [s["name"] for s in sigs if s["name"] not in used_raw]
-        idx = 0
-        while non_gnd and len(specs) < max_plots and (len(specs) == 0 or idx == 0):
-            chunk = non_gnd[:4]
-            non_gnd = non_gnd[4:]
-            idx += 1
+        if diff_found is not None:
+            sp, sn = diff_found
             specs.append({
-                "title": f"仿真信号波形 ({ds_name})" if idx == 1 else f"补充信号波形 #{idx} ({ds_name})",
+                "title": f"差分输出波形 ({sp} / {sn})",
                 "dataset": ds_name,
-                "signals": chunk,
+                "signals": [sp, sn],
             })
-            used_raw.update(chunk)
+            used_tran_raw.update({sp, sn})
+            if len(specs) < max_plots:
+                specs.append({
+                    "title": "差分净输出与共模",
+                    "dataset": ds_name,
+                    "signals": [f"{sp} - {sn}", f"({sp} + {sn})/2"],
+                })
+        else:
+            # Clean dynamic I/O signal group ONLY — never lump vbias/vdd/vcm into signal step plots
+            io_bases = ("vinp", "vout", "vip", "vin", "inp", "inn", "in_p", "in_n", "out", "vo", "in", "vi")
+            picked_io: list[str] = []
+            for base in io_bases:
+                found = _find_sig_by_base(voltage_sigs, base)
+                if found and found not in used_tran_raw and found not in picked_io:
+                    picked_io.append(found)
+                    if len(picked_io) >= 3:
+                        break
+            if picked_io:
+                specs.append({
+                    "title": "输入与输出瞬态响应",
+                    "dataset": ds_name,
+                    "signals": picked_io,
+                })
+                used_tran_raw.update(picked_io)
 
-    # 5. If another distinct dataset (e.g. AC alongside TRAN) exists and slot remains
-    if len(specs) < max_plots and len(eligible) > 1:
-        for alt_ds in eligible[1:]:
+        # Supply / branch current plot (negate supply pin currents like VDD:p so current reads positive when convenient?
+        # Keep raw signal name to preserve exact simulator fidelity!)
+        if current_sigs and len(specs) < max_plots:
+            cur_names = [s["name"] for s in current_sigs[:4]]
+            specs.append({
+                "title": "电源与支路瞬态电流",
+                "dataset": ds_name,
+                "signals": cur_names,
+            })
+            used_tran_raw.update(cur_names)
+
+        # Separate DC bias / control / internal nodes plot only if slots remain
+        if len(specs) < max_plots:
+            bias_bases = ("clk", "clock", "rst", "reset", "en", "cmfb", "vcm", "vref", "vbias", "vbg")
+            picked_bias: list[str] = []
+            for base in bias_bases:
+                found = _find_sig_by_base(voltage_sigs, base)
+                if found and found not in used_tran_raw and found not in picked_bias:
+                    picked_bias.append(found)
+                    if len(picked_bias) >= 4:
+                        break
+            if picked_bias:
+                specs.append({
+                    "title": "偏置与控制节点波形",
+                    "dataset": ds_name,
+                    "signals": picked_bias,
+                })
+                used_tran_raw.update(picked_bias)
+
+    # 4. DC sweep / other datasets if slots remain
+    if len(specs) < max_plots:
+        already_ds = {s.get("dataset") for s in specs}
+        for ds in sorted(eligible, key=_dataset_rank, reverse=True):
             if len(specs) >= max_plots:
                 break
-            alt_name = str(alt_ds.get("dataset") or alt_ds.get("name") or "")
-            alt_sigs = _extract_ds_signals(alt_ds)
-            alt_non_gnd = [s["name"] for s in alt_sigs if not _is_ground_signal(s)] or [s["name"] for s in alt_sigs]
-            if alt_non_gnd:
+            dn = str(ds.get("dataset") or ds.get("name") or "")
+            if dn in already_ds:
+                continue
+            ds_sigs = _extract_ds_signals(ds)
+            non_gnd = [s["name"] for s in ds_sigs if not _is_ground_signal(s)] or [s["name"] for s in ds_sigs]
+            if not non_gnd:
+                continue
+            kind = _dataset_kind(ds)
+            if kind in ("ac", "stb"):
                 specs.append({
-                    "title": f"辅助数据集波形 ({alt_name})",
-                    "dataset": alt_name,
-                    "signals": alt_non_gnd[:4],
+                    "title": f"频域响应 ({dn})",
+                    "dataset": dn,
+                    "signals": [f"db20({non_gnd[0]})"],
+                    "x_scale": "log",
                 })
+            else:
+                specs.append({
+                    "title": f"仿真信号波形 ({dn})",
+                    "dataset": dn,
+                    "signals": non_gnd[:4],
+                })
+            already_ds.add(dn)
+
+    # 5. Final fallback if still empty
+    if not specs and eligible:
+        primary = sorted(eligible, key=_dataset_rank, reverse=True)[0]
+        dn = str(primary.get("dataset") or primary.get("name") or "")
+        ds_sigs = _extract_ds_signals(primary)
+        non_gnd = [s["name"] for s in ds_sigs if not _is_ground_signal(s)] or [s["name"] for s in ds_sigs]
+        if non_gnd:
+            specs.append({"title": f"仿真信号波形 ({dn})", "dataset": dn, "signals": non_gnd[:4]})
 
     return specs[:max_plots]
 
@@ -856,6 +1047,50 @@ def _fmt_tick(value: float, divisor: float) -> str:
     return _trim_fixed(scaled, 3)
 
 
+def _compute_log_bounds(lo: float, hi: float) -> tuple[float, float, list[float]]:
+    """Compute decade log10 bounds and major ticks (10^k) for positive axes."""
+    if not (math.isfinite(lo) and math.isfinite(hi) and lo > 0 and hi > 0):
+        return 0.0, 1.0, [1.0, 10.0]
+    e_min = math.floor(math.log10(lo))
+    e_max = math.ceil(math.log10(hi))
+    if e_max <= e_min:
+        e_max = e_min + 1
+    span = e_max - e_min
+    step = 1 if span <= 9 else 2
+    ticks = [10.0 ** e for e in range(e_min, e_max + 1, step)]
+    if len(ticks) < 2:
+        ticks = [10.0 ** e_min, 10.0 ** e_max]
+    return float(e_min), float(e_max), ticks
+
+
+def _fmt_log_tick(value: float, unit: str = "") -> str:
+    if not (math.isfinite(value) and value > 0):
+        return ""
+    exp = int(round(math.log10(value)))
+    if unit == "Hz" or not unit:
+        freq_labels = {
+            -3: "1m", -2: "10m", -1: "0.1",
+            0: "1", 1: "10", 2: "100", 3: "1k", 4: "10k", 5: "100k",
+            6: "1M", 7: "10M", 8: "100M", 9: "1G", 10: "10G", 11: "100G", 12: "1T",
+        }
+        if exp in freq_labels:
+            return freq_labels[exp]
+    return f"1e{exp}"
+
+
+def _find_zero_db_crossing(xs: list[float], ys: list[float], *, log_x: bool = True) -> float | None:
+    """Return the first downward 0 dB unity-gain crossing frequency via log-linear interpolation."""
+    for i in range(len(xs) - 1):
+        y0, y1 = ys[i], ys[i + 1]
+        if y0 >= 0.0 and y1 < 0.0 and y0 > y1:
+            frac = y0 / (y0 - y1)
+            x0, x1 = xs[i], xs[i + 1]
+            if log_x and x0 > 0 and x1 > 0:
+                return 10.0 ** (math.log10(x0) + frac * (math.log10(x1) - math.log10(x0)))
+            return x0 + frac * (x1 - x0)
+    return None
+
+
 def render_waveform_svg(
     series_list: list[dict],
     *,
@@ -866,8 +1101,13 @@ def render_waveform_svg(
     caption: str = "",
     width: int = 680,
     height: int = 250,
+    x_scale: str = "auto",
+    y_scale: str = "linear",
+    hlines: list[dict] | None = None,
+    vlines: list[dict] | None = None,
+    annotations: list[dict] | None = None,
 ) -> str:
-    """Render a crisp, responsive, interactive inline SVG waveform card."""
+    """Render a crisp, responsive, interactive inline SVG waveform card (supports linear & log axes)."""
     w = max(320, int(width))
     h = max(160, int(height))
     pad_l, pad_r, pad_t, pad_b = 64, 20, 18, 40
@@ -877,6 +1117,9 @@ def render_waveform_svg(
     valid_series: list[dict] = []
     all_x: list[float] = []
     all_y: list[float] = []
+
+    req_x_scale = str(x_scale or "auto").strip().lower()
+    req_y_scale = str(y_scale or "linear").strip().lower()
 
     for idx, raw_s in enumerate(series_list or []):
         if not isinstance(raw_s, dict):
@@ -896,6 +1139,10 @@ def render_waveform_svg(
             if not (_is_finite_number(xk) and _is_finite_number(yk)):
                 continue
             fx, fy = float(xk), float(yk)
+            if req_x_scale == "log" and fx <= 0.0:
+                continue
+            if req_y_scale == "log" and fy <= 0.0:
+                continue
             xs_clean.append(fx)
             ys_clean.append(fy)
             if has_env and _is_finite_number(y_lo_in[k]) and _is_finite_number(y_hi_in[k]):
@@ -948,24 +1195,53 @@ def render_waveform_svg(
 
     raw_x_min, raw_x_max = min(all_x), max(all_x)
     raw_y_min, raw_y_max = min(all_y), max(all_y)
-    # Give Y axis slight headroom if non-flat
-    if raw_y_max > raw_y_min:
-        y_margin = (raw_y_max - raw_y_min) * 0.05
-        raw_y_min -= y_margin
-        raw_y_max += y_margin
 
-    x_min, x_max, x_ticks = _compute_axis_bounds(raw_x_min, raw_x_max, tick_count=5)
-    y_min, y_max, y_ticks = _compute_axis_bounds(raw_y_min, raw_y_max, tick_count=5)
-    x_span = x_max - x_min if x_max > x_min else 1.0
-    y_span = y_max - y_min if y_max > y_min else 1.0
+    # Determine effective log vs linear axis scales
+    is_freq_axis = x_label.strip().lower() in ("freq", "frequency", "f") or eff_x_unit == "Hz"
+    use_log_x = (
+        (req_x_scale == "log" or (req_x_scale == "auto" and is_freq_axis and raw_x_min > 0 and raw_x_max / max(raw_x_min, 1e-30) >= 20.0))
+        and raw_x_min > 0.0
+        and raw_x_max > raw_x_min
+    )
+    use_log_y = req_y_scale == "log" and raw_y_min > 0.0 and raw_y_max > raw_y_min
 
-    x_div, x_axis_unit = _choose_axis_scale(x_min, x_max, eff_x_unit)
-    y_div, y_axis_unit = _choose_axis_scale(y_min, y_max, eff_y_unit)
+    # Drop any non-positive X points if auto-switched to log X
+    if use_log_x:
+        x_log_min, x_log_max, x_ticks = _compute_log_bounds(raw_x_min, raw_x_max)
+        x_min, x_max = 10.0 ** x_log_min, 10.0 ** x_log_max
+        x_log_span = max(1e-9, x_log_max - x_log_min)
+        x_div, x_axis_unit = 1.0, eff_x_unit
+    else:
+        x_min, x_max, x_ticks = _compute_axis_bounds(raw_x_min, raw_x_max, tick_count=5)
+        x_span = x_max - x_min if x_max > x_min else 1.0
+        x_div, x_axis_unit = _choose_axis_scale(x_min, x_max, eff_x_unit)
+        x_log_min, x_log_max, x_log_span = 0.0, 1.0, 1.0
+
+    if use_log_y:
+        y_log_min, y_log_max, y_ticks = _compute_log_bounds(raw_y_min, raw_y_max)
+        y_min, y_max = 10.0 ** y_log_min, 10.0 ** y_log_max
+        y_log_span = max(1e-9, y_log_max - y_log_min)
+        y_div, y_axis_unit = 1.0, eff_y_unit
+    else:
+        if raw_y_max > raw_y_min:
+            y_margin = (raw_y_max - raw_y_min) * 0.06
+            raw_y_min -= y_margin
+            raw_y_max += y_margin
+        y_min, y_max, y_ticks = _compute_axis_bounds(raw_y_min, raw_y_max, tick_count=5)
+        y_span = y_max - y_min if y_max > y_min else 1.0
+        y_div, y_axis_unit = _choose_axis_scale(y_min, y_max, eff_y_unit)
+        y_log_min, y_log_max, y_log_span = 0.0, 1.0, 1.0
 
     def _px(x_val: float) -> float:
+        if use_log_x:
+            lx = math.log10(max(1e-30, x_val))
+            return pad_l + (lx - x_log_min) / x_log_span * plot_w
         return pad_l + (x_val - x_min) / x_span * plot_w
 
     def _py(y_val: float) -> float:
+        if use_log_y:
+            ly = math.log10(max(1e-30, y_val))
+            return pad_t + (y_log_max - ly) / y_log_span * plot_h
         return pad_t + (y_max - y_val) / y_span * plot_h
 
     svg_parts: list[str] = []
@@ -980,16 +1256,17 @@ def render_waveform_svg(
         py = _py(yt)
         if py < pad_t - 0.5 or py > pad_t + plot_h + 0.5:
             continue
-        is_zero = abs(yt) < 1e-12 and (y_min < 0 < y_max)
+        is_zero = (not use_log_y) and abs(yt) < 1e-12 and (y_min < 0 < y_max)
         stroke = "#cbd5e1" if is_zero else "#e2e8f0"
         dash = "" if is_zero else ' stroke-dasharray="3,3"'
         svg_parts.append(
             f'<line x1="{pad_l}" y1="{py:.1f}" x2="{pad_l + plot_w}" y2="{py:.1f}" '
             f'stroke="{stroke}" stroke-width="1"{dash}/>'
         )
+        tick_lbl = _fmt_log_tick(yt, eff_y_unit) if use_log_y else _fmt_tick(yt, y_div)
         svg_parts.append(
             f'<text x="{pad_l - 8}" y="{py + 3.5:.1f}" text-anchor="end" '
-            f'class="wf-tick">{html.escape(_fmt_tick(yt, y_div))}</text>'
+            f'class="wf-tick">{html.escape(tick_lbl)}</text>'
         )
 
     # Vertical grid + X ticks
@@ -1001,30 +1278,88 @@ def render_waveform_svg(
             f'<line x1="{px:.1f}" y1="{pad_t}" x2="{px:.1f}" y2="{pad_t + plot_h}" '
             f'stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>'
         )
+        tick_lbl = _fmt_log_tick(xt, eff_x_unit) if use_log_x else _fmt_tick(xt, x_div)
         svg_parts.append(
             f'<text x="{px:.1f}" y="{pad_t + plot_h + 16}" text-anchor="middle" '
-            f'class="wf-tick">{html.escape(_fmt_tick(xt, x_div))}</text>'
+            f'class="wf-tick">{html.escape(tick_lbl)}</text>'
         )
 
     # Axis labels
     x_title = f"{x_label} ({x_axis_unit})" if x_axis_unit else x_label
+    if use_log_x:
+        x_title = f"{x_title} [log]"
     svg_parts.append(
         f'<text x="{pad_l + plot_w / 2:.1f}" y="{h - 6}" text-anchor="middle" '
         f'class="wf-axis-label">{html.escape(x_title)}</text>'
     )
     if y_axis_unit:
+        y_title = f"{y_axis_unit} [log]" if use_log_y else y_axis_unit
         svg_parts.append(
             f'<text x="14" y="{pad_t + plot_h / 2:.1f}" text-anchor="middle" '
             f'transform="rotate(-90 14 {pad_t + plot_h / 2:.1f})" '
-            f'class="wf-axis-label">{html.escape(y_axis_unit)}</text>'
+            f'class="wf-axis-label">{html.escape(y_title)}</text>'
         )
+
+    # Reference lines & auto Bode 0 dB / UGBW marker
+    eff_hlines = [dict(h_item) for h_item in (hlines or []) if isinstance(h_item, dict)]
+    eff_vlines = [dict(v_item) for v_item in (vlines or []) if isinstance(v_item, dict)]
+    eff_ann = [dict(a_item) for a_item in (annotations or []) if isinstance(a_item, dict)]
+    if use_log_x and eff_y_unit == "dB" and not eff_hlines and not eff_vlines and not eff_ann:
+        if y_min < 0.0 < y_max:
+            eff_hlines.append({"y": 0.0, "label": "0 dB", "color": "#94a3b8"})
+            ugbw = _find_zero_db_crossing(valid_series[0]["x"], valid_series[0]["y"], log_x=True)
+            if ugbw is not None and x_min <= ugbw <= x_max:
+                eff_vlines.append({"x": ugbw, "label": f"UGBW {format_si(ugbw, 'Hz')}", "color": "#0f766e"})
+                eff_ann.append({"x": ugbw, "y": 0.0, "color": "#0f766e"})
+
+    for hl in eff_hlines:
+        if not _is_finite_number(hl.get("y")):
+            continue
+        hy = float(hl["y"])
+        if use_log_y and hy <= 0:
+            continue
+        py = _py(hy)
+        if pad_t <= py <= pad_t + plot_h:
+            col = str(hl.get("color") or "#dc2626")
+            svg_parts.append(
+                f'<line x1="{pad_l}" y1="{py:.1f}" x2="{pad_l + plot_w}" y2="{py:.1f}" '
+                f'stroke="{html.escape(col)}" stroke-width="1.1" stroke-dasharray="4,3" opacity="0.85"/>'
+            )
+            lbl = str(hl.get("label") or "").strip()
+            if lbl:
+                svg_parts.append(
+                    f'<text x="{pad_l + plot_w - 4}" y="{max(pad_t + 10, py - 4):.1f}" text-anchor="end" '
+                    f'fill="{html.escape(col)}" font-size="10" font-weight="600">{html.escape(lbl)}</text>'
+                )
+
+    for vl in eff_vlines:
+        if not _is_finite_number(vl.get("x")):
+            continue
+        vx = float(vl["x"])
+        if use_log_x and vx <= 0:
+            continue
+        px = _px(vx)
+        if pad_l <= px <= pad_l + plot_w:
+            col = str(vl.get("color") or "#0f766e")
+            svg_parts.append(
+                f'<line x1="{px:.1f}" y1="{pad_t}" x2="{px:.1f}" y2="{pad_t + plot_h}" '
+                f'stroke="{html.escape(col)}" stroke-width="1.1" stroke-dasharray="4,3" opacity="0.85"/>'
+            )
+            lbl = str(vl.get("label") or "").strip()
+            if lbl:
+                anchor = "end" if px > pad_l + plot_w * 0.72 else "start"
+                dx_lbl = -4 if anchor == "end" else 4
+                svg_parts.append(
+                    f'<text x="{px + dx_lbl:.1f}" y="{pad_t + 12}" text-anchor="{anchor}" '
+                    f'fill="{html.escape(col)}" font-size="10" font-weight="600">{html.escape(lbl)}</text>'
+                )
 
     # Traces (envelope band + peak-preserving polyline)
     meta_traces: list[dict] = []
     for idx, s in enumerate(valid_series):
         color = s["color"]
         g_parts: list[str] = [f'<g class="wf-trace" data-trace-idx="{idx}">']
-        if s["y_lo"] is not None and s["y_hi"] is not None:
+        if s["y_lo"] is not None and s["y_hi"] is not None and not use_log_y:
             has_spread = any(abs(hi - lo) > 1e-12 * max(1.0, abs(hi), abs(lo)) for lo, hi in zip(s["y_lo"], s["y_hi"]))
             if has_spread:
                 ex, elo, ehi = _downsample_envelope(s["x"], s["y_lo"], s["y_hi"], max_buckets=200)
@@ -1055,6 +1390,28 @@ def render_waveform_svg(
             "unit": s["unit"] or eff_y_unit,
         })
 
+    # Annotation dots
+    for ann in eff_ann:
+        if not (_is_finite_number(ann.get("x")) and _is_finite_number(ann.get("y"))):
+            continue
+        ax, ay = float(ann["x"]), float(ann["y"])
+        if (use_log_x and ax <= 0) or (use_log_y and ay <= 0):
+            continue
+        px, py = _px(ax), _py(ay)
+        if pad_l <= px <= pad_l + plot_w and pad_t <= py <= pad_t + plot_h:
+            col = str(ann.get("color") or "#0f766e")
+            svg_parts.append(
+                f'<circle cx="{px:.1f}" cy="{py:.1f}" r="4" fill="{html.escape(col)}" stroke="#ffffff" stroke-width="1.5"/>'
+            )
+            albl = str(ann.get("label") or "").strip()
+            if albl:
+                anchor = "end" if px > pad_l + plot_w * 0.72 else "start"
+                dx_lbl = -6 if anchor == "end" else 6
+                svg_parts.append(
+                    f'<text x="{px + dx_lbl:.1f}" y="{max(pad_t + 12, py - 6):.1f}" text-anchor="{anchor}" '
+                    f'fill="{html.escape(col)}" font-size="10.5" font-weight="700">{html.escape(albl)}</text>'
+                )
+
     # Interactive crosshair overlay layer
     svg_parts.append(
         f'<line class="wf-xhair-v" x1="{pad_l}" y1="{pad_t}" x2="{pad_l}" y2="{pad_t + plot_h}" '
@@ -1077,6 +1434,12 @@ def render_waveform_svg(
         "xMax": x_max,
         "yMin": y_min,
         "yMax": y_max,
+        "xScale": "log" if use_log_x else "linear",
+        "yScale": "log" if use_log_y else "linear",
+        "xLogMin": x_log_min if use_log_x else None,
+        "xLogMax": x_log_max if use_log_x else None,
+        "yLogMin": y_log_min if use_log_y else None,
+        "yLogMax": y_log_max if use_log_y else None,
         "xLabel": x_label,
         "xUnit": eff_x_unit,
         "yUnit": eff_y_unit,
@@ -1286,7 +1649,7 @@ html, body {
 .highlights li { margin: 3px 0; }
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
   gap: 12px;
   margin-bottom: 16px;
 }
@@ -1358,6 +1721,73 @@ html, body {
   background: var(--bg);
 }
 .dim-name { font-size: 11.5px; color: var(--muted); margin-bottom: 5px; }
+.dim-detail { font-size: 11.5px; color: var(--ink-2); margin-top: 6px; line-height: 1.4; }
+.sec-sub { font-size: 12px; color: var(--muted); font-weight: 500; }
+.iter-track { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; }
+.iter-item { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 10px; }
+.iter-rail { display: flex; flex-direction: column; align-items: center; }
+.iter-dot {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+  margin-top: 3px;
+  border: 2px solid var(--accent);
+  background: var(--card);
+  color: var(--accent);
+}
+.iter-dot.pass { background: var(--pass-fg); border-color: var(--pass-fg); color: #ffffff; }
+.iter-dot.fail { background: var(--fail-bg); border-color: var(--fail-fg); color: var(--fail-fg); }
+.iter-dot.warn { background: var(--warn-bg); border-color: var(--warn-fg); color: var(--warn-fg); }
+.iter-line { flex: 1 1 auto; width: 2px; min-height: 14px; background: var(--line); margin: 3px 0; }
+.iter-item:last-child .iter-line { opacity: 0.2; }
+.iter-card {
+  margin-bottom: 12px;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  display: grid;
+  gap: 7px;
+}
+.iter-card.pass { border-color: var(--pass-bd); background: #f8fffb; }
+.iter-head { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.iter-ver {
+  padding: 1px 8px;
+  border-radius: 5px;
+  background: var(--accent);
+  color: #ffffff;
+  font: 700 11px/1.45 "SFMono-Regular", Menlo, Consolas, monospace;
+}
+.iter-title { font-size: 13.5px; font-weight: 700; color: var(--ink); }
+.iter-run { font: 500 11px/1.3 "SFMono-Regular", Menlo, Consolas, monospace; color: var(--muted); background: var(--card); border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; }
+.iter-callout { padding: 6px 10px; border-radius: 7px; font-size: 12.5px; line-height: 1.48; }
+.iter-callout.reason { background: var(--warn-bg); border-left: 3px solid var(--warn-fg); color: #78350f; }
+.iter-callout.change { background: var(--accent-bg); border-left: 3px solid var(--accent); color: #115e59; }
+.iter-callout strong { font-size: 11px; display: block; margin-bottom: 1px; opacity: 0.85; }
+.iter-metrics { display: flex; flex-wrap: wrap; gap: 6px; }
+.iter-mchip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  font-size: 11.5px;
+}
+.iter-mchip span { color: var(--muted); }
+.iter-mchip strong { font-family: "SFMono-Regular", Menlo, Consolas, monospace; color: var(--ink); }
+.iter-note { font-size: 12px; color: var(--muted); margin: 0; }
+.narrative-body { margin: 0; color: var(--ink-2); white-space: pre-line; }
+.narrative-bullets { margin: 8px 0 0; padding-left: 18px; color: var(--ink-2); }
+.narrative-bullets li { margin: 3px 0; }
+.table-note { margin: 8px 0 0; font-size: 12px; color: var(--muted); }
 .plots-grid {
   display: grid;
   grid-template-columns: 1fr;
@@ -1524,7 +1954,7 @@ _EDITORIAL_JS = r"""
     [-15, "f"], [-12, "p"], [-9, "n"], [-6, "u"], [-3, "m"],
     [0, ""], [3, "k"], [6, "M"], [9, "G"], [12, "T"]
   ];
-  var NON_SI = { "dB": 1, "dBc": 1, "dBm": 1, "dBV": 1, "deg": 1, "%": 1, "x": 1, "X": 1 };
+  var NON_SI = { "dB": 1, "dBc": 1, "dBm": 1, "dBV": 1, "deg": 1, "°": 1, "%": 1, "x": 1, "X": 1, "nV/√Hz": 1, "uV/√Hz": 1, "V/√Hz": 1, "nV/sqrt(Hz)": 1, "V/sqrt(Hz)": 1, "uVrms": 1, "µVrms": 1 };
   function fmtSI(val, unit) {
     if (!isFinite(val)) return "N/A";
     var u = unit || "";
@@ -1615,7 +2045,10 @@ _EDITORIAL_JS = r"""
         xhair.setAttribute("x2", cx.toFixed(1));
         xhair.setAttribute("visibility", "visible");
 
-        var xVal = meta.xMin + ((cx - meta.padL) / meta.plotW) * (meta.xMax - meta.xMin);
+        var xFrac = (cx - meta.padL) / meta.plotW;
+        var xVal = (meta.xScale === "log" && meta.xLogMin !== null && meta.xLogMax !== null)
+          ? Math.pow(10, meta.xLogMin + xFrac * (meta.xLogMax - meta.xLogMin))
+          : (meta.xMin + xFrac * (meta.xMax - meta.xMin));
         var rowsHtml = '<div style="margin-bottom:4px;color:#cbd5e1">' +
           (meta.xLabel || "x") + " = <strong>" + fmtSI(xVal, meta.xUnit) + "</strong></div>";
         var dotMarkup = "";
@@ -1626,7 +2059,10 @@ _EDITORIAL_JS = r"""
           if (hidden[k]) continue;
           var pt = nearestPoint(polyPoints[k], cx);
           if (!pt) continue;
-          var yVal = meta.yMax - ((pt[1] - meta.padT) / meta.plotH) * (meta.yMax - meta.yMin);
+          var yFrac = (pt[1] - meta.padT) / meta.plotH;
+          var yVal = (meta.yScale === "log" && meta.yLogMin !== null && meta.yLogMax !== null)
+            ? Math.pow(10, meta.yLogMax - yFrac * (meta.yLogMax - meta.yLogMin))
+            : (meta.yMax - yFrac * (meta.yMax - meta.yMin));
           dotMarkup += '<circle cx="' + pt[0].toFixed(1) + '" cy="' + pt[1].toFixed(1) +
             '" r="3.4" fill="' + t.color + '" stroke="#ffffff" stroke-width="1.2"/>';
           rowsHtml += '<div class="wf-tt-row"><span><span class="wf-dot" style="background:' +
@@ -1662,6 +2098,351 @@ def _status_pill_class(status: str | None) -> str:
     return ""
 
 
+def _normalize_notes(notes: str | list[str] | None) -> tuple[str, list[str]]:
+    """Accept either a string or a list of strings for report notes (fixes silent list drop)."""
+    if isinstance(notes, str):
+        stripped = notes.strip()
+        return stripped, ([stripped] if stripped else [])
+    if isinstance(notes, list):
+        items = [str(x).strip() for x in notes if isinstance(x, str) and x.strip()]
+        return "\n".join(f"- {x}" for x in items), items
+    return "", []
+
+
+def _status_pill_html(raw_status: Any, label: str | None = None) -> str:
+    txt = str(label if label is not None else (raw_status if raw_status is not None else "")).strip()
+    if not txt:
+        return "—"
+    pcls = _status_pill_class(str(raw_status or txt))
+    low = txt.lower()
+    if not pcls:
+        if low in ("sat", "saturation", "饱和", "通过", "达标", "全部达标", "已验证", "已追溯", "正常"):
+            pcls = "pass"
+        elif low in ("lin", "linear", "triode", "线性区", "告警", "部分达标", "部分验证", "待复查"):
+            pcls = "warn"
+        elif low in ("cutoff", "off", "截止", "未达标", "越界", "失败", "不通过"):
+            pcls = "fail"
+        elif low in ("未测", "范围外", "未专项核验", "n/a", "info"):
+            pcls = "info"
+    return f'<span class="pill {pcls}">{html.escape(txt)}</span>'
+
+
+def _render_spec_table_html(spec_table: list[dict] | None) -> tuple[str, dict]:
+    """Render user-requirement vs measured-result Spec Compliance Matrix."""
+    if not isinstance(spec_table, list) or not spec_table:
+        return "", {"total": 0, "pass": 0, "fail": 0, "warn": 0}
+    rows_html: list[str] = []
+    pass_cnt = fail_cnt = warn_cnt = total_cnt = 0
+    for row in spec_table:
+        if not isinstance(row, dict):
+            continue
+        metric = str(row.get("metric") or row.get("name") or row.get("label") or "").strip()
+        if not metric:
+            continue
+        total_cnt += 1
+        target = str(row.get("target") or row.get("spec") or "—").strip() or "—"
+        measured = str(row.get("measured") if row.get("measured") is not None else (row.get("value") if row.get("value") is not None else "—")).strip() or "—"
+        margin = str(row.get("margin") if row.get("margin") is not None else "—").strip() or "—"
+        status_raw = str(row.get("status") or "info").strip()
+        status_lbl = str(row.get("status_label") or status_raw).strip()
+        pcls = _status_pill_class(status_raw)
+        if pcls == "pass":
+            pass_cnt += 1
+        elif pcls == "fail":
+            fail_cnt += 1
+        elif pcls == "warn":
+            warn_cnt += 1
+        note = str(row.get("note") or row.get("detail") or "—").strip() or "—"
+        rows_html.append(
+            f'<tr>'
+            f'<td><strong>{html.escape(metric)}</strong></td>'
+            f'<td class="mono">{html.escape(target)}</td>'
+            f'<td class="num"><strong>{html.escape(measured)}</strong></td>'
+            f'<td class="num">{html.escape(margin)}</td>'
+            f'<td>{_status_pill_html(status_raw, status_lbl)}</td>'
+            f'<td>{html.escape(note)}</td>'
+            f'</tr>'
+        )
+    if not rows_html:
+        return "", {"total": 0, "pass": 0, "fail": 0, "warn": 0}
+    badge_cls = "fail" if fail_cnt > 0 else ("warn" if warn_cnt > 0 else ("pass" if pass_cnt > 0 else "info"))
+    badge_txt = f"{pass_cnt}/{total_cnt} 达标" + (f" · {fail_cnt} 未达标" if fail_cnt else "") + (f" · {warn_cnt} 告警" if warn_cnt else "")
+    section_html = (
+        f'<section class="section">'
+        f'<h2 class="section-title"><span>设计需求与实测指标核对（Spec Compliance）</span>'
+        f'<span class="pill {badge_cls}">{html.escape(badge_txt)}</span></h2>'
+        f'<div class="table-wrap"><table class="data-table">'
+        f'<thead><tr><th>指标项</th><th>目标 Spec</th><th class="num">实测值</th><th class="num">余量</th><th>状态</th><th>说明</th></tr></thead>'
+        f'<tbody>{"".join(rows_html)}</tbody>'
+        f'</table></div>'
+        f'</section>'
+    )
+    return section_html, {"total": total_cnt, "pass": pass_cnt, "fail": fail_cnt, "warn": warn_cnt}
+
+
+def _render_iterations_html(iterations: list[dict] | None) -> tuple[str, int]:
+    """Render Design Iteration Journey vertical timeline (v1 -> v2 -> ... -> final)."""
+    if not isinstance(iterations, list) or not iterations:
+        return "", 0
+    items_html: list[str] = []
+    count = 0
+    for idx, it in enumerate(iterations, start=1):
+        if not isinstance(it, dict):
+            continue
+        ver = str(it.get("version") or it.get("stage") or f"v{idx}").strip()
+        title_txt = str(it.get("title") or it.get("summary") or f"迭代阶段 {ver}").strip()
+        run_ref = str(it.get("run_id") or "").strip()
+        status_raw = str(it.get("status") or it.get("result") or "info").strip()
+        status_lbl = str(it.get("status_label") or status_raw).strip()
+        pcls = _status_pill_class(status_raw)
+        dot_icon = "✓" if pcls == "pass" else ("!" if pcls in ("fail", "warn") else str(idx))
+        reason = str(it.get("bottleneck") or it.get("reason_unmet") or it.get("issue") or "").strip()
+        changes = str(it.get("changes") or it.get("circuit_changes") or it.get("action") or "").strip()
+        note = str(it.get("note") or it.get("conclusion") or "").strip()
+
+        head_parts = [
+            f'<span class="iter-ver">{html.escape(ver)}</span>',
+            f'<span class="iter-title">{html.escape(title_txt)}</span>',
+        ]
+        if run_ref:
+            head_parts.append(f'<span class="iter-run">{html.escape(run_ref)}</span>')
+        head_parts.append(_status_pill_html(status_raw, status_lbl))
+
+        body_parts: list[str] = [f'<div class="iter-head">{"".join(head_parts)}</div>']
+        if reason:
+            body_parts.append(
+                f'<div class="iter-callout reason"><strong>未达标指标 / 优化动机</strong>{html.escape(reason)}</div>'
+            )
+        if changes:
+            body_parts.append(
+                f'<div class="iter-callout change"><strong>电路结构 / 尺寸调整</strong>{html.escape(changes)}</div>'
+            )
+
+        raw_metrics = it.get("metrics")
+        if isinstance(raw_metrics, dict) and raw_metrics:
+            chips = "".join(
+                f'<span class="iter-mchip"><span>{html.escape(str(k))}</span><strong>{html.escape(str(v))}</strong></span>'
+                for k, v in list(raw_metrics.items())[:12]
+            )
+            body_parts.append(f'<div class="iter-metrics">{chips}</div>')
+        elif isinstance(raw_metrics, str) and raw_metrics.strip():
+            body_parts.append(f'<div class="iter-metrics"><span class="iter-mchip"><strong>{html.escape(raw_metrics.strip())}</strong></span></div>')
+
+        if note:
+            body_parts.append(f'<p class="iter-note">{html.escape(note)}</p>')
+
+        items_html.append(
+            f'<li class="iter-item">'
+            f'<div class="iter-rail"><span class="iter-dot {pcls}">{html.escape(dot_icon)}</span><span class="iter-line"></span></div>'
+            f'<div class="iter-card {pcls}">{"".join(body_parts)}</div>'
+            f'</li>'
+        )
+        count += 1
+    if not items_html:
+        return "", 0
+    return (
+        f'<section class="section">'
+        f'<h2 class="section-title"><span>设计迭代优化历程（Design Iterations）</span>'
+        f'<span class="sec-sub">共 {count} 个关键版本</span></h2>'
+        f'<ol class="iter-track">{"".join(items_html)}</ol>'
+        f'</section>'
+    ), count
+
+
+def _render_generic_table_html(
+    *,
+    title: str,
+    rows: list[dict],
+    columns: list[str] | None = None,
+    subtitle: str = "",
+    note: str = "",
+) -> str:
+    valid_rows = [row for row in (rows or []) if isinstance(row, dict) and row]
+    if not valid_rows:
+        return ""
+    cols: list[str] = []
+    if isinstance(columns, list) and columns:
+        cols = [str(c) for c in columns if str(c).strip()]
+    else:
+        for row in valid_rows:
+            for k in row.keys():
+                ks = str(k)
+                if ks not in cols:
+                    cols.append(ks)
+    if not cols:
+        return ""
+
+    status_col_keys = {"status", "状态", "判定", "region", "工作区", "sat", "result", "结论"}
+    ths = "".join(f"<th>{html.escape(c)}</th>" for c in cols)
+    trs: list[str] = []
+    for row in valid_rows:
+        td_parts: list[str] = []
+        for c in cols:
+            raw_v = row.get(c, "—")
+            if raw_v is None or raw_v == "":
+                val_s = "—"
+            elif isinstance(raw_v, bool):
+                val_s = "通过" if raw_v else "否"
+            else:
+                val_s = str(raw_v)
+            if c.strip().lower() in status_col_keys and val_s != "—":
+                td_parts.append(f"<td>{_status_pill_html(val_s, val_s)}</td>")
+            elif isinstance(raw_v, (int, float)) and not isinstance(raw_v, bool):
+                td_parts.append(f'<td class="num">{html.escape(val_s)}</td>')
+            else:
+                td_parts.append(f"<td>{html.escape(val_s)}</td>")
+        trs.append(f'<tr>{"".join(td_parts)}</tr>')
+
+    sub_html = f'<span class="sec-sub">{html.escape(subtitle)}</span>' if subtitle else ""
+    note_html = f'<p class="table-note">{html.escape(note)}</p>' if note else ""
+    return (
+        f'<section class="section">'
+        f'<h2 class="section-title"><span>{html.escape(title)}</span>{sub_html}</h2>'
+        f'<div class="table-wrap"><table class="data-table">'
+        f'<thead><tr>{ths}</tr></thead>'
+        f'<tbody>{"".join(trs)}</tbody>'
+        f'</table></div>'
+        f'{note_html}'
+        f'</section>'
+    )
+
+
+def _render_custom_tables_html(tables: list[dict] | None) -> tuple[list[str], int]:
+    if not isinstance(tables, list) or not tables:
+        return [], 0
+    out: list[str] = []
+    for idx, tbl in enumerate(tables, start=1):
+        if not isinstance(tbl, dict):
+            continue
+        rows = tbl.get("rows")
+        if not isinstance(rows, list) or not rows:
+            continue
+        t_title = str(tbl.get("title") or f"数据明细表 #{idx}").strip()
+        t_sub = str(tbl.get("subtitle") or "").strip()
+        t_note = str(tbl.get("note") or "").strip()
+        cols = tbl.get("columns") if isinstance(tbl.get("columns"), list) else None
+        rendered = _render_generic_table_html(title=t_title, rows=rows, columns=cols, subtitle=t_sub, note=t_note)
+        if rendered:
+            out.append(rendered)
+    return out, len(out)
+
+
+def _render_narrative_sections_html(extra_sections: list[dict] | None) -> list[str]:
+    if not isinstance(extra_sections, list) or not extra_sections:
+        return []
+    out: list[str] = []
+    for sec in extra_sections:
+        if not isinstance(sec, dict):
+            continue
+        s_title = str(sec.get("title") or "").strip()
+        s_body = str(sec.get("body") or sec.get("content") or "").strip()
+        raw_bullets = sec.get("bullets") if isinstance(sec.get("bullets"), list) else []
+        bullets = [str(b).strip() for b in raw_bullets if isinstance(b, str) and b.strip()]
+        if not (s_title or s_body or bullets):
+            continue
+        badge = str(sec.get("badge") or "").strip()
+        badge_html = f'<span class="sec-sub">{html.escape(badge)}</span>' if badge else ""
+        head = f'<h2 class="section-title"><span>{html.escape(s_title or "工程分析")}</span>{badge_html}</h2>'
+        body_p = f'<p class="narrative-body">{html.escape(s_body)}</p>' if s_body else ""
+        ul_html = (
+            f'<ul class="narrative-bullets">{"".join(f"<li>{html.escape(b)}</li>" for b in bullets)}</ul>'
+            if bullets else ""
+        )
+        out.append(f'<section class="section">{head}{body_p}{ul_html}</section>')
+    return out
+
+
+def _render_dimensions_html(
+    *,
+    dimensions: dict | None,
+    rep: dict | None,
+    state_status: str,
+    datasets_count: int,
+    plot_count: int,
+    spec_stats: dict,
+    kpis: list[dict],
+) -> tuple[str, int]:
+    """Render Five-Dimensional Verification Status with real evidence & clean Chinese fallbacks."""
+    dim_specs = (
+        ("执行状态 Execution", "execution", "execution_status"),
+        ("测量有效性 Measurement", "measurement", "measurement_validity"),
+        ("功能指标 Performance", "performance", "functional_performance"),
+        ("工作区与 SOA Operating", "operating", "operating_qualification"),
+        ("依赖可追溯 Dependencies", "dependencies", "dependency_provenance"),
+    )
+    user_dims = dimensions if isinstance(dimensions, dict) else {}
+
+    def _infer_default(short_key: str) -> tuple[str, str, str]:
+        # Returns (status_class_key, display_label, detail)
+        if short_key == "execution":
+            if state_status == "pass":
+                return "pass", "已完成", "仿真器正常退出并回收结果"
+            if state_status == "fail":
+                return "fail", "执行失败", "仿真器非零退出或前置失败"
+            return "warn", "进行中", "尚未进入终态"
+        if short_key == "measurement":
+            if datasets_count > 0 or plot_count > 0 or spec_stats.get("total", 0) > 0:
+                return "pass", "有效", f"已索引 {datasets_count} 个数据集 · 绘制 {plot_count} 张图"
+            return "info", "未测", "当前无已提取波形数据集"
+        if short_key == "performance":
+            if spec_stats.get("total", 0) > 0:
+                if spec_stats["fail"] > 0:
+                    return "fail", "部分未达标", f"{spec_stats['pass']}/{spec_stats['total']} 达标，{spec_stats['fail']} 项未达标"
+                if spec_stats["warn"] > 0:
+                    return "warn", "有余量告警", f"{spec_stats['pass']}/{spec_stats['total']} 达标，{spec_stats['warn']} 项需关注"
+                if spec_stats["pass"] > 0:
+                    return "pass", "指标达标", f"{spec_stats['pass']}/{spec_stats['total']} 项核对通过"
+            kpi_statuses = [_status_pill_class(str(k.get("status") or "")) for k in (kpis or []) if isinstance(k, dict)]
+            if "fail" in kpi_statuses:
+                return "fail", "存在未达标", "KPI 卡片中存在未达标项"
+            if "warn" in kpi_statuses:
+                return "warn", "存在告警", "KPI 卡片中存在需复查项"
+            if "pass" in kpi_statuses:
+                return "pass", "核心指标通过", "已核对核心 KPI 达标"
+            return "info", "待对照指标", "尚未声明目标 Spec 阈值"
+        if short_key == "operating":
+            return "info", "未专项核验", "未提供器件工作区/SOA 专项结论"
+        return "info", "部分记录", "已记录任务来源，未做全量 PDK 依赖审计"
+
+    dim_cards: list[str] = []
+    unverified_cnt = 0
+    for dim_label, short_key, rep_key in dim_specs:
+        override = user_dims.get(short_key) if short_key in user_dims else user_dims.get(rep_key)
+        rep_obj = _as_dict(rep.get(rep_key)) if isinstance(rep, dict) else {}
+        rep_status = str(rep_obj.get("status") or "").strip()
+        if isinstance(override, dict):
+            st_raw = str(override.get("status") or "info").strip()
+            lbl = str(override.get("label") or override.get("status_label") or st_raw).strip()
+            detail = str(override.get("detail") or override.get("note") or override.get("summary") or "").strip()
+        elif isinstance(override, str) and override.strip():
+            st_raw = override.strip()
+            lbl = st_raw
+            detail = ""
+        elif rep_status and rep_status.lower() != "unknown":
+            st_raw = rep_status
+            lbl = rep_status
+            detail = str(rep_obj.get("summary") or rep_obj.get("reason") or "").strip()
+        else:
+            st_raw, lbl, detail = _infer_default(short_key)
+            if short_key in ("operating", "dependencies") and st_raw == "info":
+                unverified_cnt += 1
+
+        detail_html = f'<div class="dim-detail">{html.escape(detail)}</div>' if detail else ""
+        dim_cards.append(
+            f'<div class="dim-item">'
+            f'<div class="dim-name">{html.escape(dim_label)}</div>'
+            f'{_status_pill_html(st_raw, lbl)}'
+            f'{detail_html}'
+            f'</div>'
+        )
+    return (
+        f'<section class="section">'
+        f'<h2 class="section-title">五维验证状态（Five-Dimensional Status）</h2>'
+        f'<div class="dim-strip">{"".join(dim_cards)}</div>'
+        f'</section>'
+    ), unverified_cnt
+
+
 def wrap_editorial_html(
     *,
     title: str,
@@ -1672,7 +2453,7 @@ def wrap_editorial_html(
     highlights: list[str] | None = None,
     kpis: list[dict] | None = None,
     sections_html: str = "",
-    notes: str = "",
+    notes: str | list[str] | None = "",
     footer_note: str = "",
     mode: str = "fast",
 ) -> str:
@@ -1745,9 +2526,12 @@ def wrap_editorial_html(
             pcls = _status_pill_class(status)
             pill_html = f'<span class="pill {pcls}">{html.escape(status_label)}</span>'
         sub_parts: list[str] = []
-        if item.get("target"):
-            sub_parts.append(f"Spec: {item['target']}")
-        if item.get("note"):
+        spec_val = item.get("spec") if item.get("spec") not in (None, "") else item.get("target")
+        if spec_val not in (None, ""):
+            sub_parts.append(f"Spec: {spec_val}")
+        if item.get("margin") not in (None, ""):
+            sub_parts.append(f"余量: {item['margin']}")
+        if item.get("note") not in (None, ""):
             sub_parts.append(str(item["note"]))
         sub_html = f'<div class="kpi-sub">{html.escape(" · ".join(sub_parts))}</div>' if sub_parts else ""
         kpi_cards.append(
@@ -1761,11 +2545,20 @@ def wrap_editorial_html(
         kpi_block = f'<section class="kpi-grid">{"".join(kpi_cards)}</section>'
 
     notes_block = ""
-    if isinstance(notes, str) and notes.strip():
+    _, note_items = _normalize_notes(notes)
+    if len(note_items) == 1:
         notes_block = (
             f'<section class="section">'
             f'<h2 class="section-title">工程备注与后续建议</h2>'
-            f'<p class="notes-text">{html.escape(notes.strip())}</p>'
+            f'<p class="notes-text">{html.escape(note_items[0])}</p>'
+            f'</section>'
+        )
+    elif len(note_items) > 1:
+        li_notes = "".join(f"<li>{html.escape(n)}</li>" for n in note_items)
+        notes_block = (
+            f'<section class="section">'
+            f'<h2 class="section-title">工程备注与后续建议</h2>'
+            f'<ul class="narrative-bullets">{li_notes}</ul>'
             f'</section>'
         )
 
@@ -1839,15 +2632,93 @@ def _render_plot_specs_for_run(
     run_id: str,
     wf_idx: dict | None,
     plot_specs: list[dict],
-) -> tuple[list[str], list[dict], int]:
-    """Query waveforms and render SVG cards; returns (html_cards, stats_records, ok_count)."""
+) -> tuple[list[str], list[dict], int, list[dict]]:
+    """Query waveforms (or accept direct series) and render SVG cards.
+
+    Returns ``(html_cards, stats_records, ok_count, plot_manifest)``.
+    """
     cards_html: list[str] = []
     stats_records: list[dict] = []
+    plot_manifest: list[dict] = []
     ok_count = 0
 
     for spec in plot_specs:
         if not isinstance(spec, dict):
             continue
+
+        x_scale = str(spec.get("x_scale") or "auto").strip().lower()
+        y_scale = str(spec.get("y_scale") or "linear").strip().lower()
+        hlines = spec.get("hlines") if isinstance(spec.get("hlines"), list) else None
+        vlines = spec.get("vlines") if isinstance(spec.get("vlines"), list) else None
+        annotations = spec.get("annotations") if isinstance(spec.get("annotations"), list) else None
+
+        # Path A: Direct pre-computed series (for ASCII noise PSD, FFT, cross-corner overlays, etc.)
+        direct_series = spec.get("series")
+        if isinstance(direct_series, list) and direct_series:
+            plot_title = str(spec.get("title") or "自定义数据曲线").strip()
+            x_label = str(spec.get("x_label") or "x").strip()
+            x_unit = str(spec.get("x_unit") or "").strip()
+            y_unit = str(spec.get("y_unit") or "").strip()
+            caption = str(spec.get("caption") or "数据源: 自定义实测曲线 · 点击图例开关曲线，悬停查看精确坐标").strip()
+            clean_series: list[dict] = []
+            for idx, item in enumerate(direct_series):
+                if not isinstance(item, dict):
+                    continue
+                xs_in = item.get("x")
+                ys_in = item.get("y")
+                if not (isinstance(xs_in, list) and isinstance(ys_in, list) and xs_in and ys_in):
+                    continue
+                su = _normalize_unit(item.get("unit") or y_unit)
+                clean_series.append({
+                    "name": str(item.get("name") or item.get("label") or f"trace_{idx + 1}"),
+                    "x": xs_in,
+                    "y": ys_in,
+                    "unit": su,
+                    "color": item.get("color"),
+                })
+            if not clean_series:
+                cards_html.append(
+                    f'<div class="plot-warn"><strong>{html.escape(plot_title)}</strong>：提供的自定义曲线数组为空或格式无效。</div>'
+                )
+                plot_manifest.append({"title": plot_title, "dataset": "direct_series", "signals": [], "ok": False, "error": "empty_series"})
+                continue
+            cards_html.append(
+                render_waveform_svg(
+                    clean_series,
+                    title=plot_title,
+                    x_label=x_label,
+                    x_unit=x_unit,
+                    y_unit=y_unit,
+                    caption=caption,
+                    x_scale=x_scale,
+                    y_scale=y_scale,
+                    hlines=hlines,
+                    vlines=vlines,
+                    annotations=annotations,
+                )
+            )
+            ok_count += 1
+            sig_names = [s["name"] for s in clean_series]
+            for s in clean_series:
+                ys_f = [float(v) for v in s["y"] if _is_finite_number(v)]
+                stats_records.append({
+                    "plot": plot_title,
+                    "dataset": "direct_series",
+                    "signal": s["name"],
+                    "unit": s.get("unit") or y_unit,
+                    "stats": _compute_stats(ys_f),
+                })
+            plot_manifest.append({
+                "title": plot_title,
+                "dataset": "direct_series",
+                "signals": sig_names,
+                "x_scale": x_scale,
+                "y_scale": y_scale,
+                "ok": True,
+            })
+            continue
+
+        # Path B: Signal expressions queried from collected run waveforms
         raw_signals_req = spec.get("signals")
         if not isinstance(raw_signals_req, list) or not raw_signals_req:
             continue
@@ -1863,6 +2734,7 @@ def _render_plot_specs_for_run(
             cards_html.append(
                 f'<div class="plot-warn"><strong>{html.escape(plot_title)}</strong>：未找到可用的本地波形数据集。</div>'
             )
+            plot_manifest.append({"title": plot_title, "dataset": req_ds, "signals": expr_list, "ok": False, "error": "dataset_not_found"})
             continue
 
         ds_sigs = _extract_ds_signals(ds_meta) if isinstance(ds_meta, dict) else []
@@ -1910,6 +2782,11 @@ def _render_plot_specs_for_run(
                     x_unit=x_unit,
                     y_unit=y_unit,
                     caption=caption,
+                    x_scale=x_scale,
+                    y_scale=y_scale,
+                    hlines=hlines,
+                    vlines=vlines,
+                    annotations=annotations,
                 )
             )
             ok_count += 1
@@ -1921,13 +2798,31 @@ def _render_plot_specs_for_run(
                     "unit": s.get("unit") or y_unit,
                     "stats": s.get("stats") or {},
                 })
+            y_mins = [s["stats"]["min"] for s in series_list if _is_finite_number((s.get("stats") or {}).get("min"))]
+            y_maxs = [s["stats"]["max"] for s in series_list if _is_finite_number((s.get("stats") or {}).get("max"))]
+            plot_manifest.append({
+                "title": plot_title,
+                "dataset": ds_name,
+                "signals": [s["name"] for s in series_list],
+                "x_scale": "log" if (x_scale == "log" or (x_scale == "auto" and (x_label.lower() in ("freq", "frequency") or x_unit == "Hz"))) else "linear",
+                "y_unit": y_unit,
+                "y_range": [min(y_mins), max(y_maxs)] if (y_mins and y_maxs) else None,
+                "ok": True,
+            })
         except (DomainError, ValueError, KeyError, TypeError) as exc:
             cards_html.append(
                 f'<div class="plot-warn"><strong>{html.escape(plot_title)}</strong>（数据集 {html.escape(ds_name)}）：'
                 f'波形提取失败（{html.escape(str(exc))}）。</div>'
             )
+            plot_manifest.append({
+                "title": plot_title,
+                "dataset": ds_name,
+                "signals": expr_list,
+                "ok": False,
+                "error": str(exc),
+            })
 
-    return cards_html, stats_records, ok_count
+    return cards_html, stats_records, ok_count, plot_manifest
 
 
 def _render_images_html(images: list[dict] | None) -> str:
@@ -2003,8 +2898,14 @@ def build_fast_run_report(
     summary: str | None = None,
     highlights: list[str] | None = None,
     kpis: list[dict] | None = None,
+    spec_table: list[dict] | None = None,
+    iterations: list[dict] | None = None,
+    tables: list[dict] | None = None,
+    comparison_rows: list[dict] | None = None,
+    sections: list[dict] | None = None,
+    dimensions: dict | None = None,
     plots: list[dict] | None = None,
-    notes: str | None = None,
+    notes: str | list[str] | None = None,
     images: list[dict] | None = None,
     source: str = "agent_fast",
     mode: str = "fast",
@@ -2043,9 +2944,11 @@ def build_fast_run_report(
     errs, warns, notices, diag_items = _extract_diag_counts(rep)
     datasets = wf_idx.get("datasets") if isinstance(wf_idx, dict) and isinstance(wf_idx.get("datasets"), list) else []
 
-    # Plots: auto-select if caller omitted plots
-    effective_plot_specs = auto_select_plot_specs(wf_idx, max_plots=3) if plots is None else list(plots)
-    plot_cards_html, plot_stats, plot_count = _render_plot_specs_for_run(manager, run_id, wf_idx, effective_plot_specs)
+    # Plots: multi-domain auto-selection (up to 4 plots) if caller omitted plots
+    effective_plot_specs = auto_select_plot_specs(wf_idx, max_plots=4) if plots is None else list(plots)
+    plot_cards_html, plot_stats, plot_count, plot_manifest = _render_plot_specs_for_run(
+        manager, run_id, wf_idx, effective_plot_specs
+    )
 
     clean_mode = str(mode or "fast").strip().lower() or "fast"
     clean_source = str(source or "agent_fast").strip() or "agent_fast"
@@ -2113,41 +3016,48 @@ def build_fast_run_report(
                     "note": f"Final {format_si(st_vals.get('final'), top_st['unit'])}",
                 })
 
-    # Five-dimensional status strip
-    sections: list[str] = []
-    dim_specs = (
-        ("执行状态 Execution", "execution_status"),
-        ("测量有效性 Measurement", "measurement_validity"),
-        ("功能指标 Performance", "functional_performance"),
-        ("工作区与 SOA Operating", "operating_qualification"),
-        ("依赖可追溯 Dependencies", "dependency_provenance"),
-    )
-    dim_cards: list[str] = []
-    for dim_label, dim_key in dim_specs:
-        dim_obj = _as_dict(rep.get(dim_key)) if isinstance(rep, dict) else {}
-        st_val = str(dim_obj.get("status") or ("completed" if (dim_key == "execution_status" and state_status == "pass") else "unknown"))
-        pcls = _status_pill_class(st_val)
-        dim_cards.append(
-            f'<div class="dim-item">'
-            f'<div class="dim-name">{html.escape(dim_label)}</div>'
-            f'<span class="pill {pcls}">{html.escape(st_val)}</span>'
-            f'</div>'
-        )
-    sections.append(
-        f'<section class="section">'
-        f'<h2 class="section-title">五维验证状态（Five-Dimensional Status）</h2>'
-        f'<div class="dim-strip">{"".join(dim_cards)}</div>'
-        f'</section>'
-    )
+    # Ordered engineering body sections:
+    # 1) Spec Compliance -> 2) Waveforms & Derived Charts -> 3) Iteration Journey ->
+    # 4) Sizing/OP/Corner Tables -> 5) Narrative Sections -> 6) Five-Dim Status -> 7) Diagnostics
+    body_sections: list[str] = []
 
-    # Waveform plots section
+    spec_html, spec_stats = _render_spec_table_html(spec_table)
+    if spec_html:
+        body_sections.append(spec_html)
+
     if plot_cards_html:
-        sections.append(f'<section class="plots-grid">{"".join(plot_cards_html)}</section>')
+        body_sections.append(f'<section class="plots-grid">{"".join(plot_cards_html)}</section>')
 
-    # Optional embedded PNG images
     img_html = _render_images_html(images)
+    image_count = len([x for x in (images or []) if isinstance(x, dict) and isinstance(x.get("data_uri"), str) and x["data_uri"].strip().startswith("data:image/")]) if isinstance(images, list) else 0
     if img_html:
-        sections.append(img_html)
+        body_sections.append(img_html)
+
+    iter_html, iter_count = _render_iterations_html(iterations)
+    if iter_html:
+        body_sections.append(iter_html)
+
+    if isinstance(comparison_rows, list) and comparison_rows:
+        cmp_html = _render_generic_table_html(title="关键指标横向对比（Comparison Matrix）", rows=comparison_rows)
+        if cmp_html:
+            body_sections.append(cmp_html)
+
+    custom_tables_html, custom_table_count = _render_custom_tables_html(tables)
+    body_sections.extend(custom_tables_html)
+
+    narrative_html = _render_narrative_sections_html(sections)
+    body_sections.extend(narrative_html)
+
+    dim_html, unverified_dims = _render_dimensions_html(
+        dimensions=dimensions,
+        rep=rep,
+        state_status=state_status,
+        datasets_count=len(datasets),
+        plot_count=plot_count,
+        spec_stats=spec_stats,
+        kpis=final_kpis,
+    )
+    body_sections.append(dim_html)
 
     # Collapsible diagnostics & warnings
     if rep is not None:
@@ -2160,9 +3070,11 @@ def build_fast_run_report(
         for item in diag_items[:25]:
             sev = str(item.get("severity") or "info")
             code = str(item.get("code") or item.get("category") or "unknown")
+            detail = str(item.get("recommended_action") or item.get("summary") or item.get("excerpt") or item.get("category") or "—")
+            if sev.lower() == "info" and code.lower() in ("spectre_unknown", "unknown") and detail.lower() in ("unknown", "—", ""):
+                continue
             lines_ref = item.get("evidence_line_numbers")
             lines_txt = ", ".join(str(x) for x in lines_ref[:8]) if isinstance(lines_ref, list) and lines_ref else "—"
-            detail = str(item.get("recommended_action") or item.get("summary") or item.get("excerpt") or item.get("category") or "—")
             diag_rows.append(
                 f'<tr>'
                 f'<td><span class="pill {_status_pill_class(sev)}">{html.escape(sev)}</span></td>'
@@ -2178,7 +3090,7 @@ def build_fast_run_report(
             if diag_rows
             else '<p class="notes-text">未检测到额外日志异常条目。</p>'
         )
-        sections.append(
+        body_sections.append(
             f'<details class="diag-details">'
             f'<summary><span>日志诊断与告警详情</span><span class="mono" style="font-size:12px;color:#64748b">{html.escape(diag_summary_txt)}</span></summary>'
             f'<div class="diag-body">{diag_table}</div>'
@@ -2203,7 +3115,7 @@ def build_fast_run_report(
                 f'<td class="num">{html.escape(str(sig_cnt))}</td>'
                 f'<td class="num">{html.escape(ds_bytes)}</td></tr>'
             )
-        sections.append(
+        body_sections.append(
             f'<details class="diag-details">'
             f'<summary><span>波形数据集清单（{len(datasets)} 个）</span><span class="mono" style="font-size:12px;color:#64748b">results.raw</span></summary>'
             f'<div class="diag-body"><div class="table-wrap"><table class="data-table">'
@@ -2219,8 +3131,8 @@ def build_fast_run_report(
         summary=final_summary,
         highlights=highlights,
         kpis=final_kpis,
-        sections_html="\n".join(sections),
-        notes=notes or "",
+        sections_html="\n".join(body_sections),
+        notes=notes,
         footer_note=f"SpiceOwl 仿真报告 · {project} / {testbench} · {run_id}",
         mode=clean_mode,
     )
@@ -2240,18 +3152,36 @@ def build_fast_run_report(
         for hl in highlights:
             if isinstance(hl, str) and hl.strip():
                 md_lines.append(f"- {hl.strip()}")
+    if spec_stats["total"] > 0 and isinstance(spec_table, list):
+        md_lines.extend(["", "## 设计需求与实测核对", "| 指标项 | 目标 Spec | 实测值 | 余量 | 状态 | 说明 |", "|---|---|---:|---:|---|---|"])
+        for row in spec_table:
+            if isinstance(row, dict) and (row.get("metric") or row.get("name") or row.get("label")):
+                m_lbl = row.get("metric") or row.get("name") or row.get("label")
+                md_lines.append(
+                    f"| {m_lbl} | {row.get('target') or row.get('spec') or '—'} "
+                    f"| {row.get('measured') if row.get('measured') is not None else (row.get('value') if row.get('value') is not None else '—')} "
+                    f"| {row.get('margin') or '—'} | {row.get('status') or 'info'} | {row.get('note') or row.get('detail') or '—'} |"
+                )
     if final_kpis:
         md_lines.append("")
         md_lines.append("## 核心指标")
-        md_lines.append("| 指标 | 数值 | 状态 |")
-        md_lines.append("|---|---:|---|")
+        md_lines.append("| 指标 | 数值 | 目标 Spec | 状态 |")
+        md_lines.append("|---|---:|---|---|")
         for kpi in final_kpis:
             if isinstance(kpi, dict) and kpi.get("label"):
                 v_txt = str(kpi.get("value") if kpi.get("value") is not None else "—")
                 u_txt = str(kpi.get("unit") or "")
                 if u_txt and not v_txt.endswith(u_txt):
                     v_txt = f"{v_txt} {u_txt}"
-                md_lines.append(f"| {kpi['label']} | {v_txt} | {kpi.get('status') or '—'} |")
+                sp_txt = str(kpi.get("spec") or kpi.get("target") or "—")
+                md_lines.append(f"| {kpi['label']} | {v_txt} | {sp_txt} | {kpi.get('status') or '—'} |")
+    if iter_count > 0 and isinstance(iterations, list):
+        md_lines.extend(["", "## 设计迭代优化历程"])
+        for idx, it in enumerate(iterations, start=1):
+            if not isinstance(it, dict):
+                continue
+            ver = it.get("version") or it.get("stage") or f"v{idx}"
+            md_lines.append(f"- **{ver} · {it.get('title') or ''}** ({it.get('status') or 'info'}): {it.get('bottleneck') or it.get('reason_unmet') or ''} → {it.get('changes') or it.get('circuit_changes') or ''}")
     if plot_stats:
         md_lines.append("")
         md_lines.append("## 实测波形统计")
@@ -2264,8 +3194,19 @@ def build_fast_run_report(
                 f"| `{row['signal']}` | {format_si(st.get('min'), su)} | {format_si(st.get('max'), su)} "
                 f"| {format_si(st.get('p2p'), su)} | {format_si(st.get('final'), su)} |"
             )
-    if isinstance(notes, str) and notes.strip():
-        md_lines.extend(["", "## 工程备注", notes.strip()])
+    notes_md, _ = _normalize_notes(notes)
+    if notes_md:
+        md_lines.extend(["", "## 工程备注", notes_md])
+
+    # Actionable self-check warnings so the agent can immediately inspect & refine if needed
+    audit_warnings: list[str] = []
+    failed_plots = [p for p in plot_manifest if not p.get("ok")]
+    if failed_plots:
+        audit_warnings.append(f"{len(failed_plots)} 张图表未能成功生成: " + ", ".join(str(p.get("title")) for p in failed_plots))
+    if clean_mode == "fast" and spec_stats["total"] == 0:
+        audit_warnings.append("未提供 spec_table（设计指标对照表）；若用户给出了明确指标要求，建议补充 spec_table 逐项回应。")
+    if clean_mode == "fast" and unverified_dims > 0 and not dimensions:
+        audit_warnings.append("未显式填写 dimensions 五维验证说明（operating/dependencies 使用了默认占位）；建议补充真实核验范围与结论。")
 
     return {
         "title": final_title,
@@ -2273,6 +3214,16 @@ def build_fast_run_report(
         "html": html_doc,
         "markdown": "\n".join(md_lines).strip() + "\n",
         "plot_count": plot_count,
+        "plot_manifest": plot_manifest,
+        "sections_included": {
+            "spec_table_rows": spec_stats["total"],
+            "iteration_count": iter_count,
+            "table_count": custom_table_count + (1 if comparison_rows else 0),
+            "narrative_sections": len(narrative_html),
+            "plot_count": plot_count,
+            "image_count": image_count,
+        },
+        "warnings": audit_warnings,
         "mode": clean_mode,
         "source": clean_source,
     }
@@ -2289,9 +3240,14 @@ def build_fast_scope_report(
     summary: str | None = None,
     highlights: list[str] | None = None,
     kpis: list[dict] | None = None,
+    spec_table: list[dict] | None = None,
+    iterations: list[dict] | None = None,
+    tables: list[dict] | None = None,
     comparison_rows: list[dict] | None = None,
+    sections: list[dict] | None = None,
+    dimensions: dict | None = None,
     plots: list[dict] | None = None,
-    notes: str | None = None,
+    notes: str | list[str] | None = None,
     images: list[dict] | None = None,
     source: str = "agent_fast",
     mode: str = "fast",
@@ -2407,31 +3363,100 @@ def build_fast_scope_report(
 
     final_kpis = list(kpis) if (isinstance(kpis, list) and kpis) else auto_kpis
 
-    sections: list[str] = []
+    body_sections: list[str] = []
+
+    spec_html, spec_stats = _render_spec_table_html(spec_table)
+    if spec_html:
+        body_sections.append(spec_html)
 
     # Optional custom comparison_rows table
     if isinstance(comparison_rows, list) and comparison_rows:
-        valid_rows = [row for row in comparison_rows if isinstance(row, dict) and row]
-        if valid_rows:
-            cols: list[str] = []
-            for row in valid_rows:
-                for k in row.keys():
-                    if k not in cols:
-                        cols.append(str(k))
-            ths = "".join(f"<th>{html.escape(c)}</th>" for c in cols)
-            trs: list[str] = []
-            for row in valid_rows:
-                tds = "".join(f"<td>{html.escape(str(row.get(c, '—')))}</td>" for c in cols)
-                trs.append(f"<tr>{tds}</tr>")
-            sections.append(
-                f'<section class="section">'
-                f'<h2 class="section-title">核心指标横向对比（Comparison Matrix）</h2>'
-                f'<div class="table-wrap"><table class="data-table">'
-                f'<thead><tr>{ths}</tr></thead>'
-                f'<tbody>{"".join(trs)}</tbody>'
-                f'</table></div>'
-                f'</section>'
-            )
+        cmp_html = _render_generic_table_html(title="核心指标横向对比（Comparison Matrix）", rows=comparison_rows)
+        if cmp_html:
+            body_sections.append(cmp_html)
+
+    # Representative waveform plots
+    plot_cards_all: list[str] = []
+    plot_manifest_all: list[dict] = []
+    plot_count = 0
+    wf_cache: dict[str, dict | None] = {}
+
+    def _get_wf_idx(rid: str) -> dict | None:
+        if rid not in wf_cache:
+            try:
+                wf_cache[rid] = manager.waveform_index(rid, allow_remote=False)
+            except DomainError:
+                wf_cache[rid] = None
+        return wf_cache[rid]
+
+    default_plot_run_id: str | None = None
+    for r in matched_runs:
+        rid = str(r.get("run_id") or "")
+        if not rid:
+            continue
+        idx = _get_wf_idx(rid)
+        if isinstance(idx, dict) and idx.get("datasets"):
+            default_plot_run_id = rid
+            break
+
+    effective_scope_plots: list[dict] = []
+    if plots is None:
+        if default_plot_run_id is not None:
+            for spec in auto_select_plot_specs(_get_wf_idx(default_plot_run_id), max_plots=3):
+                spec_copy = dict(spec)
+                spec_copy["run_id"] = default_plot_run_id
+                spec_copy["title"] = f"{spec_copy['title']} ({default_plot_run_id})"
+                effective_scope_plots.append(spec_copy)
+    elif isinstance(plots, list):
+        effective_scope_plots = list(plots)
+
+    for spec in effective_scope_plots:
+        if not isinstance(spec, dict):
+            continue
+        # Allow direct series plots without requiring a run_id
+        if isinstance(spec.get("series"), list) and spec["series"]:
+            cards, _, ok_c, mf = _render_plot_specs_for_run(manager, default_plot_run_id or "", None, [spec])
+            plot_cards_all.extend(cards)
+            plot_manifest_all.extend(mf)
+            plot_count += ok_c
+            continue
+        target_rid = str(spec.get("run_id") or default_plot_run_id or "").strip()
+        if not target_rid:
+            continue
+        cards, _, ok_c, mf = _render_plot_specs_for_run(manager, target_rid, _get_wf_idx(target_rid), [spec])
+        plot_cards_all.extend(cards)
+        plot_manifest_all.extend(mf)
+        plot_count += ok_c
+
+    if plot_cards_all:
+        body_sections.append(f'<section class="plots-grid">{"".join(plot_cards_all)}</section>')
+
+    img_html = _render_images_html(images)
+    image_count = len([x for x in (images or []) if isinstance(x, dict) and isinstance(x.get("data_uri"), str) and x["data_uri"].strip().startswith("data:image/")]) if isinstance(images, list) else 0
+    if img_html:
+        body_sections.append(img_html)
+
+    iter_html, iter_count = _render_iterations_html(iterations)
+    if iter_html:
+        body_sections.append(iter_html)
+
+    custom_tables_html, custom_table_count = _render_custom_tables_html(tables)
+    body_sections.extend(custom_tables_html)
+
+    narrative_html = _render_narrative_sections_html(sections)
+    body_sections.extend(narrative_html)
+
+    if isinstance(dimensions, dict) and dimensions:
+        dim_html, _ = _render_dimensions_html(
+            dimensions=dimensions,
+            rep=None,
+            state_status="fail" if failed_cnt > 0 else ("pass" if completed_cnt > 0 else "warn"),
+            datasets_count=len(wf_cache),
+            plot_count=plot_count,
+            spec_stats=spec_stats,
+            kpis=final_kpis,
+        )
+        body_sections.append(dim_html)
 
     # Multi-run overview table
     run_rows_html: list[str] = []
@@ -2462,7 +3487,7 @@ def build_fast_scope_report(
             f'</tr>'
         )
     if run_rows_html:
-        sections.append(
+        body_sections.append(
             f'<section class="section">'
             f'<h2 class="section-title">多任务仿真明细（{total_cnt} 条）</h2>'
             f'<div class="table-wrap"><table class="data-table">'
@@ -2473,60 +3498,9 @@ def build_fast_scope_report(
             f'</section>'
         )
     else:
-        sections.append(
+        body_sections.append(
             '<section class="section"><p class="notes-text">当前范围内暂无已记录的仿真任务。</p></section>'
         )
-
-    # Representative waveform plots
-    plot_cards_all: list[str] = []
-    plot_count = 0
-    wf_cache: dict[str, dict | None] = {}
-
-    def _get_wf_idx(rid: str) -> dict | None:
-        if rid not in wf_cache:
-            try:
-                wf_cache[rid] = manager.waveform_index(rid, allow_remote=False)
-            except DomainError:
-                wf_cache[rid] = None
-        return wf_cache[rid]
-
-    default_plot_run_id: str | None = None
-    for r in matched_runs:
-        rid = str(r.get("run_id") or "")
-        if not rid:
-            continue
-        idx = _get_wf_idx(rid)
-        if isinstance(idx, dict) and idx.get("datasets"):
-            default_plot_run_id = rid
-            break
-
-    effective_scope_plots: list[dict] = []
-    if plots is None:
-        if default_plot_run_id is not None:
-            for spec in auto_select_plot_specs(_get_wf_idx(default_plot_run_id), max_plots=2):
-                spec_copy = dict(spec)
-                spec_copy["run_id"] = default_plot_run_id
-                spec_copy["title"] = f"{spec_copy['title']} ({default_plot_run_id})"
-                effective_scope_plots.append(spec_copy)
-    elif isinstance(plots, list):
-        effective_scope_plots = list(plots)
-
-    for spec in effective_scope_plots:
-        if not isinstance(spec, dict):
-            continue
-        target_rid = str(spec.get("run_id") or default_plot_run_id or "").strip()
-        if not target_rid:
-            continue
-        cards, _, ok_c = _render_plot_specs_for_run(manager, target_rid, _get_wf_idx(target_rid), [spec])
-        plot_cards_all.extend(cards)
-        plot_count += ok_c
-
-    if plot_cards_all:
-        sections.append(f'<section class="plots-grid">{"".join(plot_cards_all)}</section>')
-
-    img_html = _render_images_html(images)
-    if img_html:
-        sections.append(img_html)
 
     subtitle = f"Testbench 综合报告 · {clean_proj} / {clean_tb}" if scope == "testbench" else f"Project 综合报告 · {clean_proj}"
     html_doc = wrap_editorial_html(
@@ -2536,8 +3510,8 @@ def build_fast_scope_report(
         summary=final_summary,
         highlights=highlights,
         kpis=final_kpis,
-        sections_html="\n".join(sections),
-        notes=notes or "",
+        sections_html="\n".join(body_sections),
+        notes=notes,
         footer_note=f"SpiceOwl 综合仿真报告 · {clean_proj}" + (f" / {clean_tb}" if clean_tb else ""),
         mode=clean_mode,
     )
@@ -2556,6 +3530,16 @@ def build_fast_scope_report(
         for hl in highlights:
             if isinstance(hl, str) and hl.strip():
                 md_lines.append(f"- {hl.strip()}")
+    if spec_stats["total"] > 0 and isinstance(spec_table, list):
+        md_lines.extend(["", "## 设计需求与实测核对", "| 指标项 | 目标 Spec | 实测值 | 余量 | 状态 | 说明 |", "|---|---|---:|---:|---|---|"])
+        for row in spec_table:
+            if isinstance(row, dict) and (row.get("metric") or row.get("name") or row.get("label")):
+                m_lbl = row.get("metric") or row.get("name") or row.get("label")
+                md_lines.append(
+                    f"| {m_lbl} | {row.get('target') or row.get('spec') or '—'} "
+                    f"| {row.get('measured') if row.get('measured') is not None else (row.get('value') if row.get('value') is not None else '—')} "
+                    f"| {row.get('margin') or '—'} | {row.get('status') or 'info'} | {row.get('note') or row.get('detail') or '—'} |"
+                )
     if matched_runs:
         md_lines.append("")
         md_lines.append("## 仿真任务一览")
@@ -2569,8 +3553,14 @@ def build_fast_scope_report(
                 f"| {r.get('host_id') or '—'} | {r.get('simulator') or '—'} | {st_lbl} "
                 f"| {r.get('simulator_exit_code') if r.get('simulator_exit_code') is not None else '—'} |"
             )
-    if isinstance(notes, str) and notes.strip():
-        md_lines.extend(["", "## 工程备注", notes.strip()])
+    notes_md, _ = _normalize_notes(notes)
+    if notes_md:
+        md_lines.extend(["", "## 工程备注", notes_md])
+
+    audit_warnings: list[str] = []
+    failed_plots = [p for p in plot_manifest_all if not p.get("ok")]
+    if failed_plots:
+        audit_warnings.append(f"{len(failed_plots)} 张图表未能成功生成: " + ", ".join(str(p.get("title")) for p in failed_plots))
 
     return {
         "title": final_title,
@@ -2579,6 +3569,16 @@ def build_fast_scope_report(
         "markdown": "\n".join(md_lines).strip() + "\n",
         "run_ids": matched_run_ids,
         "plot_count": plot_count,
+        "plot_manifest": plot_manifest_all,
+        "sections_included": {
+            "spec_table_rows": spec_stats["total"],
+            "iteration_count": iter_count,
+            "table_count": custom_table_count + (1 if comparison_rows else 0),
+            "narrative_sections": len(narrative_html),
+            "plot_count": plot_count,
+            "image_count": image_count,
+        },
+        "warnings": audit_warnings,
         "mode": clean_mode,
         "source": clean_source,
     }
