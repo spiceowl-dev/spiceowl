@@ -31,6 +31,9 @@ SpiceOwl 内置确定性 SVG 绘图引擎（原生支持线性/对数频率轴�
      - 若用户明确需要高度自由的多栏定制排版或交互组件，可直接切入 `spiceowl-sim-report` 深度创作模式并用 `save_ai_report` / `save_scope_report` 落盘。
 6. **数据真实性铁律永不放松**：
    - 一切数值、曲线、工作区、工艺角结论必须来自真实仿真/测量输出，严禁编造或脑补。
+7. **后半段极速收尾纪律（目标 ≤ 45 秒出稿）**：
+   - 直接在工具参数中组装 dict 调用 `render_fast_report` / `render_fast_scope_report`：**禁止**先落盘 `report_payload.json` / `build_report.py` 再 `ls`/打印，**禁止** `rg`/`sed` 读 SpiceOwl 源码，**禁止**手写 Python 拼静态原理图 `<svg>`，**禁止**额外重跑「二进制 vs ASCII 交叉校验」脚本，也**禁止**在用户未要求时写 `README.md` / 打 `.zip` / `scp` 上传。
+   - 现 PSF Binary 与 PSF ASCII 均原生支持 `stb`（`db20(loopGain)`/`phase(loopGain)`）与 `noise`（`in`/`out`/`M1:fn` 等），可直接通过 `plots[].dataset` 绘制，无需自己写正则提取曲线。
 
 ## 2. 标准 3 步高质量出稿流程
 

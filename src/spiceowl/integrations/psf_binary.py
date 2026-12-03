@@ -1137,13 +1137,13 @@ class _PsfAsciiReader:
         self.sweep_unit: str | None = "s"
         self.analysis: str = "tran"
 
-        if native_type in ("ac", "dc", "info", "dcop"):
-            kind_arg = "ac" if native_type == "ac" else ("dc" if native_type == "dc" else "dc_op")
+        if native_type in ("ac", "stb", "noise", "xf", "sp", "dc", "info", "dcop"):
+            kind_arg = native_type if native_type in ("ac", "stb", "noise", "xf", "sp", "dc") else "dc_op"
             ds = parse_psf_analysis(text, analysis_kind=kind_arg)
             axis = ds.get("axis")
             if isinstance(axis, dict) and isinstance(axis.get("values"), list) and axis["values"]:
                 self.xs = [float(x) for x in axis["values"]]
-                self.sweep_name = str(axis.get("name") or ("freq" if kind_arg == "ac" else "sweep"))
+                self.sweep_name = str(axis.get("name") or ("freq" if kind_arg in ("ac", "stb", "noise", "xf", "sp") else "sweep"))
                 self.sweep_unit = axis.get("unit")
                 self.analysis = kind_arg
             else:

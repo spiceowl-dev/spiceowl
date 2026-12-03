@@ -157,7 +157,16 @@ def _apply_netlist_edits(netlist_text: str, edits: list) -> str:
             ln.strip() for ln in updated.splitlines()
             if re.match(r'^\s*(?:parameters|\.param)\b', ln, re.IGNORECASE)
         ][:4]
-        hint = f" Current parameter lines: {' | '.join(param_lines)}" if param_lines else ''
+        include_lines = [
+            ln.strip() for ln in updated.splitlines()
+            if re.match(r'^\s*(?:include|\.include|\.lib)\b', ln, re.IGNORECASE) or 'section=' in ln.lower()
+        ][:4]
+        hints = []
+        if param_lines:
+            hints.append(f"Current parameter lines: {' | '.join(param_lines)}")
+        if include_lines:
+            hints.append(f"Current include/section lines: {' | '.join(include_lines)}")
+        hint = (' ' + ' ; '.join(hints)) if hints else ''
         raise DomainError(
             f'netlist_edits target was not found in the active netlist.{hint} '
             'Call chipdock_workbench(operation="read_state", arguments={}) to inspect the latest active netlist.',
@@ -1198,10 +1207,10 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             return {'applied': True, 'synced_to_ui': revision is not None, 'revision': revision, **action_payload}
 
         if op == 'set_dc_annotation':
-            allowed = {'enabled', 'preset'}
+            allowed = {'enabled', 'preset', 'run_id'}
             unknown = set(params) - allowed
             if unknown or not params:
-                raise DomainError('set_dc_annotation accepts only enabled (bool) and/or preset (off|nodes|compact|full).', 'invalid_tool_arguments')
+                raise DomainError('set_dc_annotation accepts enabled (bool), preset (off|nodes|compact|full), and optional run_id.', 'invalid_tool_arguments')
             action_payload = {'operation': 'set_dc_annotation'}
             if 'enabled' in params:
                 if type(params['enabled']) is not bool:
@@ -1211,6 +1220,11 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 if params['preset'] not in ('off', 'nodes', 'compact', 'full'):
                     raise DomainError('preset must be one of off, nodes, compact, full.', 'invalid_tool_arguments')
                 action_payload['preset'] = params['preset']
+            if 'run_id' in params:
+                rid = str(params.get('run_id') or '').strip()
+                if not rid or len(rid) > 160:
+                    raise DomainError('run_id must be a bounded non-empty string.', 'invalid_tool_arguments')
+                action_payload['run_id'] = rid
             revision = ui_patch_sink('chipdock_action', action_payload) if callable(ui_patch_sink) else None
             return {'applied': True, 'synced_to_ui': revision is not None, 'revision': revision, **action_payload}
 

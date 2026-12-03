@@ -139,11 +139,12 @@ def _types(text):
     return out
 
 
-def _references(text, types, *, groups=False):
+def _references(text, types, *, groups=False, allow_struct=False):
     tokens=Tokens(text);signals={};order={}
+    allowed_kinds=('real','complex','integer','struct') if allow_struct else ('real','complex','integer')
     def signal(name):
         typename=tokens.string()
-        if typename not in types or types[typename]['kind'] not in ('real','complex','integer'):
+        if typename not in types or types[typename]['kind'] not in allowed_kinds:
             raise PsfError('Unsupported or undeclared swept trace type.','psf_unsupported')
         if name in signals or name in order or not 1<=len(name)<=256 or len(signals)>=MAX_TRACES:
             raise PsfError('Ambiguous or excessive PSF trace identities.','psf_limit')
@@ -193,13 +194,15 @@ def _field(value, definition):
 
 
 def parse_psf_analysis(text, *, analysis_kind, analysis_name=None):
-    """Parse one explicitly selected native AC/DC/dcOpInfo ASCII artifact."""
-    if analysis_kind not in ('ac','dc','dc_op'):raise PsfError('Choose ac, dc or dc_op explicitly.','psf_analysis')
+    """Parse one explicitly selected native AC/STB/Noise/XF/SP/DC/dcOpInfo ASCII artifact."""
+    freq_kinds = ('ac', 'stb', 'noise', 'xf', 'sp')
+    if analysis_kind not in (*freq_kinds, 'dc', 'dc_op'):raise PsfError('Choose ac, stb, noise, xf, sp, dc or dc_op explicitly.','psf_analysis')
     if analysis_name is not None and (not isinstance(analysis_name,str) or not 1<=len(analysis_name)<=256):
         raise PsfError('Invalid expected native analysis name.','psf_identity')
     sections,digest=_sections(text);header,duplicates=_header(sections['HEADER']);types=_types(sections['TYPE'])
     native_type=header.get('analysis type');native_name=header.get('analysis name')
-    expected=(native_type=='ac' if analysis_kind=='ac' else native_type=='dc' if analysis_kind=='dc'
+    is_freq = analysis_kind in freq_kinds
+    expected=(native_type==analysis_kind if is_freq else native_type=='dc' if analysis_kind=='dc'
               else native_type in ('info','dcOp') and header.get('AnalysisType','dcOp' if native_type=='dcOp' else None) in ('dcOp','dc_op','dc'))
     if not expected or not isinstance(native_name,str) or not native_name or analysis_name is not None and native_name!=analysis_name:
         raise PsfError('Native analysis identity does not match the requested dataset.','psf_identity')
@@ -217,8 +220,8 @@ def parse_psf_analysis(text, *, analysis_kind, analysis_name=None):
         if len(sweeps)!=1:raise PsfError('Only one explicit sweep dimension is supported.','psf_unsupported')
         axis=next(iter(sweeps.values()));axis_name=axis['name']
         if axis['kind'] not in ('real','integer'):raise PsfError('Sweep axis must be real.','psf_unsupported')
-        if analysis_kind=='ac' and axis['unit']!='Hz':raise PsfError('AC requires explicit native frequency units Hz.','psf_unit')
-        signals,order=_references(sections['TRACE'],types,groups=True)
+        if is_freq and axis['unit']!='Hz':raise PsfError('Frequency analysis requires explicit native frequency units Hz.','psf_unit')
+        signals,order=_references(sections['TRACE'],types,groups=True,allow_struct=(analysis_kind=='noise'))
         if not signals or axis_name in signals or axis_name in order:raise PsfError('Missing or ambiguous swept traces.')
         values={name:[] for name in signals};axis_values=[];sample={}
         def finish():
@@ -227,13 +230,17 @@ def parse_psf_analysis(text, *, analysis_kind, analysis_name=None):
             x=sample[axis_name]
             if x is None:raise PsfError('Sweep axis cannot be nonfinite.','psf_nonfinite')
             if len(axis_values)>=MAX_SAMPLES:raise PsfError('Too many swept samples.','psf_limit')
-            if analysis_kind=='ac' and (x<0 or axis_values and x<=axis_values[-1]):raise PsfError('Frequency must be nonnegative and strictly increasing.','psf_frequency_nonmonotonic')
+            if is_freq and (x<0 or axis_values and x<=axis_values[-1]):raise PsfError('Frequency must be nonnegative and strictly increasing.','psf_frequency_nonmonotonic')
             if analysis_kind=='dc' and axis_values and x==axis_values[-1]:raise PsfError('Repeated DC sweep axis point.','psf_axis_nonmonotonic')
             axis_values.append(x)
             for name in signals:
                 value=sample[name];values[name].append(value)
-                undefined |= value is None or isinstance(value,list) and None in value
-                total+=2 if isinstance(value,list) else 1
+                if isinstance(value,dict):
+                    undefined |= any(v is None or (isinstance(v,list) and None in v) for v in value.values())
+                    total+=len(value)
+                else:
+                    undefined |= value is None or isinstance(value,list) and None in value
+                    total+=2 if isinstance(value,list) else 1
             if total>MAX_VALUES:raise PsfError('Dataset value budget exceeded.','psf_limit')
         while tokens.peek() is not None:
             name=tokens.string()
@@ -254,12 +261,25 @@ def parse_psf_analysis(text, *, analysis_kind, analysis_name=None):
         if declared is not None and declared!=len(axis_values):raise PsfError('Declared sample count disagrees with data.','psf_unaligned')
         dataset.update(sample_count=len(axis_values),axis={'name':axis_name,'unit':axis['unit'],'values':axis_values})
         for name,signal in signals.items():
+            if signal['kind']=='struct':
+                tdef=types.get(signal['type']) or {}
+                fdefs=tdef.get('fields') or {}
+                for fname,fdesc in fdefs.items():
+                    if fdesc.get('kind') not in ('real','integer'):continue
+                    dataset['signals'].append({
+                        'name':f'{name}:{fname}',
+                        'unit':fdesc.get('unit'),
+                        'value_kind':fdesc.get('kind'),
+                        'native_type':signal['type'],
+                        'values':[row.get(fname) if isinstance(row,dict) else None for row in values[name]],
+                    })
+                continue
             row={'name':name,'unit':signal['unit'],'value_kind':signal['kind'],'native_type':signal['type']}
             if signal['kind']=='complex':row.update(real=[v[0] for v in values[name]],imag=[v[1] for v in values[name]])
             else:row['values']=values[name]
             dataset['signals'].append(row)
     else:
-        if analysis_kind=='ac' or 'TRACE' in sections:raise PsfError('Unswept AC or unexplained trace declarations are unsupported.','psf_unsupported')
+        if is_freq or 'TRACE' in sections:raise PsfError('Unswept frequency or unexplained trace declarations are unsupported.','psf_unsupported')
         names=set()
         while tokens.peek() is not None:
             name=tokens.string();typename=tokens.string()

@@ -213,10 +213,118 @@ class FastReportEngineTests(unittest.TestCase):
 
     def test_all_builtin_skills_match_skill_markdown_files_byte_for_byte(self) -> None:
         skills_dir = Path(__file__).resolve().parents[1] / "skills"
+        self.assertIn("spiceowl-analog-design-loop", BUILTIN_SKILLS)
         for name, meta in BUILTIN_SKILLS.items():
             md_file = skills_dir / name / "SKILL.md"
             self.assertTrue(md_file.is_file(), f"Missing SKILL.md for {name}")
             self.assertEqual(md_file.read_text(encoding="utf-8"), meta["content"], f"Skill drift for {name}")
+
+    def test_psf_ascii_reader_supports_stb_and_noise_with_struct_traces(self) -> None:
+        import tempfile
+        from spiceowl.integrations.psf_binary import index_waveform_directory, query_waveform
+
+        stb_ascii = (
+            'HEADER\n'
+            '"PSFversion" "1.00"\n'
+            '"simulator" "spectre"\n'
+            '"analysis type" "stb"\n'
+            '"analysis name" "stbSim"\n'
+            'TYPE\n'
+            '"sweep" FLOAT DOUBLE PROP(\n"key" "sweep"\n)\n'
+            '"LOOPGAIN" COMPLEX DOUBLE PROP(\n"key" "gain"\n)\n'
+            'SWEEP\n'
+            '"freq" "sweep" PROP(\n"units" "Hz"\n)\n'
+            'TRACE\n'
+            '"loopGain" "LOOPGAIN"\n'
+            'VALUE\n'
+            '"freq" 1.0e+01\n'
+            '"loopGain" (-100.0 0.0)\n'
+            '"freq" 1.0e+08\n'
+            '"loopGain" (-0.5 0.8660254)\n'
+            'END\n'
+        )
+        noise_ascii = (
+            'HEADER\n'
+            '"PSFversion" "1.00"\n'
+            '"simulator" "spectre"\n'
+            '"analysis type" "noise"\n'
+            '"analysis name" "noiseSim"\n'
+            'TYPE\n'
+            '"sweep" FLOAT DOUBLE PROP(\n"key" "sweep"\n)\n'
+            '"V/sqrt(Hz)" FLOAT DOUBLE PROP(\n"units" "V/sqrt(Hz)"\n)\n'
+            '"M1.nch" STRUCT(\n'
+            '"fn" FLOAT DOUBLE PROP(\n"units" "V^2/Hz"\n)\n'
+            '"id" FLOAT DOUBLE PROP(\n"units" "V^2/Hz"\n)\n'
+            ')\n'
+            'SWEEP\n'
+            '"freq" "sweep" PROP(\n"units" "Hz"\n)\n'
+            'TRACE\n'
+            '"M1" "M1.nch"\n'
+            '"in" "V/sqrt(Hz)"\n'
+            'VALUE\n'
+            '"freq" 1.0e+03\n'
+            '"M1" (\n1.5e-16\n2.0e-18\n)\n'
+            '"in" 5.0e-08\n'
+            '"freq" 1.0e+06\n'
+            '"M1" (\n1.5e-19\n2.0e-18\n)\n'
+            '"in" 2.8e-09\n'
+            'END\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp)
+            (raw / "stbSim.stb").write_text(stb_ascii, encoding="utf-8")
+            (raw / "noiseSim.noise").write_text(noise_ascii, encoding="utf-8")
+            idx = index_waveform_directory(raw)
+            by_name = {d["name"]: d for d in idx["datasets"]}
+            self.assertEqual(by_name["stbSim.stb"]["analysis"], "stb")
+            self.assertEqual(by_name["noiseSim.noise"]["analysis"], "noise")
+
+            q_stb = query_waveform(raw / "stbSim.stb", ["loopGain"], mode="exact")
+            self.assertEqual(q_stb["x"], [10.0, 1e8])
+            self.assertAlmostEqual(q_stb["signals"]["loopGain"]["values"][0]["real"], -100.0)
+
+            q_noise = query_waveform(raw / "noiseSim.noise", ["in", "M1:fn"], mode="exact")
+            self.assertEqual(q_noise["x"], [1e3, 1e6])
+            self.assertAlmostEqual(q_noise["signals"]["in"]["values"][1], 2.8e-9)
+            self.assertAlmostEqual(q_noise["signals"]["M1:fn"]["values"][0], 1.5e-16)
+
+    def test_netlist_edits_hint_includes_section_lines_and_dc_annotation_accepts_run_id(self) -> None:
+        import tempfile
+        from spiceowl.codex_bridge.transcript import derive_thread_title
+        from spiceowl.domain.common import DomainError
+        from spiceowl.service import Controller
+        from spiceowl.standalone_agent import _apply_netlist_edits, build_standalone_dispatcher
+
+        netlist = (
+            "simulator lang=spectre\n"
+            "include \"/pdk/models.scs\" section=ffmacro_mos_moscap\n"
+            "parameters VDD=0.9 W1=360u\n"
+        )
+        with self.assertRaises(DomainError) as ctx:
+            _apply_netlist_edits(netlist, [{"find": "section=ttmacro_mos_moscap", "replace": "section=ssmacro_mos_moscap"}])
+        self.assertIn("Current include/section lines:", str(ctx.exception))
+        self.assertIn("section=ffmacro_mos_moscap", str(ctx.exception))
+
+        recorded = []
+        with tempfile.TemporaryDirectory() as tmp:
+            controller = Controller(Path(tmp))
+            try:
+                dispatcher = build_standalone_dispatcher(
+                    controller,
+                    ui_patch_sink=lambda kind, payload: recorded.append((kind, payload)) or len(recorded),
+                )
+                res = dispatcher.dispatch("chipdock_workbench", {
+                    "operation": "set_dc_annotation",
+                    "arguments": {"enabled": True, "preset": "compact", "run_id": "ota5t_final-175526"},
+                })
+                self.assertTrue(res["applied"])
+                self.assertEqual(res["run_id"], "ota5t_final-175526")
+            finally:
+                controller.close()
+
+        # Single-line [AInalog 工作台上下文] prefix is cleanly stripped from derived thread titles
+        title = derive_thread_title("[AInalog 工作台上下文] 当前原理图：5T-OTA · file=five-t-ota.scs\n\n请帮我设计五管 OTA")
+        self.assertEqual(title, "请帮我设计五管 OTA")
 
 
 if __name__ == "__main__":

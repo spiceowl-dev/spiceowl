@@ -41,8 +41,10 @@ _SECRET_KEYS = {
 _SAFE_THREAD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,191}$")
 _CTX_BLOCK_RE = re.compile(
     r"\[(?:AInalog|ChipDock)\s*工作台上下文\][\s\S]*?\[/(?:AInalog|ChipDock)\s*工作台上下文\]\s*"
+    r"|\[(?:AInalog|ChipDock)\s*工作台上下文\][^\n]*(?:\n|$)\s*"
     r"|\[SPICEOWL_CTX\][\s\S]*?\[/SPICEOWL_CTX\]\s*"
-    r"|\[SpiceOwl System Guidance\][\s\S]*?\[/SpiceOwl System Guidance\]\s*",
+    r"|\[SpiceOwl System Guidance\][\s\S]*?\[/SpiceOwl System Guidance\]\s*"
+    r"|\[续接历史对话[^\n]*\](?:\n- [^\n]*)*\s*",
     re.MULTILINE,
 )
 _GENERIC_TOOL_NAMES = {"", "工具调用", "dynamicToolCall"}
