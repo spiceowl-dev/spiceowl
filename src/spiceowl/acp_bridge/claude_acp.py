@@ -584,7 +584,7 @@ class _ClaudeSession:
                     proc.stdin.close()
             except OSError:
                 pass
-            terminate_process_tree(proc, grace=1.5)
+            terminate_process_tree(proc, grace_timeout=1.5)
         tmp = self._tmp_dir
         self._tmp_dir = None
         if tmp is not None:
@@ -603,10 +603,15 @@ class ClaudeAcpServer:
         self._next_client_id = 1000
 
     def _send(self, payload: dict) -> None:
-        raw = json.dumps(payload, ensure_ascii=False) + "\n"
+        raw = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
         with self._write_lock:
-            sys.stdout.write(raw)
-            sys.stdout.flush()
+            buf = getattr(sys.stdout, "buffer", None)
+            if buf is not None:
+                buf.write(raw)
+                buf.flush()
+            else:
+                sys.stdout.write(raw.decode("utf-8"))
+                sys.stdout.flush()
 
     def send_notification(self, method: str, params: dict) -> None:
         self._send({"jsonrpc": "2.0", "method": method, "params": params})

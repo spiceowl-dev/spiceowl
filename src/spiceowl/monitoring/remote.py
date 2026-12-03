@@ -12,7 +12,7 @@ import time
 import uuid
 from typing import Protocol
 
-from spiceowl._platform import file_lock, lock_file, unlock_file
+from spiceowl._platform import atomic_replace, file_lock, lock_file, unlock_file
 
 
 class RunnerProtocol(Protocol):
@@ -38,11 +38,11 @@ def atomic(path, value):
     temporary = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(descriptor, 'w') as stream:
+        with os.fdopen(descriptor, 'w', encoding='utf-8', newline='\n') as stream:
             stream.write(json.dumps(value, indent=2, allow_nan=False) + '\n')
             stream.flush()
             os.fsync(stream.fileno())
-        temporary.replace(path)
+        atomic_replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 

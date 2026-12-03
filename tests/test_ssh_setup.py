@@ -441,7 +441,7 @@ class TestSshHostKeysDeployAndDiagnostics(unittest.TestCase):
             self.assertTrue(managed_map["jump-legacy"]["legacy_kex"])
             conf_text = (ssh_dir / MANAGED_FILENAME).read_text(encoding="utf-8")
             self.assertIn("HostKeyAlgorithms +ssh-rsa", conf_text)
-            self.assertIn("PubkeyAcceptedAlgorithms +ssh-rsa", conf_text)
+            self.assertIn("PubkeyAcceptedKeyTypes +ssh-rsa", conf_text)
 
             # ensure_managed_key(key_type="rsa") generates 4096-bit RSA key
             def fake_rsa_keygen(argv, **_kwargs):
@@ -470,7 +470,7 @@ class TestSshHostKeysDeployAndDiagnostics(unittest.TestCase):
                 )
             self.assertTrue(dep_res["ok"])
             self.assertIn("HostKeyAlgorithms=+ssh-rsa", dep_argv)
-            self.assertIn("PubkeyAcceptedAlgorithms=+ssh-rsa", dep_argv)
+            self.assertIn("PubkeyAcceptedKeyTypes=+ssh-rsa", dep_argv)
 
 
 class TestSshSetupUiAndServerRoutes(unittest.TestCase):

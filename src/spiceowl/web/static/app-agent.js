@@ -1186,11 +1186,13 @@ document.addEventListener('click', async event => {
       } catch {}
       const res = await api('/api/mcp/launch', {method: 'POST', body: {backend: bid}});
       const prefix = autoInstalled ? '已自动写入 MCP 配置并' : '已';
+      const isWin = /windows|win32|win64/i.test(String(navigator?.userAgentData?.platform || navigator?.platform || navigator?.userAgent || ''));
+      const modKey = isWin ? 'Ctrl' : 'Cmd';
       if (bid === 'deepseek') {
         const uiTarget = `${setup?.ui_url || 'http://127.0.0.1:8765'}/#direct`;
-        toast(`🚀 ${prefix}打开 DeepSeek Harness 并复制开场指令！在会话中 Cmd+V 发送，点击回复链接即可在右侧内置浏览器打开 SpiceOwl（或按 Cmd+T 输入 ${uiTarget}）。`);
+        toast(`🚀 ${prefix}打开 DeepSeek Harness 并复制开场指令！在会话中 ${modKey}+V 发送，点击回复链接即可在右侧内置浏览器打开 SpiceOwl（或按 ${modKey}+T 输入 ${uiTarget}）。`);
       } else {
-        toast(`🚀 ${prefix}打开 ${res.app_name || bid} 并复制开场指令！在对话中 Cmd+V 发送即可联动 SpiceOwl 界面。`);
+        toast(`🚀 ${prefix}打开 ${res.app_name || bid} 并复制开场指令！在对话中 ${modKey}+V 发送即可联动 SpiceOwl 界面。`);
       }
     } catch (error) {
       toast(error.message);

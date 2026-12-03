@@ -854,8 +854,9 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 raise DomainError("new_project simulator must be 'spectre' or 'ngspice'.", 'invalid_tool_arguments')
             raw_cell = str(params.get('cell_name') or '').strip()
             raw_project = str(params.get('project_name') or '').strip()
-            raw_file = str(params.get('file_name') or '').strip()
-            cell_name = _sanitize_project_token(raw_cell or (Path(raw_file).stem if raw_file else '') or raw_project, 'new_circuit')
+            raw_file = re.split(r'[\\/]+', str(params.get('file_name') or '').strip())[-1].strip()
+            raw_stem = Path(raw_file).stem if raw_file else ''
+            cell_name = _sanitize_project_token(raw_cell or raw_stem or raw_project, 'new_circuit')
             project_name = (raw_project or raw_cell or cell_name)[:180]
             default_ext = '.sp' if simulator == 'ngspice' else '.scs'
             file_name = raw_file or f'{cell_name}{default_ext}'
@@ -982,7 +983,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 isinstance(params.get('append_netlist'), str) and bool(params['append_netlist'].strip())
             )
             req_cell = str(params.get('cell_name') or '').strip()
-            req_file = str(params.get('file_name') or '').strip()
+            req_file = re.split(r'[\\/]+', str(params.get('file_name') or '').strip())[-1].strip()
             req_project = str(params.get('project_name') or '').strip()
             target_changed = bool(
                 cached and (

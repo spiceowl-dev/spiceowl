@@ -54,9 +54,14 @@ def _gateway_request(method: str, path: str, body: dict | None = None, *, timeou
 
 
 def _send(msg: dict) -> None:
-    line = json.dumps(msg, separators=(",", ":"), ensure_ascii=False) + "\n"
-    sys.stdout.write(line)
-    sys.stdout.flush()
+    raw = (json.dumps(msg, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
+    buf = getattr(sys.stdout, "buffer", None)
+    if buf is not None:
+        buf.write(raw)
+        buf.flush()
+    else:
+        sys.stdout.write(raw.decode("utf-8"))
+        sys.stdout.flush()
 
 
 def _reply_ok(rid, result: dict) -> None:

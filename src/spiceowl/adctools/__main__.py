@@ -66,6 +66,15 @@ def _arguments(args):
 
 
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None:
+            continue
+        reconf = getattr(stream, 'reconfigure', None)
+        if callable(reconf):
+            try:
+                reconf(encoding='utf-8', errors='replace')
+            except (OSError, ValueError):
+                pass
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', choices=OPERATIONS)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -85,13 +94,25 @@ def main(argv=None):
         status = 2
     payload = json.dumps(report, ensure_ascii=False, allow_nan=False, separators=(',', ':')) + '\n'
     if args.output:
-        try: Path(args.output).write_text(payload, encoding='utf-8')
+        try: Path(args.output).write_text(payload, encoding='utf-8', newline='\n')
         except OSError as error:
-            sys.stdout.write(json.dumps({'schema': SCHEMA, 'operation': args.operation,
+            err_line = json.dumps({'schema': SCHEMA, 'operation': args.operation,
                 'status': 'invalid', 'metrics': {}, 'error': {'code': 'output_write_failed', 'message': str(error)}},
-                allow_nan=False) + '\n')
+                allow_nan=False) + '\n'
+            buf = getattr(sys.stdout, 'buffer', None)
+            if buf is not None:
+                buf.write(err_line.encode('utf-8'))
+                buf.flush()
+            else:
+                sys.stdout.write(err_line)
             return 2
-    else: sys.stdout.write(payload)
+    else:
+        buf = getattr(sys.stdout, 'buffer', None)
+        if buf is not None:
+            buf.write(payload.encode('utf-8'))
+            buf.flush()
+        else:
+            sys.stdout.write(payload)
     return status
 
 

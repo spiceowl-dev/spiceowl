@@ -131,10 +131,10 @@ class PlatformPrimitivesTests(unittest.TestCase):
         with patch.dict(os.environ, env_clean, clear=True), \
                 patch.object(_platform.shutil, "which", return_value=r"C:\Windows\System32\OpenSSH\ssh.exe"):
             self.assertEqual(_platform.resolve_ssh_executable(windows=True), r"C:\Windows\System32\OpenSSH\ssh.exe")
-        base = ("BatchMode=yes", "ControlMaster=no", "ControlPath=none", "ControlPersist=no", "SessionType=default")
+        base = ("BatchMode=yes", "ControlMaster=no", "ControlPath=none", "ControlPersist=no", "SessionType=default", "ForkAfterAuthentication=no", "StdinNull=no")
         # POSIX preserves all options verbatim
         self.assertEqual(_platform.ssh_client_options(base, windows=False), base)
-        # Windows drops SessionType=default purely (without spawning subprocesses)
+        # Windows drops OpenSSH 8.7+ options purely (without spawning subprocesses)
         with patch("subprocess.run", side_effect=AssertionError("ssh_client_options must be pure")):
             self.assertEqual(
                 _platform.ssh_client_options(base, executable="ssh.exe", windows=True),
@@ -309,6 +309,168 @@ class PlatformPrimitivesTests(unittest.TestCase):
                 patch.object(setup, "inspect_target", return_value=Path("/fake/venv/Scripts/python.exe")), \
                 patch.object(setup, "run"):
             self.assertEqual(setup.main(["--check-only"]), 0)
+
+    def test_windows_openssh81_compat_in_ssh_import_setup_and_tunnel(self):
+        from spiceowl.onboarding import ssh_import, ssh_setup
+        from spiceowl import remote_client
+
+        with patch.object(_platform, "IS_WINDOWS", True):
+            argv = ssh_import._build_ssh_argv("eda-box")
+            self.assertNotIn("StdinNull=no", argv)
+            self.assertNotIn("SessionType=default", argv)
+            self.assertNotIn("ForkAfterAuthentication=no", argv)
+
+            # Managed host block uses PubkeyAcceptedKeyTypes (Win10 OpenSSH 8.1+ safe) & quotes spaced paths
+            block = ssh_setup._render_host_block({
+                "alias": "eda-win",
+                "hostname": "10.0.0.5",
+                "port": 22,
+                "user": "alice",
+                "identity_file": r"C:\Users\John Doe\.ssh\id_rsa_spiceowl",
+                "legacy_rsa": True,
+                "legacy_kex": False,
+            })
+            self.assertIn("PubkeyAcceptedKeyTypes +ssh-rsa", block)
+            self.assertNotIn("PubkeyAcceptedAlgorithms", block)
+            self.assertIn('IdentityFile "C:\\Users\\John Doe\\.ssh\\id_rsa_spiceowl"', block)
+            parsed, _ = ssh_setup._parse_managed_file(block)
+            self.assertEqual(parsed[0]["identity_file"], r"C:\Users\John Doe\.ssh\id_rsa_spiceowl")
+            self.assertTrue(parsed[0]["legacy_rsa"])
+
+            tunnel_argv = remote_client.build_ssh_tunnel_argv(
+                {"ssh_target": "eda-box", "remote_port": 8765, "legacy_rsa": True},
+                18765,
+                ssh_executable="ssh.exe",
+            )
+            self.assertIn("PubkeyAcceptedKeyTypes=+ssh-rsa", tunnel_argv)
+            self.assertNotIn("PubkeyAcceptedAlgorithms=+ssh-rsa", tunnel_argv)
+
+    def test_windows_askpass_prefers_pe_exe_and_cli_reads_secret_file(self):
+        import io
+        from spiceowl.onboarding import ssh_setup
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            fake_exe = tmp_dir / "spiceowl-askpass.exe"
+            fake_exe.write_bytes(b"MZ")
+            with patch.object(ssh_setup, "IS_WINDOWS", True), \
+                    patch.object(ssh_setup, "_resolve_windows_askpass_exe", return_value=str(fake_exe)):
+                env = ssh_setup.build_askpass_env(tmp_dir, "s3cr3t-pw!")
+                self.assertEqual(env["SSH_ASKPASS"], str(fake_exe))
+                self.assertTrue(Path(env["SPICEOWL_ASKPASS_SECRET_FILE"]).is_file())
+
+            fake_buf = io.BytesIO()
+            fake_stdout = types.SimpleNamespace(buffer=fake_buf)
+            with patch.dict(os.environ, {"SPICEOWL_ASKPASS_SECRET_FILE": env["SPICEOWL_ASKPASS_SECRET_FILE"]}, clear=False), \
+                    patch.object(sys, "stdout", fake_stdout):
+                rc = ssh_setup._askpass_cli()
+            self.assertEqual(rc, 0)
+            self.assertEqual(fake_buf.getvalue(), b"s3cr3t-pw!")
+
+    def test_windows_npm_cmd_shim_unwrapping_and_presets_filter(self):
+        from spiceowl.acp_bridge import presets
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            js_entry = root / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
+            js_entry.parent.mkdir(parents=True)
+            js_entry.write_text("console.log('ok');\n", encoding="utf-8")
+            fake_node = root / "node.exe"
+            fake_node.write_bytes(b"MZ")
+            shim = root / "codex.cmd"
+            shim.write_bytes(
+                b'@ECHO off\r\n'
+                b'"%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n'
+            )
+            unwrapped = _platform.windows_batch_argv(
+                [str(shim), "-c", 'sandbox_mode="read-only"'],
+                windows=True,
+            )
+            self.assertEqual(unwrapped[0], str(fake_node))
+            self.assertEqual(Path(unwrapped[1]).resolve(), js_entry.resolve())
+            self.assertEqual(unwrapped[2:], ["-c", 'sandbox_mode="read-only"'])
+
+            # Extensionless POSIX shim must NOT be returned on Windows
+            extless = root / "gemini"
+            extless.write_text("#!/bin/sh\necho posix\n", encoding="utf-8")
+            extless.chmod(0o755)
+            with patch.object(presets, "IS_WINDOWS", True), \
+                    patch.object(presets, "extra_bin_dirs", return_value=(root,)), \
+                    patch.object(presets.shutil, "which", return_value=None):
+                self.assertIsNone(presets.find_cli_executable("gemini"))
+
+    def test_mcp_stdio_and_cli_utf8_safety_under_legacy_codepage(self):
+        import io
+        from spiceowl.acp_bridge import mcp_stdio
+        from spiceowl.acp_bridge.mcp_connector import open_spiceowl_ui
+        from spiceowl.cli import main as cli_main
+
+        payload = open_spiceowl_ui("http://127.0.0.1:8765", open_browser=False)
+        raw_buf = io.BytesIO()
+        gbk_stdout = io.TextIOWrapper(raw_buf, encoding="gbk", newline="\r\n")
+        with patch.object(sys, "stdout", gbk_stdout):
+            mcp_stdio._send({"jsonrpc": "2.0", "id": 1, "result": payload})
+        written = raw_buf.getvalue()
+        self.assertNotIn(b"\r\n", written)
+        parsed = json.loads(written.decode("utf-8"))
+        self.assertIn("🌐", parsed["result"]["markdown_link"])
+
+        raw_cli_buf = io.BytesIO()
+        gbk_cli_stdout = io.TextIOWrapper(raw_cli_buf, encoding="gbk", newline="\r\n")
+        with patch.object(sys, "stdout", gbk_cli_stdout):
+            cli_main.output({"status": "ok", "badge": "🌐 ✓ ⚡"})
+        self.assertIn("🌐", raw_cli_buf.getvalue().decode("utf-8"))
+
+    def test_claude_acp_close_uses_grace_timeout_and_console_python(self):
+        from spiceowl.acp_bridge.claude_acp import _ClaudeSession
+        from spiceowl.acp_bridge import presets
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pyw = Path(tmp) / "pythonw.exe"
+            py = Path(tmp) / "python.exe"
+            pyw.write_bytes(b"MZ")
+            py.write_bytes(b"MZ")
+            self.assertEqual(_platform.console_python_executable(pyw, windows=True), str(py))
+
+        sess = _ClaudeSession("s1", "claude", "/tmp", [], None)
+        fake_proc = types.SimpleNamespace(stdin=None, pid=999999)
+        sess._proc = fake_proc
+        called = {}
+
+        def _fake_term(proc, **kwargs):
+            called["proc"] = proc
+            called["kwargs"] = kwargs
+
+        with patch("spiceowl.acp_bridge.claude_acp.terminate_process_tree", side_effect=_fake_term):
+            sess.close()
+        self.assertIs(called["proc"], fake_proc)
+        self.assertEqual(called["kwargs"], {"grace_timeout": 1.5})
+
+    def test_windows_connector_install_includes_frame_ancestors_and_taskkill_tree(self):
+        from spiceowl import connector
+
+        with tempfile.TemporaryDirectory() as tmp:
+            res = connector._install_windows(port=8765, data_dir=Path(tmp), autostart=True, dry_run=True)
+            self.assertIn("https://ainalog-dev.github.io", res["autostart_command"])
+            self.assertIn("https://chipdock-dev.github.io", res["autostart_command"])
+
+        # force=False on Windows must invoke taskkill /T BEFORE process.terminate()
+        events = []
+
+        class _FakeProc:
+            pid = 42424
+
+            def terminate(self):
+                events.append("terminate")
+
+            def wait(self, timeout=None):
+                events.append("wait")
+                return 0
+
+        with patch.object(_platform, "IS_WINDOWS", True), \
+                patch.object(_platform, "_run_windows_taskkill", side_effect=lambda pid, force: events.append(f"taskkill:{force}")):
+            _platform.terminate_process_tree(_FakeProc(), force=False, grace_timeout=0.5)
+        self.assertEqual(events, ["taskkill:False", "wait"])
 
 
 class CrossPlatformStaticGuardTests(unittest.TestCase):

@@ -20,7 +20,7 @@ import time
 from uuid import uuid4
 
 from spiceowl import __version__
-from spiceowl._platform import IS_WINDOWS
+from spiceowl._platform import IS_WINDOWS, console_python_executable
 from spiceowl.codex_bridge.bridge import (
     ACTIVE,
     INSTRUCTIONS as _CODEX_INSTRUCTIONS_SAFE,
@@ -540,8 +540,8 @@ class AcpBridge:
         return [
             {
                 "name": "spiceowl",
-                "command": sys.executable,
-                "args": ["-m", "spiceowl.acp_bridge.mcp_stdio"],
+                "command": console_python_executable(),
+                "args": ["-X", "utf8", "-m", "spiceowl.acp_bridge.mcp_stdio"],
                 "env": env_list,
             }
         ]
@@ -721,6 +721,8 @@ class AcpBridge:
                     request_key=None,
                 )
                 env = augmented_path_env()
+                env.setdefault("PYTHONUTF8", "1")
+                env.setdefault("PYTHONIOENCODING", "utf-8")
                 src_root = Path(__file__).resolve().parents[2]
                 if (src_root / "spiceowl" / "__init__.py").is_file():
                     existing_pp = env.get("PYTHONPATH", "")

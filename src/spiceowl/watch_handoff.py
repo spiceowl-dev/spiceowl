@@ -27,7 +27,7 @@ import os
 from pathlib import Path
 import uuid
 
-from spiceowl._platform import file_lock
+from spiceowl._platform import atomic_replace, file_lock
 from spiceowl.domain.common import DomainError, utcnow
 from spiceowl.night_watch_script import NightWatchScriptStore
 
@@ -69,12 +69,12 @@ def _atomic_write_json(path: Path, value: dict) -> None:
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
             json.dump(value, stream, indent=2, ensure_ascii=False, allow_nan=False)
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
-        temp.replace(path)
+        atomic_replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
 

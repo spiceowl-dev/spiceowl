@@ -32,7 +32,7 @@ import shutil
 import threading
 import uuid
 
-from spiceowl._platform import file_lock
+from spiceowl._platform import atomic_replace, file_lock
 from spiceowl.adapters.executors import direct as transport
 from spiceowl.domain.common import DomainError, new_id, require_id, utcnow
 from spiceowl.hosts import HostRegistry, profile_from_record
@@ -203,12 +203,12 @@ def _atomic_write(path, value):
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
             json.dump(value, stream, indent=2, ensure_ascii=False, allow_nan=False)
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
-        temp.replace(path)
+        atomic_replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
 
@@ -219,11 +219,11 @@ def _atomic_write_text(path, text: str) -> None:
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
             stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
-        temp.replace(path)
+        atomic_replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
 
@@ -1732,11 +1732,11 @@ class DirectExecutionManager:
             temp_md = md_path.with_name(f".{md_path.name}.{uuid.uuid4().hex}.tmp")
             fd = os.open(temp_md, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             try:
-                with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
                     stream.write(markdown)
                     stream.flush()
                     os.fsync(stream.fileno())
-                temp_md.replace(md_path)
+                atomic_replace(temp_md, md_path)
             finally:
                 temp_md.unlink(missing_ok=True)
             idx_path = self._recovery_index_path()

@@ -18,7 +18,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
-from .._platform import fsync_dir, lock_file, open_lock_nofollow, resolve_codex_executable, unlock_file
+from .._platform import atomic_replace, fsync_dir, lock_file, open_lock_nofollow, resolve_codex_executable, unlock_file
 from ..domain.common import DomainError, utcnow
 from .transport import BridgeError, StdioTransport, encode
 
@@ -254,7 +254,7 @@ class CodexBridge:
             return
         _check(not path.is_symlink() and path.stat().st_size <= MAX_JOURNAL, 'Saved bridge journal is unsupported.', 'codex_journal_invalid')
         try:
-            saved = json.loads(path.read_text(), parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+            saved = json.loads(path.read_text(encoding='utf-8'), parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
             _check(type(saved) is dict and saved.get('schema') == self.data['schema']
                    and type(saved.get('cursor')) is int and saved['cursor'] >= 0
                    and all(type(saved.get(k)) is dict for k in ('requests', 'calls', 'approvals'))
@@ -298,7 +298,7 @@ class CodexBridge:
                 handle.write(raw)
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(temp, self.directory / 'codex-bridge.json')
+            atomic_replace(temp, self.directory / 'codex-bridge.json')
             fsync_dir(self.directory)
         finally:
             if os.path.exists(temp):

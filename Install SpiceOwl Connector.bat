@@ -98,7 +98,7 @@ if %ERRORLEVEL%==0 (
 )
 echo       正在下载轻量运行时工具 uv（如网络较慢请耐心等待，或改用 winget / 官网安装 Python 3.12）…
 set "UV_UNMANAGED_INSTALL=%UV_DIR%"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://astral.sh/uv/install.ps1 | iex"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; irm https://astral.sh/uv/install.ps1 | iex"
 if exist "%UV_EXE%" (
   set "USE_UV=%UV_EXE%"
   goto :bootstrap_uv

@@ -9,7 +9,7 @@ import subprocess
 import threading
 import time
 
-from spiceowl._platform import IS_WINDOWS, popen_isolation_kwargs, terminate_process_tree
+from spiceowl._platform import IS_WINDOWS, popen_isolation_kwargs, terminate_process_tree, windows_batch_argv
 
 
 MAX_FRAME = 1_048_576
@@ -84,7 +84,7 @@ class NativeProcess:
             # Inherit native auth/provider environment without inspecting it.
             # No shell, daemon proxy, socket attach, config edit or CLI fallback.
             self.process = subprocess.Popen(
-                self.argv, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                windows_batch_argv(self.argv), cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, bufsize=0, **popen_isolation_kwargs(),
             )
             if IS_WINDOWS:

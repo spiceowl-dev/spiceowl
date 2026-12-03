@@ -21,7 +21,7 @@ import sys
 import webbrowser
 
 from spiceowl import __version__
-from spiceowl._platform import IS_WINDOWS, chmod_private, popen_isolation_kwargs
+from spiceowl._platform import IS_WINDOWS, atomic_replace, chmod_private, popen_isolation_kwargs
 from spiceowl.codex_bridge.bridge import MAX_RESULT_BYTES
 from spiceowl.domain.common import DomainError
 
@@ -49,10 +49,10 @@ def ensure_mcp_token(data_dir: str | Path) -> tuple[str, Path]:
             chmod_private(token_path, 0o600)
             return existing, token_path
     fresh = "spwmcp_" + secrets.token_urlsafe(32)
-    tmp = token_path.with_suffix(".tmp")
-    tmp.write_text(fresh + "\n", encoding="utf-8")
+    tmp = token_path.with_name(f".{token_path.name}.{secrets.token_hex(4)}.tmp")
+    tmp.write_text(fresh + "\n", encoding="utf-8", newline="\n")
     chmod_private(tmp, 0o600)
-    os.replace(tmp, token_path)
+    atomic_replace(tmp, token_path)
     chmod_private(token_path, 0o600)
     return fresh, token_path
 
@@ -633,10 +633,46 @@ def _cli_snippet_for_backend(backend_id: str, mcp_url: str, token: str) -> str:
     return ""
 
 
+def _resolve_desktop_app(backend_id: str) -> tuple[str, str] | None:
+    """Resolve an installed desktop Agent app path across macOS and Windows."""
+    app_info = _DESKTOP_APPS.get(backend_id)
+    if app_info is None:
+        return None
+    app_name, mac_path = app_info
+    if sys.platform == "darwin":
+        return (app_name, mac_path) if Path(mac_path).is_dir() else None
+    if IS_WINDOWS:
+        la = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+        pf = Path(os.environ.get("ProgramFiles") or r"C:\Program Files")
+        win_candidates: dict[str, tuple[Path, ...]] = {
+            "cursor": (
+                la / "Programs" / "cursor" / "Cursor.exe",
+                pf / "cursor" / "Cursor.exe",
+            ),
+            "deepseek": (
+                la / "Programs" / "DeepSeek Harness" / "DeepSeek Harness.exe",
+                la / "Programs" / "deepseek-harness" / "DeepSeek Harness.exe",
+                pf / "DeepSeek Harness" / "DeepSeek Harness.exe",
+            ),
+            "kimi": (
+                la / "Programs" / "Kimi" / "Kimi.exe",
+                pf / "Kimi" / "Kimi.exe",
+            ),
+        }
+        for cand in win_candidates.get(backend_id, ()):
+            try:
+                if cand.is_file():
+                    return (app_name, str(cand))
+            except OSError:
+                continue
+    return None
+
+
 def _preview_hint_for_backend(backend_id: str, ui_url: str) -> str:
     if backend_id == "deepseek":
+        shortcut = "Ctrl+T" if IS_WINDOWS else "Cmd+T"
         return (
-            f"DeepSeek Harness 桌面端内置右侧浏览器（按 Cmd+T 输入 {ui_url}/#direct，"
+            f"DeepSeek Harness 桌面端内置右侧浏览器（按 {shortcut} 输入 {ui_url}/#direct，"
             "或在对话中直接点击 Agent 返回的链接即可在应用右侧内置打开并实时同步网表与报告）；"
             "同时 spiceowl_open_ui 也会立即唤起系统默认浏览器。"
         )
@@ -664,7 +700,7 @@ def build_mcp_setup_payload(
         target_path, fmt, display_path = _client_config_target(bid, home)
         snippet, _ = _entry_for_format(fmt, mcp_url, token)
         app_info = _DESKTOP_APPS.get(bid)
-        app_available = bool(app_info and sys.platform == "darwin" and Path(app_info[1]).is_dir())
+        app_available = _resolve_desktop_app(bid) is not None
         clients[bid] = {
             "id": bid,
             "configured": _is_entry_configured(target_path, fmt),
@@ -704,9 +740,9 @@ def _backup_if_needed(path: Path) -> str | None:
 def _write_private_atomic(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + f".spiceowl.{secrets.token_hex(4)}.tmp")
-    tmp.write_text(text, encoding="utf-8")
+    tmp.write_text(text, encoding="utf-8", newline="\n")
     chmod_private(tmp, 0o600)
-    os.replace(tmp, path)
+    atomic_replace(tmp, path)
     chmod_private(path, 0o600)
 
 
@@ -834,19 +870,33 @@ def uninstall_mcp_config(backend_id: str, *, home_dir: Path | None = None) -> di
 
 
 def launch_agent_desktop_app(backend_id: str) -> dict:
-    """Launch an installed macOS desktop Agent app (Cursor / DeepSeek Harness / Kimi)."""
+    """Launch an installed desktop Agent app (Cursor / DeepSeek Harness / Kimi) on macOS or Windows."""
     bid = str(backend_id or "").strip().lower()
     app_info = _DESKTOP_APPS.get(bid)
     if app_info is None:
         raise DomainError(f"Backend '{bid}' is a terminal CLI; launch it directly in your terminal.", "mcp_no_desktop_app")
-    app_name, app_path = app_info
-    if sys.platform != "darwin" or not Path(app_path).is_dir():
-        raise DomainError(f"未在本机找到 {app_name} 桌面应用。", "mcp_desktop_app_missing")
-    subprocess.Popen(
-        ["/usr/bin/open", "-a", app_path],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        **popen_isolation_kwargs(),
-    )
+    resolved = _resolve_desktop_app(bid)
+    if resolved is None:
+        raise DomainError(f"未在本机找到 {app_info[0]} 桌面应用。", "mcp_desktop_app_missing")
+    app_name, app_path = resolved
+    if IS_WINDOWS:
+        startfile = getattr(os, "startfile", None)
+        if callable(startfile):
+            startfile(app_path)
+        else:
+            subprocess.Popen(
+                [app_path],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                **popen_isolation_kwargs(),
+            )
+    else:
+        subprocess.Popen(
+            ["/usr/bin/open", "-a", app_path],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            **popen_isolation_kwargs(),
+        )
     return {"ok": True, "backend": bid, "launched": True, "app_name": app_name}

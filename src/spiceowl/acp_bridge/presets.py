@@ -12,9 +12,11 @@ import shlex
 import shutil
 import sys
 
-from spiceowl._platform import IS_WINDOWS, resolve_codex_executable
+from spiceowl._platform import IS_WINDOWS, console_python_executable, resolve_codex_executable
 from spiceowl.domain.common import DomainError
 
+
+_WINDOWS_EXEC_SUFFIXES: tuple[str, ...] = (".exe", ".cmd", ".bat", ".com")
 
 _COMMON_POSIX_BIN_DIRS: tuple[Path, ...] = (
     Path.home() / ".local" / "bin",
@@ -31,15 +33,40 @@ _COMMON_POSIX_BIN_DIRS: tuple[Path, ...] = (
 
 _COMMON_WINDOWS_BIN_DIRS: tuple[Path, ...] = (
     Path.home() / ".local" / "bin",
+    Path.home() / ".opencode" / "bin",
     Path.home() / ".kimi-code" / "bin",
     Path.home() / "AppData" / "Roaming" / "npm",
     Path.home() / ".bun" / "bin",
     Path.home() / ".cargo" / "bin",
+    Path.home() / "scoop" / "shims",
 )
 
 
 def extra_bin_dirs() -> tuple[Path, ...]:
-    return _COMMON_WINDOWS_BIN_DIRS if IS_WINDOWS else _COMMON_POSIX_BIN_DIRS
+    if not IS_WINDOWS:
+        return _COMMON_POSIX_BIN_DIRS
+    dirs: list[Path] = list(_COMMON_WINDOWS_BIN_DIRS)
+    appdata = os.environ.get("APPDATA")
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if appdata:
+        dirs.insert(0, Path(appdata) / "npm")
+    if local_appdata:
+        la = Path(local_appdata)
+        dirs.extend([
+            la / "Microsoft" / "WinGet" / "Links",
+            la / "Volta" / "bin",
+            la / "pnpm",
+            la / "Programs" / "claude",
+            la / "Programs" / "cursor" / "resources" / "app" / "bin",
+        ])
+    deduped: list[Path] = []
+    seen: set[str] = set()
+    for d in dirs:
+        key = str(d).lower()
+        if key not in seen:
+            seen.add(key)
+            deduped.append(d)
+    return tuple(deduped)
 
 
 def augmented_path_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
@@ -66,18 +93,27 @@ def find_cli_executable(name: str) -> str | None:
         return None
     if os.path.sep in candidate or (os.path.altsep and os.path.altsep in candidate):
         p = Path(candidate).expanduser()
+        if IS_WINDOWS:
+            if p.suffix.lower() in _WINDOWS_EXEC_SUFFIXES and p.is_file():
+                return str(p)
+            for ext in _WINDOWS_EXEC_SUFFIXES:
+                cand_p = Path(f"{p}{ext}")
+                if cand_p.is_file():
+                    return str(cand_p)
+            return None
         if p.is_file() and os.access(p, os.X_OK):
             return str(p)
         return None
     found = shutil.which(candidate)
     if found:
-        return found
-    suffixes = (".exe", ".cmd", ".bat", "") if IS_WINDOWS else ("",)
+        if not IS_WINDOWS or Path(found).suffix.lower() in _WINDOWS_EXEC_SUFFIXES:
+            return found
+    suffixes = _WINDOWS_EXEC_SUFFIXES if IS_WINDOWS else ("",)
     for folder in extra_bin_dirs():
         for ext in suffixes:
             p = folder / f"{candidate}{ext}"
             try:
-                if p.is_file() and os.access(p, os.X_OK):
+                if p.is_file() and (IS_WINDOWS or os.access(p, os.X_OK)):
                     return str(p)
             except OSError:
                 continue
@@ -220,7 +256,7 @@ def resolve_acp_command(
     if preset.get("builtin_claude_cli_fallback"):
         claude_exe = find_cli_executable("claude")
         if claude_exe:
-            return [sys.executable, "-m", "spiceowl.acp_bridge.claude_acp"], preset
+            return [console_python_executable(), "-X", "utf8", "-m", "spiceowl.acp_bridge.claude_acp"], preset
     return None, preset
 
 
@@ -250,7 +286,7 @@ def discover_agent_backends(
             argv, _ = resolve_acp_command(bid)
             installed = bool(argv)
             if argv:
-                if len(argv) >= 3 and argv[1] == "-m" and argv[2].endswith("claude_acp"):
+                if "-m" in argv and any(str(tok).endswith("claude_acp") for tok in argv):
                     cmd_preview = "claude (内置 ACP)"
                 else:
                     cmd_preview = " ".join([Path(argv[0]).name, *argv[1:]])

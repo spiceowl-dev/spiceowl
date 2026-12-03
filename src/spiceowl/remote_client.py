@@ -873,7 +873,7 @@ def build_ssh_tunnel_argv(
     if legacy_rsa:
         rsa_opts.extend([
             "HostKeyAlgorithms=+ssh-rsa",
-            "PubkeyAcceptedAlgorithms=+ssh-rsa",
+            "PubkeyAcceptedKeyTypes=+ssh-rsa",
         ])
     if legacy_kex:
         rsa_opts.append("KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group-exchange-sha1")
@@ -1226,16 +1226,10 @@ def _start_ssh_tunnel_attempt(
     tmp_dir: Path | None = None
     env = dict(os.environ)
     if password is not None:
-        from spiceowl.onboarding.ssh_setup import _create_askpass_helper, _windows_console_python
+        from spiceowl.onboarding.ssh_setup import build_askpass_env
         tmp_dir = Path(tempfile.mkdtemp(prefix="spiceowl-tunnel-ap-"))
         chmod_private(tmp_dir, 0o700)
-        helper = _create_askpass_helper(tmp_dir, password)
-        env["SSH_ASKPASS"] = str(helper)
-        env["SSH_ASKPASS_REQUIRE"] = "force"
-        env["DISPLAY"] = env.get("DISPLAY") or "spiceowl:0"
-        if IS_WINDOWS:
-            env["SPICEOWL_ASKPASS_PY"] = _windows_console_python()
-        env.pop("SSH_AUTH_SOCK", None)
+        env = build_askpass_env(tmp_dir, password, env)
 
     stderr_chunks: list[bytes] = []
     proc = subprocess.Popen(

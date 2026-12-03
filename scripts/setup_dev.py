@@ -33,7 +33,7 @@ def run(command, **kwargs):
 def python_version(path):
     try:
         result = subprocess.run([str(path), '-c', 'import json,sys;print(json.dumps(list(sys.version_info[:2])))'],
-                                check=True, text=True, capture_output=True, timeout=10)
+                                check=True, text=True, encoding='utf-8', errors='replace', capture_output=True, timeout=10)
         return tuple(json.loads(result.stdout))
     except (OSError, ValueError, subprocess.SubprocessError):
         return None

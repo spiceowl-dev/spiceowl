@@ -631,11 +631,36 @@ def parser():
     return result
 
 
+def _ensure_utf8_console_stdio() -> None:
+    """Prevent UnicodeEncodeError on Chinese Windows (cp936/GBK) consoles when printing UTF-8/emoji."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None:
+            continue
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def output(value):
-    print(json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False))
+    text = json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False)
+    if sys.stdout is None:
+        return
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        buf = getattr(sys.stdout, "buffer", None)
+        if buf is not None:
+            buf.write((text + "\n").encode("utf-8", errors="replace"))
+            buf.flush()
+        else:
+            print(json.dumps(value, indent=2, ensure_ascii=True, allow_nan=False))
 
 
 def main(argv=None):
+    _ensure_utf8_console_stdio()
     args = parser().parse_args(argv)
     try:
         if args.command == "server":

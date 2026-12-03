@@ -36,8 +36,10 @@ import time
 from spiceowl._platform import (
     BoundedIOError,
     IS_WINDOWS,
+    atomic_replace,
     chmod_private,
     communicate_bounded,
+    console_python_executable,
     fsync_dir,
     open_readonly_nofollow,
     popen_isolation_kwargs,
@@ -459,11 +461,13 @@ def _render_host_block(entry: dict) -> str:
     if entry.get("proxy_jump"):
         lines.append(f"  ProxyJump {entry['proxy_jump']}")
     if entry.get("identity_file"):
-        lines.append(f"  IdentityFile {entry['identity_file']}")
+        id_file = str(entry["identity_file"])
+        id_rendered = f'"{id_file}"' if (" " in id_file and not (id_file.startswith('"') and id_file.endswith('"'))) else id_file
+        lines.append(f"  IdentityFile {id_rendered}")
         lines.append("  IdentitiesOnly yes")
     if entry.get("legacy_rsa"):
         lines.append("  HostKeyAlgorithms +ssh-rsa")
-        lines.append("  PubkeyAcceptedAlgorithms +ssh-rsa")
+        lines.append("  PubkeyAcceptedKeyTypes +ssh-rsa")
     if entry.get("legacy_kex"):
         lines.append("  KexAlgorithms +diffie-hellman-group14-sha1,diffie-hellman-group-exchange-sha1")
     lines.append("  ServerAliveInterval 30")
@@ -517,6 +521,8 @@ def _parse_managed_file(text: str) -> tuple[list[dict], list[str]]:
             elif key == "proxyjump":
                 cur["proxy_jump"] = val
             elif key == "identityfile":
+                if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+                    val = val[1:-1]
                 cur["identity_file"] = val
             elif key in ("hostkeyalgorithms", "pubkeyacceptedalgorithms", "pubkeyacceptedkeytypes") and "ssh-rsa" in val:
                 cur["legacy_rsa"] = True
@@ -964,12 +970,46 @@ def trust_host_keys(ssh_dir: str | Path | None, entries: list[str]) -> dict:
 
 def _windows_console_python() -> str:
     """Resolve console python.exe even when the headless Connector runs under pythonw.exe."""
-    exe = Path(sys.executable)
-    if exe.name.lower() == "pythonw.exe":
-        console_py = exe.with_name("python.exe")
-        if console_py.is_file():
-            return str(console_py)
-    return str(exe)
+    return console_python_executable(windows=IS_WINDOWS)
+
+
+def _askpass_cli() -> int:
+    """Console entry point (``spiceowl-askpass.exe``) for native Windows OpenSSH ``SSH_ASKPASS``.
+
+    Win32-OpenSSH spawns ``SSH_ASKPASS`` via ``CreateProcessW``, which requires a real
+    Win32 PE ``.exe`` binary and rejects ``.cmd``/``.bat`` scripts with ``error:193``.
+    The ephemeral secret file path is passed exclusively via environment variable
+    ``SPICEOWL_ASKPASS_SECRET_FILE`` (never on the command line).
+    """
+    secret_path = os.environ.get("SPICEOWL_ASKPASS_SECRET_FILE") or ""
+    if not secret_path:
+        return 1
+    try:
+        data = Path(secret_path).read_bytes()
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+        return 0
+    except OSError:
+        return 1
+
+
+def _resolve_windows_askpass_exe() -> str | None:
+    """Find the installed PE ``spiceowl-askpass.exe`` console script on Windows."""
+    py_exe = Path(_windows_console_python())
+    candidates = [
+        py_exe.with_name("spiceowl-askpass.exe"),
+        Path(sys.prefix) / "Scripts" / "spiceowl-askpass.exe",
+    ]
+    for cand in candidates:
+        try:
+            if cand.is_file():
+                return str(cand)
+        except OSError:
+            continue
+    found = shutil.which("spiceowl-askpass.exe") or shutil.which("spiceowl-askpass")
+    if found and found.lower().endswith(".exe"):
+        return found
+    return None
 
 
 def _create_askpass_helper(temp_dir: Path, password: str) -> Path:
@@ -986,6 +1026,7 @@ def _create_askpass_helper(temp_dir: Path, password: str) -> Path:
             "sys.stdout.buffer.write(data)\n"
             "sys.stdout.buffer.flush()\n",
             encoding="utf-8",
+            newline="\n",
         )
         helper = temp_dir / "askpass.cmd"
         # Use UTF-16 env var SPICEOWL_ASKPASS_PY + %~dp0 so Unicode/Chinese Windows usernames
@@ -1006,9 +1047,34 @@ def _create_askpass_helper(temp_dir: Path, password: str) -> Path:
         "#!/bin/sh\n"
         f"cat {shlex.quote(str(secret_file))}\n",
         encoding="utf-8",
+        newline="\n",
     )
     os.chmod(helper, 0o700)
     return helper
+
+
+def build_askpass_env(temp_dir: Path, password: str, base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """Prepare ephemeral ``SSH_ASKPASS`` env using a real PE ``.exe`` on Windows when available."""
+    env = dict(os.environ if base_env is None else base_env)
+    secret_file = temp_dir / "pw.txt"
+    secret_file.write_bytes(password.encode("utf-8"))
+    chmod_private(secret_file, 0o600)
+    if IS_WINDOWS:
+        exe = _resolve_windows_askpass_exe()
+        if exe:
+            env["SSH_ASKPASS"] = exe
+            env["SPICEOWL_ASKPASS_SECRET_FILE"] = str(secret_file)
+        else:
+            helper = _create_askpass_helper(temp_dir, password)
+            env["SSH_ASKPASS"] = str(helper)
+            env["SPICEOWL_ASKPASS_PY"] = _windows_console_python()
+    else:
+        helper = _create_askpass_helper(temp_dir, password)
+        env["SSH_ASKPASS"] = str(helper)
+    env["SSH_ASKPASS_REQUIRE"] = "force"
+    env["DISPLAY"] = env.get("DISPLAY") or "spiceowl:0"
+    env.pop("SSH_AUTH_SOCK", None)
+    return env
 
 
 def deploy_public_key(
@@ -1075,15 +1141,7 @@ def deploy_public_key(
     with tempfile.TemporaryDirectory(prefix="spiceowl-askpass-") as tmp_dir_name:
         tmp_dir = Path(tmp_dir_name)
         chmod_private(tmp_dir, 0o700)
-        helper = _create_askpass_helper(tmp_dir, password)
-
-        env = dict(os.environ)
-        env["SSH_ASKPASS"] = str(helper)
-        env["SSH_ASKPASS_REQUIRE"] = "force"
-        env["DISPLAY"] = env.get("DISPLAY") or "spiceowl:0"
-        if IS_WINDOWS:
-            env["SPICEOWL_ASKPASS_PY"] = _windows_console_python()
-        env.pop("SSH_AUTH_SOCK", None)
+        env = build_askpass_env(tmp_dir, password)
 
         argv = [resolve_ssh_executable()]
         if cfg_path.is_file():
@@ -1091,13 +1149,15 @@ def deploy_public_key(
         strict_mode = "accept-new" if accept_new_host_key else "yes"
         extra_legacy: list[str] = []
         if legacy_rsa:
-            extra_legacy.extend(["HostKeyAlgorithms=+ssh-rsa", "PubkeyAcceptedAlgorithms=+ssh-rsa"])
+            extra_legacy.extend(["HostKeyAlgorithms=+ssh-rsa", "PubkeyAcceptedKeyTypes=+ssh-rsa"])
         if legacy_kex:
             extra_legacy.append("KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group-exchange-sha1")
+        kh_str = str(kh_path)
+        kh_opt = f'UserKnownHostsFile="{kh_str}"' if " " in kh_str else f"UserKnownHostsFile={kh_str}"
         opts = ssh_client_options((
             "BatchMode=no",
             f"StrictHostKeyChecking={strict_mode}",
-            f"UserKnownHostsFile={kh_path}",
+            kh_opt,
             "PreferredAuthentications=keyboard-interactive,password",
             "PubkeyAuthentication=no",
             "NumberOfPasswordPrompts=1",

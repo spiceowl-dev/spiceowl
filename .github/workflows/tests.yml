@@ -45,6 +45,13 @@ jobs:
         run: python -m pip install --no-deps .
       - name: Verify cross-platform primitives and AST POSIX guardrail
         run: python -m unittest tests.test_cross_platform -v
+      - name: Verify CLI and MCP stdio under legacy non-UTF8 Windows mode (PYTHONUTF8=0)
+        if: runner.os == 'Windows'
+        env:
+          PYTHONUTF8: '0'
+        run: |
+          python -m unittest tests.test_cross_platform.PlatformPrimitivesTests.test_mcp_stdio_and_cli_utf8_safety_under_legacy_codepage -v
+          spiceowl --version
       - name: Run full offline Python test suite
         run: python -m unittest discover -s tests
       - name: Verify CLI, packaged web assets, and loopback console smoke
