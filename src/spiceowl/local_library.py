@@ -49,7 +49,6 @@ class LocalLibraryWorkflow:
         self.git_bin = shutil.which("git") or "git"
         self._lock = threading.RLock()
         self._receipts_dir = self.state / "local-library-receipts"
-        self._receipts_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self._assert_repository()
 
     def _safe_repo_path(self, target: Path) -> None:
@@ -505,7 +504,6 @@ class LocalLibraryManager:
 
     def __init__(self, data_dir: str | Path | None = None, *, explicit_workspace: str | Path | None = None):
         self.data_dir = Path(data_dir).expanduser().resolve() if data_dir is not None else default_state_dir("spiceowl")
-        self.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self._config_path = self.data_dir / self.CONFIG_FILENAME
         self._explicit = Path(explicit_workspace).expanduser().resolve() if explicit_workspace else None
         self._lock = threading.RLock()
@@ -519,6 +517,7 @@ class LocalLibraryManager:
         return resolved
 
     def _ensure_default_workspace(self) -> Path:
+        self.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         repo_dir = self.data_dir / self.DEFAULT_DIRNAME
         repo_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         git_bin = shutil.which("git") or "git"

@@ -245,6 +245,37 @@ class LocalLibraryHttpTests(unittest.TestCase):
         st_bad, _, _ = self.request("POST", "/api/library/execute", {"operation": "create_library", "args": {}}, headers={"Origin": web_origin})
         self.assertEqual(st_bad, 400)
 
+    def test_lazy_directory_creation_does_not_touch_disk_on_init_or_reads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            lazy_data_dir = base / "lazy-data-dir"
+            mgr = LocalLibraryManager(lazy_data_dir)
+            self.assertFalse(lazy_data_dir.exists())
+
+            repo_dir = base / "repo"
+            head = _seed_library_repo(repo_dir)
+            lazy_state_dir = base / "lazy-state-dir"
+            wf = LocalLibraryWorkflow(repo_dir, lazy_state_dir)
+            self.assertFalse(lazy_state_dir.exists())
+
+            cat = wf.read("catalog", {})
+            self.assertEqual(cat["libraries"], [])
+            with self.assertRaises(LocalLibraryError) as err_ctx:
+                wf.read("receipt", {"idempotency_key": "missing-key-0001"})
+            self.assertEqual(err_ctx.exception.status, 404)
+            self.assertFalse(lazy_state_dir.exists())
+
+            wf.execute(
+                "create_library",
+                {"library_id": "lazy_lib", "name": "Lazy Lib", "base_commit": head},
+                "lazy-exec-key-0001",
+            )
+            self.assertTrue((lazy_state_dir / "local-library-receipts").is_dir())
+            self.assertFalse(mgr._config_path.exists())
+            mgr.set_workspace(workspace_dir=str(repo_dir))
+            self.assertTrue(lazy_data_dir.is_dir())
+            self.assertTrue(mgr._config_path.is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
