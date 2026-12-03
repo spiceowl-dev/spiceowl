@@ -37,6 +37,7 @@ from spiceowl.codex_bridge.bridge import (
     _id,
     _safe,
 )
+from spiceowl.codex_bridge.transcript import TranscriptArchive
 from spiceowl.codex_bridge.transport import BridgeError
 from spiceowl.domain.common import DomainError, utcnow
 
@@ -377,10 +378,14 @@ class AcpBridge:
         model: str | None = None,
         request_timeout: float = 20.0,
         workspace_dir=None,
+        transcripts: TranscriptArchive | None = None,
     ) -> None:
         self.mode = "embedded_in_circuitgit" if mode == "embedded" else mode
         self.directory = Path(directory).expanduser().absolute()
         self.workspace_dir = Path(workspace_dir).expanduser().absolute() if workspace_dir else None
+        self.transcripts = transcripts if transcripts is not None else TranscriptArchive(
+            self.directory, persist=(self.mode == "standalone"),
+        )
         self.dispatch_tool = dispatch_tool
         self.tool_policy = tool_policy
         self.custom_command = custom_command
@@ -471,6 +476,7 @@ class AcpBridge:
         self.data["events"] = self.data["events"][-MAX_EVENTS:]
         while len(json.dumps(self.data["events"], ensure_ascii=False).encode("utf-8")) > MAX_EVENT_HISTORY:
             self.data["events"].pop(0)
+        self.transcripts.record_event(event, backend=self.backend_id or "acp")
 
     def emit_ui_patch(self, meta) -> None:
         with self.lock:
@@ -679,6 +685,46 @@ class AcpBridge:
                 "truncated": after < oldest - 1,
                 "state": self.data["state"],
             }
+
+    def history(
+        self,
+        thread_id: str,
+        *,
+        before: int | None = None,
+        before_id: str | None = None,
+        limit: int = 60,
+    ) -> dict:
+        _id(thread_id, "thread ID")
+        _check(type(limit) is int and 0 <= limit <= 200, "Invalid history limit.")
+        if before is not None:
+            _check(type(before) is int and before >= 0, "Invalid history cursor.")
+        if before_id is not None:
+            _check(isinstance(before_id, str) and 1 <= len(before_id) <= 256, "Invalid history item anchor.")
+        with self.lock:
+            fallback = list(self.data.get("events") or ())
+            backend = self.backend_id or "acp"
+        return self.transcripts.read_page(
+            thread_id,
+            before=before,
+            before_id=before_id,
+            limit=limit,
+            fallback_events=fallback,
+            fallback_backend=backend,
+        )
+
+    def list_threads(self, *, limit: int = 50) -> dict:
+        _check(type(limit) is int and 1 <= limit <= 200, "Invalid thread list limit.")
+        with self.lock:
+            fallback = list(self.data.get("events") or ())
+            backend = self.backend_id or "acp"
+        return {
+            "schema": "spiceowl.codex-threads.v1",
+            "threads": self.transcripts.list_threads(
+                limit=limit,
+                fallback_events=fallback,
+                fallback_backend=backend,
+            ),
+        }
 
     def connect(self, profile: dict | None = None) -> dict:
         profile = {} if profile is None else dict(profile)

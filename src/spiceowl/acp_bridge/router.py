@@ -62,6 +62,7 @@ class UnifiedAgentBridge:
             model=codex_model,
             request_timeout=max(request_timeout, 20.0),
             workspace_dir=workspace_dir,
+            transcripts=self._codex.transcripts,
         )
         self._active_kind: str = "codex"  # "codex" | "acp"
 
@@ -173,6 +174,30 @@ class UnifiedAgentBridge:
 
     def events(self, after=0, limit=200):
         return self._current().events(after=after, limit=limit)
+
+    def history(self, thread_id, *, before=None, before_id=None, limit=60):
+        cur = self._current()
+        other = self._codex if cur is self._acp else self._acp
+        res = cur.history(thread_id, before=before, before_id=before_id, limit=limit)
+        if res.get("total", 0) == 0:
+            alt = other.history(thread_id, before=before, before_id=before_id, limit=limit)
+            if alt.get("total", 0) > 0:
+                return alt
+        return res
+
+    def list_threads(self, *, limit=50):
+        combined: dict[str, dict] = {}
+        for bridge in (self._codex, self._acp):
+            res = bridge.list_threads(limit=limit)
+            for row in res.get("threads") or ():
+                tid = row.get("id")
+                if not tid:
+                    continue
+                prev = combined.get(tid)
+                if prev is None or (row.get("updated_at") or 0) >= (prev.get("updated_at") or 0):
+                    combined[tid] = row
+        ordered = sorted(combined.values(), key=lambda r: r.get("updated_at") or 0, reverse=True)
+        return {"schema": "spiceowl.codex-threads.v1", "threads": ordered[:limit]}
 
     def list_models(self):
         return self._current().list_models()

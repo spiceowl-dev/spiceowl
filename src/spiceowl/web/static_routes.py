@@ -27,6 +27,7 @@ CONNECTOR_CAPABILITIES = {
     "acp": True,
     "mcp_server": True,
     "chipdock_workbench": True,
+    "codex_history": True,
 }
 _ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9._-]+(?::\d{1,5})?$")
 _HOST_HEADER_RE = re.compile(r"^(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9._-]+)(?::\d{1,5})?$")

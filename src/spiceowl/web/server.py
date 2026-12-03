@@ -942,6 +942,39 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                         "revision": cur_rev,
                         "patches": selected,
                     })
+                if self.command == 'GET' and action == 'history':
+                    query = parse_qs(url.query, keep_blank_values=True)
+                    if set(query) - {'thread_id', 'before', 'before_id', 'limit', 'token'} or 'thread_id' not in query or len(query['thread_id']) != 1:
+                        raise DomainError('Codex history requires thread_id and accepts optional before, before_id, limit.')
+                    tid = query['thread_id'][0]
+                    before_val = None
+                    if 'before' in query:
+                        if len(query['before']) != 1 or not query['before'][0].isdigit() or len(query['before'][0]) > 12:
+                            raise DomainError('Invalid history cursor.')
+                        before_val = int(query['before'][0])
+                    before_id_val = None
+                    if 'before_id' in query:
+                        if len(query['before_id']) != 1 or not 1 <= len(query['before_id'][0]) <= 256:
+                            raise DomainError('Invalid history item anchor.')
+                        before_id_val = query['before_id'][0]
+                    limit_val = 60
+                    if 'limit' in query:
+                        if len(query['limit']) != 1 or not query['limit'][0].isdigit() or len(query['limit'][0]) > 4:
+                            raise DomainError('Invalid history limit.')
+                        limit_val = int(query['limit'][0])
+                    return self.reply(controller.codex.history(
+                        tid, before=before_val, before_id=before_id_val, limit=limit_val,
+                    ))
+                if self.command == 'GET' and action == 'threads':
+                    query = parse_qs(url.query, keep_blank_values=True)
+                    if set(query) - {'limit', 'token'}:
+                        raise DomainError('Codex threads accepts optional limit only.')
+                    limit_val = 50
+                    if 'limit' in query:
+                        if len(query['limit']) != 1 or not query['limit'][0].isdigit() or len(query['limit'][0]) > 4:
+                            raise DomainError('Invalid thread list limit.')
+                        limit_val = int(query['limit'][0])
+                    return self.reply(controller.codex.list_threads(limit=limit_val))
                 if url.query: raise DomainError('Codex client operations do not accept extra query arguments.')
                 if self.command == 'GET' and action == 'status':
                     return self.reply(controller.codex.status())

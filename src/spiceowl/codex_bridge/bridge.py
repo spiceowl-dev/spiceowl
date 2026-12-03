@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from .._platform import atomic_replace, fsync_dir, lock_file, open_lock_nofollow, resolve_codex_executable, unlock_file
 from ..domain.common import DomainError, utcnow
+from .transcript import TranscriptArchive
 from .transport import BridgeError, StdioTransport, encode
 
 MAX_EVENTS = 1000
@@ -209,6 +210,7 @@ class CodexBridge:
         self.closing_transport = False
         self.config = {}
         self._live_threads = {}
+        self.transcripts = TranscriptArchive(self.directory, persist=(self.mode == 'standalone'))
         self.data = {'schema': 'spiceowl.codex-journal.v1', 'state': 'disconnected',
             'connection_id': None, 'connection_profile': {}, 'model': model,
             'permission_mode': 'safe', 'thread_permission_mode': None,
@@ -335,6 +337,7 @@ class CodexBridge:
         self.data['events'] = self.data['events'][-MAX_EVENTS:]
         while len(json.dumps(self.data['events']).encode()) > MAX_EVENT_HISTORY:
             self.data['events'].pop(0)
+        self.transcripts.record_event(event, backend='codex')
         self._save()
 
     def _unknown(self, reason):
@@ -629,6 +632,37 @@ class CodexBridge:
                 'cursor': selected[-1]['id'] if selected else min(after, self.data['cursor']),
                 'latest_cursor': self.data['cursor'], 'oldest_cursor': oldest,
                 'truncated': after < oldest - 1, 'state': self.data['state']}
+
+    def history(self, thread_id, *, before=None, before_id=None, limit=60):
+        _id(thread_id, 'thread ID')
+        _check(type(limit) is int and 0 <= limit <= 200, 'Invalid history limit.')
+        if before is not None:
+            _check(type(before) is int and before >= 0, 'Invalid history cursor.')
+        if before_id is not None:
+            _check(isinstance(before_id, str) and 1 <= len(before_id) <= 256, 'Invalid history item anchor.')
+        with self.lock:
+            fallback = list(self.data.get('events') or ())
+        return self.transcripts.read_page(
+            thread_id,
+            before=before,
+            before_id=before_id,
+            limit=limit,
+            fallback_events=fallback,
+            fallback_backend='codex',
+        )
+
+    def list_threads(self, *, limit=50):
+        _check(type(limit) is int and 1 <= limit <= 200, 'Invalid thread list limit.')
+        with self.lock:
+            fallback = list(self.data.get('events') or ())
+        return {
+            'schema': 'spiceowl.codex-threads.v1',
+            'threads': self.transcripts.list_threads(
+                limit=limit,
+                fallback_events=fallback,
+                fallback_backend='codex',
+            ),
+        }
 
     def connect(self, profile=None):
         profile = {} if profile is None else profile
