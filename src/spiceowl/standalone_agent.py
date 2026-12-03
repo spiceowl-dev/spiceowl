@@ -133,15 +133,77 @@ def _apply_netlist_edits(netlist_text: str, edits: list) -> str:
         if type(replace_all) is not bool:
             raise DomainError('netlist_edits replace_all must be a boolean.', 'invalid_tool_arguments')
         count = updated.count(find)
-        if count == 0:
-            raise DomainError('netlist_edits target was not found in the active netlist.', 'invalid_tool_arguments')
-        if count > 1 and not replace_all:
+        if count > 0:
+            if count > 1 and not replace_all:
+                raise DomainError(
+                    'netlist_edits target matched multiple locations; add more context or set replace_all=true.',
+                    'invalid_tool_arguments',
+                )
+            updated = updated.replace(find, replace) if replace_all else updated.replace(find, replace, 1)
+            continue
+        # Safe fallback: tolerate CRLF vs LF and horizontal whitespace differences ONLY when the match is unambiguous.
+        tokens = [re.escape(part) for part in re.split(r'[ \t]+', find.replace('\r\n', '\n').replace('\r', '\n'))]
+        pattern_str = r'[ \t]+'.join(tokens).replace(r'\n', r'\r?\n')
+        matches = list(re.finditer(pattern_str, updated))
+        if len(matches) == 1 or (len(matches) > 1 and replace_all):
+            updated = re.sub(pattern_str, lambda _: replace, updated, count=0 if replace_all else 1)
+            continue
+        if len(matches) > 1:
             raise DomainError(
                 'netlist_edits target matched multiple locations; add more context or set replace_all=true.',
                 'invalid_tool_arguments',
             )
-        updated = updated.replace(find, replace) if replace_all else updated.replace(find, replace, 1)
+        param_lines = [
+            ln.strip() for ln in updated.splitlines()
+            if re.match(r'^\s*(?:parameters|\.param)\b', ln, re.IGNORECASE)
+        ][:4]
+        hint = f" Current parameter lines: {' | '.join(param_lines)}" if param_lines else ''
+        raise DomainError(
+            f'netlist_edits target was not found in the active netlist.{hint} '
+            'Call chipdock_workbench(operation="read_state", arguments={}) to inspect the latest active netlist.',
+            'invalid_tool_arguments',
+        )
     return updated
+
+
+def _apply_design_var_edits_to_text(netlist_text: str, norm_edits: list[dict]) -> str:
+    """Mirror frontend edit_design_vars in-place on backend cached netlist text so subsequent netlist_edits stay in sync."""
+    if not isinstance(netlist_text, str) or not netlist_text:
+        return netlist_text
+    eol = '\r\n' if '\r\n' in netlist_text else '\n'
+    lines = re.split(r'\r\n|\n|\r', netlist_text)
+    for item in norm_edits:
+        name = str(item.get('name') or '').strip()
+        value = str(item.get('value') or '').strip()
+        if not name or not value:
+            continue
+        esc = re.escape(name)
+        param_pat = re.compile(rf'(\b{esc}\s*=\s*)([^\s,;()]+)', re.IGNORECASE)
+        applied = False
+        # First pass: update `.param` / `parameters` lines.
+        for idx, line in enumerate(lines):
+            stripped = line.lstrip()
+            if not stripped or stripped.startswith('*') or stripped.startswith('//'):
+                continue
+            if re.match(r'^(?:\.param|parameters)\b', stripped, re.IGNORECASE) and param_pat.search(line):
+                lines[idx] = param_pat.sub(lambda m: f'{m.group(1)}{value}', line, count=1)
+                applied = True
+                break
+        if applied:
+            continue
+        # Second pass: support `INST.param` notation on device lines.
+        if '.' in name:
+            inst_name, dev_param = name.split('.', 1)
+            dev_pat = re.compile(rf'(\b{re.escape(dev_param)}\s*=\s*)([^\s,;()]+)', re.IGNORECASE)
+            for idx, line in enumerate(lines):
+                stripped = line.lstrip()
+                if not stripped or stripped.startswith('*') or stripped.startswith('//'):
+                    continue
+                first_tok = stripped.split()[0]
+                if first_tok.lower() == inst_name.lower() and dev_pat.search(line):
+                    lines[idx] = dev_pat.sub(lambda m: f'{m.group(1)}{value}', line, count=1)
+                    break
+    return eol.join(lines)
 
 
 _GEN_RNL_HEADER_RE = re.compile(
@@ -1089,6 +1151,13 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 if not name or not value or any(ch.isspace() for ch in value):
                     raise DomainError('Each edit_design_vars item requires a non-empty name and whitespace-free value.', 'invalid_tool_arguments')
                 norm_edits.append({'name': name[:128], 'value': value[:128]})
+            # Keep backend active_source_box & circuitgit_entry_box netlists in sync so follow-up netlist_edits match.
+            if isinstance(source_box.get('netlist_text'), str) and source_box['netlist_text']:
+                source_box['netlist_text'] = _apply_design_var_edits_to_text(source_box['netlist_text'], norm_edits)
+            if isinstance(circuitgit_entry_box, dict) and isinstance(circuitgit_entry_box.get('entry'), dict):
+                entry_txt = circuitgit_entry_box['entry'].get('netlist_text')
+                if isinstance(entry_txt, str) and entry_txt:
+                    circuitgit_entry_box['entry']['netlist_text'] = _apply_design_var_edits_to_text(entry_txt, norm_edits)
             revision = ui_patch_sink('chipdock_action', {
                 'operation': 'edit_design_vars',
                 'edits': norm_edits,
@@ -1266,12 +1335,86 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 res['panels'] = receipt['panels']
             return res
 
+        if op == 'log_milestone':
+            allowed = {
+                'version', 'title', 'status', 'reason_unmet', 'circuit_changes',
+                'metrics', 'run_id', 'steps',
+            }
+            unknown = set(params) - allowed
+            if unknown:
+                raise DomainError(f'Unsupported log_milestone arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')
+            title = str(params.get('title') or '').strip()[:180]
+            if not title:
+                raise DomainError('log_milestone requires a non-empty title.', 'invalid_tool_arguments')
+            version = str(params.get('version') or '').strip()[:40]
+            status_val = str(params.get('status') or 'in_progress').strip().lower()
+            valid_statuses = {'in_progress', 'iterating', 'pass', 'fail', 'done'}
+            if status_val not in valid_statuses:
+                raise DomainError(f'log_milestone status must be one of {sorted(valid_statuses)}.', 'invalid_tool_arguments')
+            reason_unmet = str(params.get('reason_unmet') or '').strip()[:600]
+            circuit_changes = str(params.get('circuit_changes') or '').strip()[:800]
+            run_id_val = str(params.get('run_id') or '').strip()[:120] or None
+            metrics_out: dict[str, str] = {}
+            raw_metrics = params.get('metrics')
+            if raw_metrics is not None:
+                if not isinstance(raw_metrics, dict) or len(raw_metrics) > 24:
+                    raise DomainError('log_milestone metrics must be an object with at most 24 key/value entries.', 'invalid_tool_arguments')
+                for mk, mv in raw_metrics.items():
+                    k_str = str(mk).strip()[:64]
+                    if k_str:
+                        metrics_out[k_str] = str(mv).strip()[:96]
+            steps_out: list[str] = []
+            raw_steps = params.get('steps')
+            if raw_steps is not None:
+                if not isinstance(raw_steps, list) or len(raw_steps) > 16:
+                    raise DomainError('log_milestone steps must be a list of at most 16 short strings.', 'invalid_tool_arguments')
+                for st_item in raw_steps:
+                    st_text = str(st_item or '').strip()[:180]
+                    if st_text:
+                        steps_out.append(st_text)
+            action_payload = {
+                'operation': 'log_milestone',
+                'version': version,
+                'title': title,
+                'status': status_val,
+                'reason_unmet': reason_unmet,
+                'circuit_changes': circuit_changes,
+                'metrics': metrics_out,
+                'run_id': run_id_val,
+                'steps': steps_out,
+                'logged_at': utcnow(),
+            }
+            revision = ui_patch_sink('chipdock_action', action_payload) if callable(ui_patch_sink) else None
+            return {
+                'applied': True,
+                'synced_to_ui': revision is not None,
+                'revision': revision,
+                **action_payload,
+            }
+
         raise DomainError(f'Unknown chipdock_workbench operation: {op!r}.', 'invalid_tool_arguments')
+
+    def _recommend_hosts_handler(args, **_):
+        raw_req = args.get('requirements')
+        if not isinstance(raw_req, dict):
+            raise DomainError('requirements must be an object.', 'invalid_tool_arguments')
+        norm_req = dict(raw_req)
+        if 'cpus' in norm_req and 'cpu_count' not in norm_req:
+            raw_cpus = norm_req.pop('cpus')
+            if type(raw_cpus) is bool or not isinstance(raw_cpus, int):
+                raise DomainError('Requested cpus must be an integer.', 'invalid_requirements')
+            norm_req['cpu_count'] = raw_cpus
+        if 'memory_gib' in norm_req and 'memory_bytes' not in norm_req:
+            raw_mem = norm_req.pop('memory_gib')
+            if type(raw_mem) is bool or not isinstance(raw_mem, (int, float)) or raw_mem <= 0:
+                raise DomainError('Requested memory_gib must be a positive number.', 'invalid_requirements')
+            norm_req['memory_bytes'] = int(round(float(raw_mem) * (2 ** 30)))
+        return controller.hosts.recommend(norm_req, args['host_ids'])
 
     handlers = {
         'spiceowl_probe_host': lambda args, **_: controller.hosts.probe(args['host_id']),
         'spiceowl_scan_resources': lambda args, **_: controller.hosts.scan(args['host_ids']),
-        'spiceowl_recommend_hosts': lambda args, **_: controller.hosts.recommend(args['requirements'], args['host_ids']),
+        'spiceowl_recommend_hosts': _recommend_hosts_handler,
         'spiceowl_library_browse': library_browse,
         'spiceowl_library_open': library_open,
         'spiceowl_ui_configure': ui_configure,
@@ -1322,9 +1465,32 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             op, params = args['operation'], args['arguments']
             try:
                 if op == 'list':
-                    if params:
-                        raise DomainError('list takes empty arguments.', 'invalid_tool_arguments')
-                    return {'runs': direct_manager.list(batch_map=batch_manager.run_batch_map())}
+                    allowed_list = {'limit', 'project_name', 'project', 'cell_name', 'testbench', 'host_id', 'state'}
+                    unknown = set(params) - allowed_list
+                    if unknown:
+                        raise DomainError(
+                            f'list accepts only optional {", ".join(sorted(allowed_list))} filters.',
+                            'invalid_tool_arguments',
+                        )
+                    runs = direct_manager.list(batch_map=batch_manager.run_batch_map())
+                    proj_f = str(params.get('project_name') or params.get('project') or '').strip().lower()
+                    cell_f = str(params.get('cell_name') or params.get('testbench') or '').strip().lower()
+                    host_f = str(params.get('host_id') or '').strip().lower()
+                    state_f = str(params.get('state') or '').strip().lower()
+                    if proj_f:
+                        runs = [r for r in runs if str((r.get('organization') or {}).get('project') or r.get('project_name') or '').lower() == proj_f]
+                    if cell_f:
+                        runs = [r for r in runs if str((r.get('organization') or {}).get('testbench') or r.get('cell_name') or '').lower() == cell_f]
+                    if host_f:
+                        runs = [r for r in runs if str(r.get('host_id') or '').lower() == host_f]
+                    if state_f:
+                        runs = [r for r in runs if str(r.get('state') or '').lower() == state_f]
+                    if 'limit' in params and params['limit'] is not None:
+                        lim = params['limit']
+                        if type(lim) is not int or lim < 1 or lim > 500:
+                            raise DomainError('list limit must be an integer between 1 and 500.', 'invalid_tool_arguments')
+                        runs = runs[:lim]
+                    return {'runs': runs}
                 if op == 'inspect':
                     return direct_manager.read(params['run_id'])
                 if op == 'inputs':
@@ -1332,7 +1498,20 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 if op == 'lookup':
                     return direct_manager.lookup_submission(params['key'])
                 if op == 'report':
-                    return direct_manager.report(params['run_id'])
+                    try:
+                        return direct_manager.report(params['run_id'])
+                    except DomainError as exc:
+                        if exc.code == 'not_found':
+                            raise
+                        rec = direct_manager.read(params['run_id'])
+                        return {
+                            'ready': False,
+                            'run_id': params['run_id'],
+                            'state': rec.get('state'),
+                            'raw_remote_state': rec.get('raw_remote_state'),
+                            'collection_phase': rec.get('collection_phase'),
+                            'message': str(exc),
+                        }
                 if op == 'ai_report':
                     return {'run_id': params['run_id'], 'ai_report': direct_manager.read_ai_report(params['run_id'])}
                 if op == 'scope_reports':
@@ -1588,6 +1767,10 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                         source=params.get('source') or 'agent_fast',
                         mode=params.get('mode') or 'fast',
                     )
+                    base_url = ((ui_base_url_box.get('url') if isinstance(ui_base_url_box, dict) else None) or 'http://127.0.0.1:8765').rstrip('/')
+                    report_url = f"{base_url}/api/direct/runs/{params['run_id']}/ai-report.html"
+                    rep_title = str(saved.get('title') or f"{params['run_id']} 仿真报告")
+                    saved = {**saved, 'report_url': report_url, 'markdown_link': f'[{rep_title}]({report_url})'}
                     if callable(ui_patch_sink):
                         ui_patch_sink('direct_run_updated', {
                             'run_id': params['run_id'],
@@ -1598,6 +1781,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                         })
                     return saved
                 if op == 'render_fast_scope_report':
+                    from urllib.parse import urlencode as _urlencode
                     saved = direct_manager.render_fast_scope_report(
                         scope=params['scope'],
                         project=params['project'],
@@ -1614,6 +1798,13 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                         source=params.get('source') or 'agent_fast',
                         mode=params.get('mode') or 'fast',
                     )
+                    base_url = ((ui_base_url_box.get('url') if isinstance(ui_base_url_box, dict) else None) or 'http://127.0.0.1:8765').rstrip('/')
+                    q_params = {'scope': params['scope'], 'project': params['project']}
+                    if params.get('testbench'):
+                        q_params['testbench'] = params['testbench']
+                    report_url = f"{base_url}/api/direct/scope-reports/html?{_urlencode(q_params)}"
+                    rep_title = str(saved.get('title') or f"{params['project']} 汇总报告")
+                    saved = {**saved, 'report_url': report_url, 'markdown_link': f'[{rep_title}]({report_url})'}
                     if callable(ui_patch_sink):
                         ui_patch_sink('direct_scope_report_updated', {
                             'scope': params['scope'],
@@ -1636,6 +1827,11 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                         source=params.get('source', 'agent'),
                         mode=report_mode,
                     )
+                    base_url = ((ui_base_url_box.get('url') if isinstance(ui_base_url_box, dict) else None) or 'http://127.0.0.1:8765').rstrip('/')
+                    if saved.get('has_html'):
+                        report_url = f"{base_url}/api/direct/runs/{params['run_id']}/ai-report.html"
+                        rep_title = str(saved.get('title') or f"{params['run_id']} 仿真报告")
+                        saved = {**saved, 'report_url': report_url, 'markdown_link': f'[{rep_title}]({report_url})'}
                     if callable(ui_patch_sink):
                         ui_patch_sink('direct_run_updated', {
                             'run_id': params['run_id'],
@@ -1646,6 +1842,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                         })
                     return saved
                 if op == 'save_scope_report':
+                    from urllib.parse import urlencode as _urlencode
                     report_mode = params.get('mode')
                     if report_mode is None and isinstance(params.get('html'), str) and params['html'].strip():
                         report_mode = 'deep'
@@ -1661,6 +1858,14 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                         source=params.get('source', 'agent'),
                         mode=report_mode,
                     )
+                    base_url = ((ui_base_url_box.get('url') if isinstance(ui_base_url_box, dict) else None) or 'http://127.0.0.1:8765').rstrip('/')
+                    if saved.get('has_html'):
+                        q_params = {'scope': params['scope'], 'project': params['project']}
+                        if params.get('testbench'):
+                            q_params['testbench'] = params['testbench']
+                        report_url = f"{base_url}/api/direct/scope-reports/html?{_urlencode(q_params)}"
+                        rep_title = str(saved.get('title') or f"{params['project']} 汇总报告")
+                        saved = {**saved, 'report_url': report_url, 'markdown_link': f'[{rep_title}]({report_url})'}
                     if callable(ui_patch_sink):
                         ui_patch_sink('direct_scope_report_updated', {
                             'scope': params['scope'],

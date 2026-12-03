@@ -57,7 +57,8 @@ description: Deep authoring mode for rich, self-contained interactive HTML simul
 
 ## 4. 三级报告作用域与零审批保存工具
 
-以下保存工具均为本机归档操作，**不触碰远端服务器、不修改网表、无需人工审批弹窗**，直接生效并实时推送刷新网页「仿真总览（Overview）」：
+- 以下保存工具均为本机归档操作，**不触碰远端服务器、不修改网表、无需人工审批弹窗**，直接生效并实时推送刷新网页「仿真总览（Overview）」，同时返回可直接点击预览的 **`report_url`** 与 **`markdown_link`**。
+- **网页端可点开交付铁律**：最终交付报告时，一律写成**零外链自包含 HTML** 并优先通过 `save_ai_report` / `save_scope_report` 归档，随后在最终回复中附上工具返回的 `markdown_link`；若在用户目录另存了独立 `.html` 报告，也必须单文件自包含并用 `[报告名](/绝对路径/xxx.html)` 给出，AInalog 将在内置沙箱预览窗中一键打开。
 
 ### 4.1 单次仿真报告（Single Run）
 调用 `spiceowl_direct_control(operation="save_ai_report", ...)`：

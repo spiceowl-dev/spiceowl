@@ -99,6 +99,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
     from spiceowl.acp_bridge import UnifiedAgentBridge
     agent_ui_lock = threading.Lock()
     agent_ui_state: dict[str, object] = {"revision": 0, "patches": []}
+    last_direct_run_patch_sig: dict[str, tuple] = {}
     workspace_source_box: dict = {}
 
     def _sync_workspace_source(res: dict, *, host_id: str | None = None, source_origin: str = "ssh") -> None:
@@ -130,6 +131,24 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
 
     def record_ui_patch(kind: str, payload: dict) -> int:
         with agent_ui_lock:
+            if kind == "direct_run_updated" and isinstance(payload, dict):
+                rid = str(payload.get("run_id") or "")
+                if rid:
+                    sig = (
+                        payload.get("state"),
+                        payload.get("raw_remote_state"),
+                        payload.get("collection_phase"),
+                        bool(payload.get("ai_report_ready")),
+                        bool(payload.get("has_html")),
+                        payload.get("title"),
+                        payload.get("mode"),
+                    )
+                    if last_direct_run_patch_sig.get(rid) == sig:
+                        return int(agent_ui_state["revision"])
+                    last_direct_run_patch_sig[rid] = sig
+                    if len(last_direct_run_patch_sig) > 256:
+                        oldest_key = next(iter(last_direct_run_patch_sig))
+                        last_direct_run_patch_sig.pop(oldest_key, None)
             rev = int(agent_ui_state["revision"]) + 1
             agent_ui_state["revision"] = rev
             entry = {"revision": rev, "kind": kind, "payload": payload}
@@ -177,6 +196,11 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     meta["project"] = payload.get("project")
                 if payload.get("panel"):
                     meta["panel"] = payload.get("panel")
+                if payload.get("operation") == "log_milestone":
+                    meta["version"] = payload.get("version")
+                    meta["title"] = payload.get("title")
+                    meta["status"] = payload.get("status")
+                    meta["run_id"] = payload.get("run_id")
             bridge_obj.emit_ui_patch(meta)
         return rev
 
@@ -1097,6 +1121,85 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     "mode": saved.get("mode"),
                 })
                 return self.reply({"report": saved})
+            if path == "/api/local-report/read" and self.command == "POST":
+                from pathlib import Path as _Path
+                from urllib.parse import unquote as _unquote
+                req = self.body(max_bytes=16384)
+                if set(req) != {"path"} or not isinstance(req.get("path"), str):
+                    raise DomainError("Local report read requires only a string path.", "invalid_local_report")
+                raw_path = req["path"].strip()
+                if not raw_path or len(raw_path) > 2048 or "\x00" in raw_path:
+                    raise DomainError("Invalid local report path.", "invalid_local_report")
+                if raw_path.lower().startswith("file://"):
+                    parsed_file = urlsplit(raw_path)
+                    raw_path = _unquote(parsed_file.path or "")
+                    if re.match(r"^/[A-Za-z]:/", raw_path):
+                        raw_path = raw_path[1:]
+                elif raw_path.startswith("~"):
+                    raw_path = str(_Path(raw_path).expanduser())
+                candidate = _Path(raw_path)
+                if not candidate.is_absolute():
+                    raise DomainError("Local report path must be absolute.", "invalid_local_report")
+                ext = candidate.suffix.lower()
+                allowed_exts = {
+                    ".html": "html",
+                    ".htm": "html",
+                    ".md": "markdown",
+                    ".markdown": "markdown",
+                    ".svg": "svg",
+                    ".txt": "text",
+                }
+                if ext not in allowed_exts:
+                    raise DomainError("Only .html, .htm, .md, .svg, and .txt report files can be previewed.", "invalid_local_report")
+                # Reject symlinks anywhere along the requested path.
+                probe = candidate
+                while True:
+                    try:
+                        if probe.is_symlink():
+                            raise DomainError("Symlink report paths are not permitted.", "forbidden")
+                    except OSError:
+                        raise DomainError("Report file is inaccessible.", "not_found") from None
+                    if probe.parent == probe:
+                        break
+                    probe = probe.parent
+                try:
+                    resolved = candidate.resolve(strict=True)
+                except OSError:
+                    raise DomainError("Report file was not found.", "not_found") from None
+                if not resolved.is_file():
+                    raise DomainError("Report path is not a regular file.", "not_found")
+                state_roots = [controller.store.directory.resolve(), direct_manager.data_dir.resolve()]
+                home_root = _Path.home().resolve()
+                in_state = any(resolved.is_relative_to(r) for r in state_roots)
+                in_home = resolved.is_relative_to(home_root)
+                if not (in_state or in_home):
+                    raise DomainError("Report file must reside inside the user workspace or SpiceOwl state directory.", "forbidden")
+                if not in_state and in_home:
+                    rel_parts = resolved.relative_to(home_root).parts
+                    for idx, seg in enumerate(rel_parts):
+                        if seg.startswith("."):
+                            # Allow only ~/.local/state/spiceowl/...
+                            if not (idx == 0 and seg == ".local" and len(rel_parts) >= 3 and rel_parts[1] == "state" and rel_parts[2] == "spiceowl"):
+                                raise DomainError("Hidden dotfiles and credential directories cannot be read as reports.", "forbidden")
+                        if seg.lower() in ("keychains", "cookies", "credentials"):
+                            raise DomainError("Protected system directories cannot be read as reports.", "forbidden")
+                try:
+                    size_bytes = resolved.stat().st_size
+                except OSError:
+                    raise DomainError("Report file could not be inspected.", "not_found") from None
+                if size_bytes > 8 * 1024 * 1024:
+                    raise DomainError("Report file exceeds the 8 MiB preview limit.", "invalid_local_report")
+                try:
+                    content = resolved.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    raise DomainError("Failed to read report file.", "not_found") from None
+                return self.reply({
+                    "path": str(resolved),
+                    "name": resolved.name,
+                    "kind": allowed_exts[ext],
+                    "size_bytes": size_bytes,
+                    "content": content,
+                })
             if path == "/api/direct/prepare" and self.command == "POST":
                 if url.query:
                     raise DomainError("Direct prepare does not accept query parameters.")

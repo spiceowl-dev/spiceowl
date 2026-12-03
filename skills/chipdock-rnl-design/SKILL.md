@@ -32,13 +32,14 @@ description: End-to-end ChipDock + SpiceOwl circuit design loop SOP: confirm PDK
   - **运放/OTA 瞬态阶跃（TRAN）必须接闭环负反馈（如单位增益跟随器）**，并设置合理 `maxstep`（例如 `tranSim tran stop=120n maxstep=0.2n`），才能观测真实大信号压摆（SR）与闭环建立过冲；**严禁对高增益开环运放施加窄脉冲当作瞬态阶跃**（开环时间常数 $\tau_{\text{OL}}=1/(2\pi f_{-3\text{dB}})$ 极大，只会走出锯齿积分斜坡）。
   - **同一原理图兼顾闭环 DC/TRAN 与开环稳定度（Cadence Spectre 黄金标准 `stb` + `iprobe`）**：在单位增益负反馈环路串入 `IP0 (vout vinn) iprobe`，同时跑 `dcOp dc`、`dcOpInfo info what=oppoint where=rawfile`、`tranSim tran stop=120n maxstep=0.2n` 与 `stbSim stb probe=IP0 start=10 stop=1G dec=40`（一次给出精确闭环偏置、真实压摆/建立阶跃波形与完整开环环路增益 $A_0$/UGBW/PM；如需闭环频响可再加 `acSim ac start=10 stop=1G dec=40`）。ngspice 下则可用双实例测试台（开环 AC + 闭环 TRAN）或 `Rfb ... ac=1T`。
   - **一次带齐分析语句**：Spectre 建议同时包含 `dcOp dc`、`dcOpInfo info what=oppoint where=rawfile`、`acSim ac start=10 stop=1G dec=40`、`tranSim tran stop=120n maxstep=0.2n`。
-- 确认渲染无误后，调用 `spiceowl_direct_control(operation="submit", arguments={"host_id": "<host_id>", "simulator": "spectre" | "ngspice", "cpus": 2, "memory_gib": 4, "output_format": "psfbin"})`（省略 `netlist_text` 会自动复用 Step 2 最新网表与 Project/TB 归档元数据）。
+- 确认渲染无误后，先调用 1 次 `chipdock_workbench(operation="log_milestone", arguments={"version": "v1", "title": "<本轮版本主题>", "status": "in_progress", "reason_unmet": "<若为迭代：上一版未达标指标及原因>", "circuit_changes": "<本轮新建或修改的拓扑/器件尺寸>", "steps": ["确认网表编译零错误", "提交仿真"]})` 登记当前大节点，再调用 `spiceowl_direct_control(operation="submit", arguments={"host_id": "<host_id>", "simulator": "spectre" | "ngspice", "cpus": 2, "memory_gib": 4, "output_format": "psfbin"})`（省略 `netlist_text` 会自动复用 Step 2 最新网表与 Project/TB 归档元数据）。
 
-## Step 4：自动出快报 + 波形加载到 ChipDock + 开启 DC 工作点回标
+## Step 4：更新迭代大节点 + 自动出可点开 HTML 报告 + 波形加载 + 开启 DC 工作点回标
 - 仿真完成并采集结果后：
-  1. 按 `spiceowl-sim-report-fast` 调 1 次 `spiceowl_direct_control(operation="render_fast_report", ...)` 归档交互式快报；
-  2. 调用 `chipdock_workbench(operation="open_waveforms", arguments={"run_id": "<run_id>"})` 在 ChipDock 波形面板加载实测 TRAN/AC 曲线；
-  3. 若含 `dcOp`/`dcOpInfo` 结果，调用 `chipdock_workbench(operation="set_dc_annotation", arguments={"enabled": true, "preset": "compact"})` 在原理图上点亮 Virtuoso 风格 DC 节点电压与晶体管工作区标注。
+  1. 调 1 次 `chipdock_workbench(operation="log_milestone", arguments={"version": "v1", "title": "<本轮版本主题>", "status": "pass" | "fail", "reason_unmet": "<未达标项及原因，全部达标可写全项达标>", "circuit_changes": "<本版电路要点>", "metrics": {"Gain": "...", "UGBW": "...", "PM": "..."}, "run_id": "<run_id>"})` 写回本轮实测验收结果；若需下一轮改版则按 `v2` / `v3` 继续登记；
+  2. 按 `spiceowl-sim-report-fast` 调 1 次 `spiceowl_direct_control(operation="render_fast_report", ...)`（多角对比用 `render_fast_scope_report`）归档自包含交互式 HTML 报告，**并在最终回复中贴出工具返回的 `markdown_link`**（如还写了额外专项报告，一律输出为自包含 `.html` 并附上 Markdown 链接，确保网页端一键点开预览）；
+  3. 调用 `chipdock_workbench(operation="open_waveforms", arguments={"run_id": "<run_id>"})` 在工作台波形面板加载实测 TRAN/AC 曲线；
+  4. 若含 `dcOp`/`dcOpInfo` 结果，调用 `chipdock_workbench(operation="set_dc_annotation", arguments={"enabled": true, "preset": "compact"})` 在原理图上点亮 Virtuoso 风格 DC 节点电压与晶体管工作区标注。
 
 ---
 

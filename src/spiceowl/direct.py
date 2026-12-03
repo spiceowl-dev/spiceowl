@@ -2551,6 +2551,7 @@ class DirectRecoverySupervisor:
         force: bool = False,
         custom_prompt: str | None = None,
         mode: str | None = None,
+        _notify_on_busy: bool = True,
     ) -> dict:
         """Push a structured completion report prompt to the connected Agent and persist receipt."""
         from spiceowl.watch_handoff import build_completion_report_prompt
@@ -2631,6 +2632,8 @@ class DirectRecoverySupervisor:
             "pushed_at": now if pushed else None,
             "force": bool(force or clean_custom is not None),
         }
+        if handoff_receipt["status"] == "agent_busy" and not _notify_on_busy:
+            return deepcopy(handoff_receipt)
         updated_record = self.manager.mark_completion_handoff(run_id, handoff_receipt)
         self._notify_update(updated_record)
         return deepcopy(handoff_receipt)
@@ -2759,7 +2762,11 @@ class DirectRecoverySupervisor:
                     if self._stop.is_set():
                         return
                     try:
-                        receipt = self.push_completion_report(run_id, force=False)
+                        receipt = self.push_completion_report(
+                            run_id,
+                            force=False,
+                            _notify_on_busy=(attempt >= 60),
+                        )
                     except Exception:
                         return
                     if receipt.get("pushed") or receipt.get("status") != "agent_busy":

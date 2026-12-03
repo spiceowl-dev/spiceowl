@@ -33,7 +33,8 @@ description: Fast (<1 min) simulation report SOP: write a concise engineering su
   - `comparison_rows`（仅 `render_fast_scope_report` 可选）：跨任务横向对比表；
   - `notes`（可选）：告警说明、异常根因或下一步建议；
   - `images`（可选）：仅当用户明确要求特殊派生图时，附带少量 `data:image/png;base64,...` 图像。
-- 以上工具均为**零审批弹窗**本机归档操作，调用后立即生成离线自包含 HTML 并实时刷新网页「仿真总览（Overview）」。
+- 以上工具均为**零审批弹窗**本机归档操作，调用后立即生成离线自包含 HTML 并实时刷新网页「仿真总览（Overview）」，同时返回可直接点击打开的 **`report_url`** 与 **`markdown_link`**。
+- **网页端一键可打开交付铁律**：最终回复用户时，**务必贴出工具返回的 `markdown_link`**（如 `[最终报告](http://127.0.0.1:8765/api/direct/...)`）；若额外保存了工程设计报告，也必须写成零外部 CDN 的自包含 `.html` 文件并用 `[报告名](/绝对路径/report.html)` 链接给出，确保在 AInalog 网页端一键打开预览，严禁只交付打不开的纯文本路径或依赖外部资源的网页。
 
 ## 3. 零审批 JSON 调用示例
 
