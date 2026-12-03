@@ -1481,6 +1481,223 @@ class TestCircuitGitEntryContractAndHttp(unittest.TestCase):
             finally:
                 ctrl.close()
 
+    def test_chipdock_new_project_isolates_cache_and_returns_live_render_receipt(self):
+        import time
+        from spiceowl.direct import DirectExecutionManager
+        from spiceowl.standalone_agent import build_standalone_dispatcher, validate_chipdock_schematic_status
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ctrl = Controller(root, agent_mode="standalone")
+            try:
+                dm = DirectExecutionManager(root, hosts=ctrl.hosts)
+                patches = []
+                # Pre-populate source_box & entry_box with stale Virtuoso SSH schematic metadata
+                source_box: dict = {
+                    "host_id": "eda-old",
+                    "ssh_target": "eda-old",
+                    "remote_path": "/proj/old/sch.oa",
+                    "file_name": "old_virtuoso.scs",
+                    "project_name": "OLD_VIRTUOSO",
+                    "library_name": "old_lib",
+                    "cell_name": "old_amp",
+                    "view_name": "schematic",
+                    "netlist_text": "// @RNL(author=\"spiceowl-virtuoso\") {\n//   #M1 @PLACE(0 0)\n// }\n",
+                    "support_files": {"old_dep.scs": "// old"},
+                    "rnl_applied": True,
+                    "rnl_stats": {"placed": 5},
+                    "from_schematic": True,
+                    "maestro_applied": True,
+                    "maestro_config": {"simulator": "spectre"},
+                }
+                entry_box: dict = {"entry": dict(source_box)}
+                status_box: dict = {
+                    "status": None,
+                    "seq": 0,
+                    "client_seen": False,
+                    "cond": threading.Condition(),
+                }
+
+                def sink(kind: str, payload: dict) -> int:
+                    patches.append((kind, payload))
+                    return len(patches)
+
+                disp = build_standalone_dispatcher(
+                    ctrl,
+                    direct_manager=dm,
+                    ui_patch_sink=sink,
+                    active_source_box=source_box,
+                    circuitgit_entry_box=entry_box,
+                    chipdock_status_box=status_box,
+                )
+
+                # 1. new_project isolates stale Virtuoso metadata completely and triggers auto-layout
+                created = disp.dispatch("chipdock_workbench", {
+                    "operation": "new_project",
+                    "arguments": {
+                        "project_name": "FreshLDO",
+                        "cell_name": "ldo_core",
+                        "template": "diffpair",
+                    },
+                })
+                self.assertTrue(created["applied"])
+                self.assertEqual(created["operation"], "new_project")
+                self.assertEqual(created["cell_name"], "ldo_core")
+                self.assertFalse(created["rnl_applied"])
+                self.assertTrue(created["auto_layout_expected"])
+                self.assertIsNone(source_box["ssh_target"])
+                self.assertIsNone(source_box["remote_path"])
+                self.assertEqual(source_box["support_files"], {})
+                self.assertFalse(source_box["maestro_applied"])
+                self.assertIsNone(source_box["maestro_config"])
+                self.assertFalse(source_box["rnl_applied"])
+                self.assertIn("simulator lang=spectre", source_box["netlist_text"])
+                self.assertIn("acSim ac", source_box["netlist_text"])
+                self.assertEqual(patches[-1][1]["operation"], "new_project")
+
+                # 2. Re-seed stale Virtuoso metadata, then call load_rnl with a brand-new plain netlist
+                source_box.update({
+                    "ssh_target": "eda-old",
+                    "remote_path": "/proj/old/sch.oa",
+                    "support_files": {"stale.scs": "x"},
+                    "rnl_applied": True,
+                    "maestro_applied": True,
+                    "maestro_config": {"simulator": "spectre"},
+                    "cell_name": "old_amp",
+                    "file_name": "old_amp.scs",
+                    "project_name": "OLD_VIRTUOSO",
+                })
+                loaded_plain = disp.dispatch("chipdock_workbench", {
+                    "operation": "load_rnl",
+                    "arguments": {
+                        "netlist_text": "// fresh\nsimulator lang=spectre\nR1 (in out) resistor r=1k\n",
+                        "cell_name": "brand_new_rc",
+                        "file_name": "brand_new_rc.scs",
+                    },
+                })
+                self.assertTrue(loaded_plain["fresh_project"])
+                self.assertFalse(loaded_plain["rnl_applied"])
+                self.assertTrue(loaded_plain["auto_layout_expected"])
+                self.assertIsNone(source_box["ssh_target"])
+                self.assertEqual(source_box["support_files"], {})
+                self.assertFalse(source_box["maestro_applied"])
+
+                # 3. Auto-generated chipdock-autolayout block is NOT mistaken for authored geometry,
+                #    whereas explicit @PLACE geometry IS detected as authored.
+                gen_only = disp.dispatch("chipdock_workbench", {
+                    "operation": "load_rnl",
+                    "arguments": {
+                        "netlist_text": "// @RNL(author=\"chipdock-autolayout\") {\n//   &\"out\" @ROUTE\n// }\nR1 (in out) resistor r=1k\n",
+                        "cell_name": "brand_new_rc",
+                    },
+                })
+                self.assertFalse(gen_only["rnl_applied"])
+                authored = disp.dispatch("chipdock_workbench", {
+                    "operation": "load_rnl",
+                    "arguments": {
+                        "netlist_text": "// @RNL {\n//   #R1 @PLACE(0 0)\n// }\nR1 (in out) resistor r=1k\n",
+                        "cell_name": "brand_new_rc",
+                    },
+                })
+                self.assertTrue(authored["rnl_applied"])
+
+                # 4. Synchronous render_receipt wait when a live browser client has reported status
+                with status_box["cond"]:
+                    status_box["client_seen"] = True
+
+                def fake_browser_post():
+                    time.sleep(0.05)
+                    rec = validate_chipdock_schematic_status({
+                        "schema": "chipdock.schematic-status.v1",
+                        "status": "ready",
+                        "revision": len(patches) + 1,
+                        "file_name": "sync_test.scs",
+                        "project_name": "SyncProj",
+                        "cell_name": "sync_test",
+                        "layout_mode": "autolayout",
+                        "auto_layout_applied": True,
+                        "stats": {"levels": 1, "instances": 3, "placed_instances": 3, "unplaced_instances": 0},
+                        "diagnostics": [],
+                    })
+                    with status_box["cond"]:
+                        status_box["seq"] += 1
+                        rec["reported_seq"] = status_box["seq"]
+                        status_box["status"] = rec
+                        status_box["cond"].notify_all()
+
+                t = threading.Thread(target=fake_browser_post, daemon=True)
+                t.start()
+                with_receipt = disp.dispatch("chipdock_workbench", {
+                    "operation": "new_project",
+                    "arguments": {
+                        "project_name": "SyncProj",
+                        "cell_name": "sync_test",
+                        "template": "rc",
+                        "wait_seconds": 2.0,
+                    },
+                })
+                t.join(timeout=2.0)
+                self.assertTrue(with_receipt["render_verified"])
+                self.assertEqual(with_receipt["render_receipt"]["status"], "ready")
+                self.assertEqual(with_receipt["render_receipt"]["stats"]["placed_instances"], 3)
+
+                # read_state includes latest schematic_status
+                st = disp.dispatch("chipdock_workbench", {"operation": "read_state", "arguments": {}})
+                self.assertEqual(st["schematic_status"]["cell_name"], "sync_test")
+                self.assertEqual(st["schematic_status"]["error_count"], 0)
+            finally:
+                ctrl.close()
+
+            # 5. Live HTTP endpoint GET/POST /api/chipdock/schematic-status
+            http_ctrl = Controller(root / "http_srv", agent_mode="standalone")
+            srv = make_server(http_ctrl, port=0)
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                port = srv.server_address[1]
+                base = f"http://127.0.0.1:{port}"
+                with urlopen(f"{base}/api/state", timeout=5) as resp:
+                    csrf = json.loads(resp.read().decode("utf-8"))["csrf_token"]
+
+                def req(method, path, body=None):
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                    headers = {"Origin": base, "X-SpiceOwl-Token": csrf}
+                    data = None
+                    if body is not None:
+                        headers["Content-Type"] = "application/json"
+                        data = json.dumps(body).encode("utf-8")
+                    conn.request(method, path, body=data, headers=headers)
+                    resp = conn.getresponse()
+                    raw = resp.read().decode("utf-8")
+                    conn.close()
+                    return resp.status, json.loads(raw)
+
+                st_code, empty_res = req("GET", "/api/chipdock/schematic-status")
+                self.assertEqual(st_code, 200)
+                self.assertFalse(empty_res["active"])
+
+                st_code, post_res = req("POST", "/api/chipdock/schematic-status", {
+                    "schema": "chipdock.schematic-status.v1",
+                    "status": "error",
+                    "revision": 2,
+                    "file_name": "bad.scs",
+                    "error_count": 1,
+                    "diagnostics": [{"severity": "error", "line": 4, "message": "unexpected token"}],
+                })
+                self.assertEqual(st_code, 200)
+                self.assertTrue(post_res["ok"])
+                self.assertEqual(post_res["status"]["reported_seq"], 1)
+                self.assertEqual(post_res["status"]["error_count"], 1)
+
+                st_code, get_res = req("GET", "/api/chipdock/schematic-status")
+                self.assertEqual(st_code, 200)
+                self.assertTrue(get_res["active"])
+                self.assertEqual(get_res["status"]["diagnostics"][0]["line"], 4)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                http_ctrl.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -56,7 +56,7 @@ _ACP_FAST_PATH_ADDENDUM = (
     "- All SpiceOwl & ChipDock tools listed above (`chipdock_workbench`, `spiceowl_library_browse`, "
     "`spiceowl_library_open`, `spiceowl_ui_configure`, `spiceowl_direct_read`, `spiceowl_direct_control`, "
     "`spiceowl_list_hosts`, `spiceowl_recommend_hosts`, `spiceowl_adctools`, etc.) are attached via the `spiceowl` MCP server.\n"
-    "- 1-Shot ChipDock Workbench Fast Path (`chipdock-workbench-ops`): To switch projects, push an RNL/Spectre schematic to ChipDock's canvas, edit design variables (`VDD`/`W1`/etc.), load waveforms, toggle DC back-annotation, or focus panels, call `chipdock_workbench` ONCE (zero approval). NEVER run shell `commandExecution` to search or modify ChipDock browser state!\n"
+    "- 1-Shot ChipDock Workbench Fast Path (`chipdock-workbench-ops`): To create a clean brand-new circuit project (`new_project`), switch projects (`switch_project`), push/edit an RNL/Spectre schematic (`load_rnl`, checking returned `render_receipt` diagnostics for 0 errors), edit design variables (`VDD`/`W1`/etc.), load waveforms, toggle DC back-annotation, or focus panels, call `chipdock_workbench` ONCE (zero approval). NEVER run shell `commandExecution` to search or modify ChipDock browser state!\n"
     "- 1-Shot Library Open Fast Path: When `spiceowl_library_browse(operation=\"find\", query=...)` returns a clear "
     "top `schematic` or `netlist` match (`matches[0]` with `path` and `cds_lib`), IMMEDIATELY call "
     "`spiceowl_library_open` on that match (it automatically syncs the schematic to ChipDock's canvas too)—NEVER run a second `find` or full directory scan just to double-check "

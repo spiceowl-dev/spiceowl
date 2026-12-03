@@ -80,6 +80,12 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
     pairing_nonces: dict[str, tuple[str, float]] = {}
     ssh_setup_sessions: dict[str, tuple[str, str, float]] = {}
     circuitgit_entry_box: dict[str, object] = {"entry": None}
+    chipdock_status_box: dict[str, object] = {
+        "status": None,
+        "seq": 0,
+        "client_seen": False,
+        "cond": threading.Condition(),
+    }
     live_client = None
     if live_client_config is not None:
         from spiceowl.integrations.live import LiveSimulationClient
@@ -222,6 +228,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
             ui_patch_sink=record_ui_patch, ssh_dir=ssh_dir,
             active_source_box=workspace_source_box,
             circuitgit_entry_box=circuitgit_entry_box,
+            chipdock_status_box=chipdock_status_box,
             on_run_launched=on_run_launched,
             ui_base_url_box=ui_base_url_box)
         definitions = [{key: row[key] for key in ('name', 'description', 'inputSchema')}
@@ -1196,6 +1203,23 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 if self.command == "DELETE":
                     circuitgit_entry_box["entry"] = None
                     return self.reply({"active": False, "entry": None})
+            if path == "/api/chipdock/schematic-status":
+                cond = chipdock_status_box["cond"]
+                if self.command == "GET":
+                    with cond:
+                        st = chipdock_status_box.get("status")
+                    return self.reply({"active": st is not None, "status": st})
+                if self.command == "POST":
+                    from spiceowl.standalone_agent import validate_chipdock_schematic_status
+                    rec = validate_chipdock_schematic_status(self.body(max_bytes=256 * 1024))
+                    with cond:
+                        seq = int(chipdock_status_box.get("seq") or 0) + 1
+                        rec["reported_seq"] = seq
+                        chipdock_status_box["seq"] = seq
+                        chipdock_status_box["client_seen"] = True
+                        chipdock_status_box["status"] = rec
+                        cond.notify_all()
+                    return self.reply({"ok": True, "status": rec})
             if path == "/api/wizard/status" and self.command == "GET":
                 from pathlib import Path as _Path
                 from spiceowl.onboarding_wizard import diagnose_local_environment
@@ -2042,6 +2066,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
     server.handoff_manager = handoff_manager
     server.direct_supervisor = direct_supervisor
     server.circuitgit_entry_box = circuitgit_entry_box
+    server.chipdock_status_box = chipdock_status_box
     server.workspace_source_box = workspace_source_box
     original_close = server.server_close
     def close_with_monitor():
