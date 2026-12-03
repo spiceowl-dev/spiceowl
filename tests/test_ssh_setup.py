@@ -271,6 +271,8 @@ class TestSshHostKeysDeployAndDiagnostics(unittest.TestCase):
                 captured["stdin"] = (stdin_bytes or b"").decode("utf-8")
                 captured["askpass"] = Path(env["SSH_ASKPASS"])
                 captured["askpass_exists_during_run"] = captured["askpass"].is_file()
+                captured["secret_file"] = Path(env["SPICEOWL_ASKPASS_SECRET_FILE"]) if env.get("SPICEOWL_ASKPASS_SECRET_FILE") else None
+                captured["secret_exists_during_run"] = captured["secret_file"].is_file() if captured["secret_file"] else None
                 captured["askpass_require"] = env.get("SSH_ASKPASS_REQUIRE")
                 return 0, b"SPICEOWL_KEY_DEPLOYED\n", b""
 
@@ -289,9 +291,15 @@ class TestSshHostKeysDeployAndDiagnostics(unittest.TestCase):
             self.assertEqual(res["code"], "deployed")
             self.assertTrue(captured["askpass_exists_during_run"])
             self.assertEqual(captured["askpass_require"], "force")
-            # Ephemeral askpass temp directory MUST be deleted immediately in finally
-            self.assertFalse(captured["askpass"].exists())
-            self.assertFalse(captured["askpass"].parent.exists())
+            # Ephemeral password temp directory MUST be deleted immediately in finally
+            if captured["secret_file"] is not None:
+                self.assertEqual(captured["askpass"].suffix.lower(), ".exe")
+                self.assertTrue(captured["secret_exists_during_run"])
+                self.assertFalse(captured["secret_file"].exists())
+                self.assertFalse(captured["secret_file"].parent.exists())
+            else:
+                self.assertFalse(captured["askpass"].exists())
+                self.assertFalse(captured["askpass"].parent.exists())
             # Password never appears in argv, stdin, or return payload
             self.assertNotIn(secret_pw, " ".join(captured["argv"]))
             self.assertNotIn(secret_pw, captured["stdin"])
