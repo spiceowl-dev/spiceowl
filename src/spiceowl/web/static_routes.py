@@ -27,6 +27,7 @@ CONNECTOR_CAPABILITIES = {
     "acp": True,
     "mcp_server": True,
     "chipdock_workbench": True,
+    "local_library": True,
 }
 _ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9._-]+(?::\d{1,5})?$")
 _HOST_HEADER_RE = re.compile(r"^(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9._-]+)(?::\d{1,5})?$")
@@ -124,6 +125,9 @@ _DISCOVERY_ENDPOINTS = {
     "direct.batches.list": "GET /api/direct/batches",
     "watch.events": "GET /api/direct/watch-events",
     "watch.policy": "GET /api/direct/watch-policy",
+    "library.read": "POST /api/library/read",
+    "library.execute": "POST /api/library/execute",
+    "library.local_workspace": "GET/POST /api/library/local/workspace",
 }
 
 

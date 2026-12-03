@@ -22,6 +22,7 @@ GROUPS: dict[str, list[str]] = {
         "tests/test_http.py",
         "tests/test_connector.py",
         "tests/test_cross_platform.py",
+        "tests/test_local_library.py",
     ],
     "ssh": [
         "tests/test_ssh_hosts.py",
