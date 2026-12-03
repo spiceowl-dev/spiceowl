@@ -16,15 +16,15 @@ description: Stage-aware Dockview window orchestration SOP for ChipDock Agents: 
 
 1. **原则 A — 尊重全开/自定义布局，不打扰**：
    - 若核心窗口（`schematic`、`simulation`、`waveforms`、`ai`）**原本就全都开着**，推进流程时**不要擅自替用户关闭**任何已打开窗口（除非用户明确要求关闭、精简或切某个预设布局），只需正常执行任务或聚焦目标窗口即可。
-2. **原则 B — 极简起点按阶段渐进调度**：
-   - 若一开始只有部分窗口打开（典型如只开了 `ai`，`schematic` / `simulation` / `waveforms` 均关闭），则随着任务推进**只打开当前阶段真正需要的窗口，并在切换阶段时顺手关掉上一阶段不再需要的窗口**，保持画布宽敞聚焦：
+2. **原则 B — 极简起点按阶段渐进调度（空白项目黄金编排）**：
+   - 若一开始只有部分窗口打开（典型如只开了 `ai`，`schematic` / `simulation` / `waveforms` 均关闭），或用户要求精简界面按阶段自动开关窗，则**每一阶段只展示当前决策真正需要的窗口，切换阶段时主动关闭上一阶段不再需要的窗口**，让有效画面始终最大化：
 
 | 当前工作流阶段 | 建议调用（1 次零审批） | 界面效果（Dockview 自动就近停靠） |
 |---|---|---|
-| **阶段 0：纯方案讨论 / 需求澄清** | 无需打开额外窗口（若需收拢一切回到纯对话：`"preset": "chat_only"`） | 仅保留 `ai` 对话，不提前弹出空白原理图或空波形 |
-| **阶段 1：新建项目 / 搭电路 / 改原理图 / 调参数** | `{"open": ["schematic"], "focus": "schematic"}`（或阶段预设 `{"preset": "schematic"}`） | 在 `ai` 左侧自动展开宽敞的原理图画布（约 70% 宽），不遮挡 AI，也不打开仿真/波形 |
-| **阶段 2：选机 / 提交仿真 / 观察队列与进度** | `{"open": ["simulation"], "focus": "simulation", "spiceowl_page": "overview"}`（若极简态开着旧波形可附加 `"close": ["waveforms"]`） | `simulation` 自动停靠在 `ai` 上方右侧列，左侧保留原理图对照 |
-| **阶段 3：仿真完成 / 看波形 / DC 工作点回标分析** | `{"preset": "analyze"}` 或 `{"open": ["schematic", "waveforms"], "close": ["simulation"], "focus": "waveforms"}` | 收起已完成的仿真面板，左侧上下呈现「原理图 + 波形」联动探针，右侧留完整 `ai` |
+| **阶段 0：纯方案讨论 / 规格澄清 / PDK 检索** | 无需打开额外窗口（若需收拢一切回到纯对话起点：`"preset": "chat_only"`） | 仅保留宽屏 `ai` 对话与协同轨迹，绝不提前弹出空白原理图、空仿真或空波形 |
+| **阶段 1：新建空白项目 / 搭对称原理图 / 调尺寸** | `new_project` 自动展开原理图，或显式 `{"preset": "schematic"}`（即 `open: ["schematic"]`, `focus: "schematic"`） | `schematic` 在 `ai` 左侧自动占满 ~73% 全高画布，直到 `render_receipt` 确认 `error_count == 0` 前不打开仿真/波形 |
+| **阶段 2：选机 / 提交仿真 / 多轮 DC 迭代调优** | `{"preset": "simulate", "spiceowl_page": "direct"}`（查服务器池用 `"hosts"`，查汇总用 `"overview"`） | `simulation` 自动停靠在 `ai` 上方右侧列跟踪实跑任务；左侧保持全高原理图，配合 DC 工作点回标一目了然发现 `LIN/SUB` 管子并快速迭代 |
+| **阶段 3：仿真收敛验收 / 看 TRAN & STB 波形与全饱和 DC 卡片** | `{"preset": "analyze"}`（等同 `open: ["schematic", "waveforms"]`, `close: ["simulation"]`, `focus: "waveforms"`），随后调用 `open_waveforms` + `set_dc_annotation` | **主动关掉已完成的仿真列表**，左侧 60%/40% 上下呈现「原理图 + 波形」联动探针，右侧留满高 `ai` |
 | **阶段 3b：全屏细看波形 / 大图检查** | `{"preset": "waveforms"}` 或 `{"maximize": "waveforms"}` / `{"maximize": "schematic"}`；看毕用 `{"restore": true}` 还原 | 聚焦单一大图检查，随后一键还原 |
 | **阶段 4：查阅 Verilog-A 源码或版本历史** | 打开 `{"open": ["veriloga"], "focus": "veriloga"}` 或 `{"open": ["versions"], "focus": "versions"}`；看完后 `{"close": ["veriloga"]}` 收起 | 自动与原理图/仿真合并为标签页，用完即关 |
 | **一键恢复经典 4 窗默认布局** | `{"reset_layout": true}` 或 `{"preset": "full"}` | 恢复 `schematic` + `waveforms` + `simulation` + `ai` 标准 2×2 平衡布局 |
@@ -41,7 +41,7 @@ description: Stage-aware Dockview window orchestration SOP for ChipDock Agents: 
     "open": ["schematic", "waveforms"],
     "close": ["simulation"],
     "focus": "waveforms",
-    "spiceowl_page": "overview",
+    "spiceowl_page": "connect | hosts | direct | overview",
     "maximize": "schematic",
     "restore": true,
     "reset_layout": false
@@ -49,9 +49,12 @@ description: Stage-aware Dockview window orchestration SOP for ChipDock Agents: 
 }
 ```
 
+- **`spiceowl_page` 合法枚举**：仅支持 `"connect"`、`"hosts"`（服务器资源池）、`"direct"`（仿真任务/历史列表，提交和追踪任务首选）、`"overview"`（总览与报告）。严禁传入非法别名（如 `"runs"`）。
+- **核对回执**：调用后检查返回结果里的 `panels`（`open` / `visible` / `closed` / `active`），确认窗口切换已在真实浏览器工作台生效。
+
 ## 4. 安全与体验铁律
 
 1. **绝不擅自关闭 `ai` 窗口**：用户正通过 AI 面板与你对话，服务端默认拒绝关闭 `ai`；**只有**当用户明确要求“把 AI 窗口也关掉/隐藏”时，才可显式传 `"close": ["ai"], "allow_close_ai": true`。
 2. **多窗编排合并为 1 次调用**：同时打开 A、关闭 B、聚焦 C 时，必须在同一次 `manage_panels` 调用里给出，严禁拆成多次工具调用。
-3. **配合业务操作减少冗余**：`new_project` / `load_rnl` 会自动显示原理图、`open_waveforms` 会自动显示波形；但当需要**关闭不再需要的旧窗口**、**提前切换阶段布局**、**最大化/还原**或**恢复默认布局**时，主动调用 `manage_panels`。
+3. **配合业务操作减少冗余**：`new_project` / `load_rnl` 会自动显示原理图、`open_waveforms` 会自动显示波形；但当需要**关闭不再需要的旧窗口**（例如仿真完毕关闭 `simulation` 切入 `analyze`）、**提前收拢为 `chat_only`**、**最大化/还原**或**恢复默认布局**时，主动调用 `manage_panels`。
 4. **严禁用 Shell 操控窗口**：浏览器 Dockview 状态只能由 `chipdock_workbench` 实时控制。

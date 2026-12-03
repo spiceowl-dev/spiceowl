@@ -1,56 +1,65 @@
 ---
 name: chipdock-rnl-design
-description: End-to-end ChipDock + SpiceOwl circuit design loop SOP: create a clean new project from scratch (new_project) or edit an existing RNL/Spectre schematic, verify 0-error RNL compilation & WASM auto-layout via render_receipt, run 1-call remote simulation, archive a fast HTML report, and load waveforms + DC back-annotation back onto the schematic.
+description: End-to-end ChipDock + SpiceOwl circuit design loop SOP: confirm PDK/specs, author clean symmetrical @RNL schematics (never settling for cramped generic solver rows on small analog blocks), verify 0-error RNL compilation via render_receipt, run 1-call remote simulation with proper closed-loop TRAN / open-loop AC testbenches, archive a fast HTML report, and load waveforms + DC back-annotation back onto the schematic.
 ---
 
 # ChipDock RNL 原理图从零设计 → 仿真 → 波形闭环 SOP
 
 当用户要求在 ChipDock 中**新建项目、从零搭建电路、改型优化或验证仿真波形**时，遵循本 4 步极速闭环流程。
 
-## Step 1：确认规格与边界（绝不编造私密 PDK / Corner / 验收指标）
+## Step 1：确认工艺 PDK、规格与窗口边界（绝不编造私密 PDK / Corner / 验收指标）
 - 先读取消息头 `[ChipDock 工作台上下文]` 与 `[SPICEOWL_CTX]`，确认当前电路、设计变量、**当前窗口开关态**、可用 EDA 主机与仿真器（`spectre` / `ngspice`）。
+- **PDK 真实性铁律**：严禁把通用理想模型（如 `mos1`）当成真实代工厂 PDK！若用户要按具体工艺设计，先用 `spiceowl_library_browse` 或向用户确认远端主机上的目标 PDK、工艺角（`tt/ff/ss`）与模型文件；若用户仅要求快速拓扑原型或教学演示，须明确告知当前使用的是通用教学模型（非流片 PDK）。
 - 若用户工作台一开始处于极简态（例如仅打开 `ai`，`schematic` / `simulation` / `waveforms` 均关闭），遵循 **`chipdock-window-orchestration`** 在各阶段通过 `chipdock_workbench(operation="manage_panels", ...)` 渐进开关窗口（画图开原理图 → 仿真开仿真 → 复盘开原理图+波形并收起仿真）；若用户原本 4 窗全开，则不擅自替用户关窗。
-- 仅使用真实给定的供电、器件模型、负载与 Spec；缺失的私密 PDK 路径、Corner 或目标阈值明确向用户确认，严禁凭空猜测（若用户只要教学/通用工艺演示，可明确说明使用内置 `mos1` / BSIM 通用模型）。
 
-## Step 2：干净新建项目或局部更新原理图，并用 `render_receipt` 自检画布
-- **从零新建项目（优先用 `new_project`）**：
+## Step 2：绘制教科书级对称 `@RNL` 原理图，并用 `render_receipt` 自检画布
+- **从零新建中小规模模拟电路（≤30 器件，优先手写对称 `@RNL` 坐标）**：
   - 调用 `chipdock_workbench(operation="new_project", arguments={"project_name": "<project>", "cell_name": "<cell>", "file_name": "<cell>.scs", "simulator": "spectre" | "ngspice", "netlist_text": "..."})`。
-  - `new_project` 会**彻底清空**上一个电路的缓存依赖（`support_files` / `ssh_target` / `maestro_config` / 旧 `rnl_applied`），纯网表自动走前端内置 RNL 0.5.7 WASM Solver 自动布局布线，画布秒出完整原理图！
-  - 若只想先建起步空白/范例工程，可省略 `netlist_text` 并传 `"template": "blank" | "rc" | "inverter" | "diffpair"`。
+  - **重要美观铁律**：前端 RNL WASM Solver（`lines`/`rows`/`tree`）是通用图排布器，不理解模拟电路镜像对称，容易把器件排成难看的单行横排！因此凡是从零新建 OTA、LDO、BGR、比较器、反相器、电流镜等常见模拟模块，**务必在网表中附带完整的 `// @RNL(type="header") { @VERSION("0.3") }` 与 `// @RNL { ... }` 对称坐标块**（详见下方附录模板）；ChipDock 检测到完整 `@RNL` 坐标后会原样呈现 Virtuoso 级对称原理图，绝不让 Solver 覆盖。
+  - 仅在导入大型外部纯网表（>30 器件）或快速空白起步（`"template": "blank" | "rc" | "inverter" | "diffpair"`）时才依赖 WASM Solver。
 - **已有电路改尺寸/参数（保留全部 `@RNL` 坐标）**：
-  - 修改 `.param` / `parameters` / 器件尺寸变量时，用 1 次 `chipdock_workbench(operation="edit_design_vars", arguments={"edits": [{"name": "W1", "value": "16u"}]})`。
+  - 修改 `.param` / `parameters` / 器件尺寸变量时，用 1 次 `chipdock_workbench(operation="edit_design_vars", arguments={"edits": [{"name": "W1", "value": "16u"}]})`（会自动同步回后端并保持完整视图）。
   - 修改拓扑或分析语句时，用 `chipdock_workbench(operation="load_rnl", arguments={"netlist_edits": [{"find": "...", "replace": "..."}]})` 局部精确更新，避免整份重写。
 - **强制自检 `render_receipt`（零报错才进入仿真）**：
-  - 检查返回结果中的 `render_receipt`（若 `render_verified` 为 `false`，可补调 1 次 `chipdock_workbench(operation="read_state", arguments={})` 读取 `schematic_status`）：
+  - 检查返回结果中的 `render_receipt`（若 `render_verified` 为 `false`，补调 1 次 `chipdock_workbench(operation="read_state", arguments={})` 读取 `schematic_status`）：
     1. 确认 `status == "ready"` 且 `error_count == 0`；
     2. 确认 `stats.unplaced_instances == 0` 且 `stats.placed_instances == stats.instances`；
-    3. 若 `diagnostics` 中存在错误行或 `auto_layout_error` 非空，直接依据行号和报错信息调用 `load_rnl(netlist_edits=...)` 修正并复检，**绝不把有语法错的网表直接推去跑仿真**。
+    3. 若自写 `@RNL` 坐标，确认 `layout_mode == "authored"`（未被降级回 Solver）；
+    4. 若 `diagnostics` 中存在错误行，立即依据行号调用 `load_rnl(netlist_edits=...)` 修正并复检，**绝不把有语法错的网表直接推去跑仿真**。
 
-## Step 3：一键提交仿真（复用已同步的新项目网表与元数据）
-- 仅在用户要求运行仿真时，调用 `spiceowl_direct_control(operation="submit", arguments={"host_id": "<host_id>", "simulator": "spectre" | "ngspice", "cpus": 2, "memory_gib": 8, "output_format": "psfbin"})`（省略 `netlist_text` 会自动复用 Step 2 新建并已渲染的最新网表与 Project/TB 归档元数据）。
-- 提交后不要循环轮询，等待后台自动采集完成与 `[SpiceOwl 仿真完成自动汇报 · <run_id>]` 推送。
+## Step 3：按规范配置测试台并一键提交仿真
+- **模拟电路测试台铁律（避免“假波形”）**：
+  - **运放/OTA 瞬态阶跃（TRAN）必须接闭环负反馈（如单位增益跟随器）**，并设置合理 `maxstep`（例如 `tranSim tran stop=120n maxstep=0.2n`），才能观测真实大信号压摆（SR）与闭环建立过冲；**严禁对高增益开环运放施加窄脉冲当作瞬态阶跃**（开环时间常数 $\tau_{\text{OL}}=1/(2\pi f_{-3\text{dB}})$ 极大，只会走出锯齿积分斜坡）。
+  - **同一原理图兼顾闭环 DC/TRAN 与开环稳定度（Cadence Spectre 黄金标准 `stb` + `iprobe`）**：在单位增益负反馈环路串入 `IP0 (vout vinn) iprobe`，同时跑 `dcOp dc`、`dcOpInfo info what=oppoint where=rawfile`、`tranSim tran stop=120n maxstep=0.2n` 与 `stbSim stb probe=IP0 start=10 stop=1G dec=40`（一次给出精确闭环偏置、真实压摆/建立阶跃波形与完整开环环路增益 $A_0$/UGBW/PM；如需闭环频响可再加 `acSim ac start=10 stop=1G dec=40`）。ngspice 下则可用双实例测试台（开环 AC + 闭环 TRAN）或 `Rfb ... ac=1T`。
+  - **一次带齐分析语句**：Spectre 建议同时包含 `dcOp dc`、`dcOpInfo info what=oppoint where=rawfile`、`acSim ac start=10 stop=1G dec=40`、`tranSim tran stop=120n maxstep=0.2n`。
+- 确认渲染无误后，调用 `spiceowl_direct_control(operation="submit", arguments={"host_id": "<host_id>", "simulator": "spectre" | "ngspice", "cpus": 2, "memory_gib": 4, "output_format": "psfbin"})`（省略 `netlist_text` 会自动复用 Step 2 最新网表与 Project/TB 归档元数据）。
 
 ## Step 4：自动出快报 + 波形加载到 ChipDock + 开启 DC 工作点回标
 - 仿真完成并采集结果后：
   1. 按 `spiceowl-sim-report-fast` 调 1 次 `spiceowl_direct_control(operation="render_fast_report", ...)` 归档交互式快报；
-  2. 调用 `chipdock_workbench(operation="open_waveforms", arguments={"run_id": "<run_id>"})` 直接在 ChipDock 波形面板加载实测曲线；
-  3. 若含直流工作点结果，调用 `chipdock_workbench(operation="set_dc_annotation", arguments={"enabled": true, "preset": "compact"})` 在原理图上点亮 Virtuoso 风格 DC 节点电压与晶体管工作区标注。
+  2. 调用 `chipdock_workbench(operation="open_waveforms", arguments={"run_id": "<run_id>"})` 在 ChipDock 波形面板加载实测 TRAN/AC 曲线；
+  3. 若含 `dcOp`/`dcOpInfo` 结果，调用 `chipdock_workbench(operation="set_dc_annotation", arguments={"enabled": true, "preset": "compact"})` 在原理图上点亮 Virtuoso 风格 DC 节点电压与晶体管工作区标注。
 
 ---
 
-## 附录：RNL 0.5.7 兼容网表编写速查（保证 0 报错 + 自动布局一次成功）
+## 附录：RNL 0.5.7 教科书级对称模拟原理图编写速查
 
-1. **优先写标准 Spectre 格式（`.scs`）**：
-   - 第 1 行放 `// <电路说明>` 注释，第 2 行写 `simulator lang=spectre`（避免任何 SPICE 首行标题卡误判）。
-   - 用 `parameters VDD=1.8 W1=10u L1=180n ...` 集中声明所有可调参数，后续可用 `edit_design_vars` 无损调参。
-2. **标准器件与 4 端 MOSFET 写法**：
-   - 电源/无源：`Vdd (vdd 0) vsource dc=VDD`、`Ib (vdd nbias) isource dc=30u`、`R1 (a b) resistor r=1k`、`C1 (out 0) capacitor c=1p`、`L1 (a b) inductor l=1n`。
-   - 4 端 MOSFET（端序 `d g s b`）：`M1 (vout vinp tail 0) nch w=W1 l=L1`、`M3 (n_mir n_mir vdd vdd) pch w=W3 l=L3`。
-   - 自定义 PDK 模型命名提示：RNL 自动布局器按模型名自动匹配 NMOS/PMOS/电容/电阻/电感符号——含 `nch`/`nmos`/`nfet` 自动画 NMOS，含 `pch`/`pmos`/`pfet` 自动画 PMOS，含 `mimcap`/`cmom`/`cfmom` 自动画电容，含 `rppoly`/`rnpoly` 自动画电阻。
-3. **公共地与供电节点约定**：
-   - 地节点统一使用 `0`（或 `gnd`），避免同一电路混用 `0`、`gnd`、`VSS` 且未互连导致悬空。
-4. **不要手写残缺 `@RNL` 注释块**：
-   - 从零搭新电路时**直接写干净纯网表**（不手写 `@PLACE` / `@WIRE`），交给前端 RNL 0.5.7 WASM Solver 自动布局布线；只有用户明确要求精修版面或从 Virtuoso 导出时，才保留/编辑完整 `@RNL` 坐标块。
-5. **一次带齐分析语句，确保波形与 DC 回标开箱可用**：
-   - Spectre 示例：`dcOp dc`、`dcOpInfo info what=oppoint where=rawfile`、`acSim ac start=10 stop=1G dec=40`、`tranSim tran stop=200n`；
-   - ngspice 示例：`.op`、`.ac dec 40 10 1e9`、`.tran 100p 200n`、`.end`。
+1. **顶层网表头部（纯 ASCII 注释，避免非 ASCII 警告）**：
+   - 第 1 行：`// <project> / <cell> - <short description>`
+   - 第 2 行：`// @RNL(type="header") { @VERSION("0.3") }`
+   - 第 3–4 行：`simulator lang=spectre`、`global 0`、`parameters VDD=1.8 ...`
+2. **模拟电路标准分层网格（坐标单位：栅格，Y 轴向上为正）**：
+   - **VDD 顶轨**：`y = +16`，水平贯通；
+   - **PMOS 有源负载 / 电流镜上排**：`y = +10`，左右镜像摆放（如 `M3` `@PLACE(-8,10)` 用 `%pmos_r` 栅向右、`M4` `@PLACE(8,10)` 用 `%pmos_l` 栅向左）；
+   - **差分输入对中排**：`y = 0`，左右镜像摆放（如 `M1` `@PLACE(-12,0)` 用 `%nmos_r` 栅向左接 `vinp`、`M2` `@PLACE(12,0)` 用 `%nmos_l` 栅向右接 `vinn`）；
+   - **尾电流源与偏置镜下排**：`y = -12`，`Mb` `@PLACE(-22,-12)`、`M5` `@PLACE(-2,-12)`，偏置源 `IB` `@PLACE(-24,4)`；
+   - **输出负载与反馈**：负载电容 `CL` 放在右侧 `@PLACE(24,-6)`；输入源/电源置于最左/最右侧避免穿线；
+   - **GND (0) 底轨**：`y = -16`，水平贯通并画三横线接地符号。
+3. **4 端 MOSFET 引脚端序与镜像符号约定（`d g s b` = `1 2 3 4`）**：
+   - `%nmos_r`（栅在左 `-4,0`、D 在上 `2,4`、S 在下 `2,-4`、B 在 `2,0`）；`%nmos_l` 水平翻转（栅在右 `4,0`、D 在 `-2,4`、S 在 `-2,-4`、B 在 `-2,0`）。
+   - `%pmos_r`（栅在右 `4,0`、S 在上 `-2,4`、D 在下 `-2,-4`、B 在 `-2,0`）；`%pmos_l` 水平翻转（栅在左 `-4,0`、S 在 `2,4`、D 在 `2,-4`、B 在 `2,0`）。
+   - 走线一律用正交 `@WIRE(mode="straight") { #"M3":1 #"M1":1 }`，并确保每个实例都在 `@RNL` 块中同时完成 `@SET-SYMBOL` 与 `@PLACE`，留足间距以便叠放 DC 工作点卡片不互相遮挡。
+4. **零诊断抛光要点**：
+   - 所有注释、符号文字与节点标签均使用纯 ASCII（避免 `→`/`·` 触发非 ASCII info 诊断），且第 1 行标题注释中不要出现字面 `@RNL`（`@RNL(type="header")` 固定放在第 2 行）；
+   - 器件符号的 `@PIN` 坐标与实例 `@PLACE` 坐标全部取整数栅格，确保 `diagnostics == []`（0 error / 0 warning / 0 info）；
+   - 使用真实代工厂 PDK 仿真后，第一时间检查 `dcOpInfo` 中所有晶体管工作区（`SAT`/`LIN`/`SUB`）与过驱动余量，若存在 `LIN` 或非预期 `SUB`，迭代尺寸直至目标管子全部进入 `SAT` 再切入最终波形验收。
