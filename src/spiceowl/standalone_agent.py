@@ -561,9 +561,12 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                                 ui_patch_sink=None, ssh_dir=None,
                                 active_source_box=None, circuitgit_entry_box=None,
                                 chipdock_status_box=None,
+                                waveform_stage_store=None,
                                 on_run_launched=None,
                                 ui_base_url_box=None, browser_opener=None):
     from spiceowl.read_api import open_read_views
+    from spiceowl.waveform_stage import WaveformStageStore
+    stage_store = waveform_stage_store if waveform_stage_store is not None else WaveformStageStore()
     ssh_cfg = (Path(ssh_dir) / 'config') if ssh_dir else (Path.home() / '.ssh' / 'config')
 
     def library_browse(args, **_):
@@ -1186,17 +1189,73 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             return {'applied': True, 'synced_to_ui': revision is not None, 'revision': revision, 'operation': 'sync_to_sim'}
 
         if op == 'open_waveforms':
-            allowed = {'run_id', 'view_id', 'compare_prev'}
+            allowed = {
+                'run_id', 'view_id', 'compare_prev',
+                'mode', 'title', 'label', 'focus_reason', 'reason', 'subtitle', 'circuit_id',
+                'dataset', 'signals', 'strips', 'runs', 'series', 'views', 'active_view_id',
+                'x_min', 'x_max', 'x_scale', 'y_scale', 'x_label', 'x_unit', 'y_unit', 'y_range',
+                'ref_lines', 'hlines', 'v_lines', 'vlines', 'markers', 'annotations', 'bands',
+                'specs', 'auto_annotate', 'replace',
+            }
             unknown = set(params) - allowed
             if unknown:
                 raise DomainError(f'Unsupported open_waveforms arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')
+            req_mode = str(params.get('mode') or '').strip().lower()
+            if req_mode and req_mode not in ('raw', 'debug', 'gallery'):
+                raise DomainError('open_waveforms mode must be one of raw, debug, gallery.', 'invalid_tool_arguments')
+            if 'compare_prev' in params and type(params['compare_prev']) is not bool:
+                raise DomainError('compare_prev must be a boolean.', 'invalid_tool_arguments')
+            if 'auto_annotate' in params and type(params['auto_annotate']) is not bool:
+                raise DomainError('auto_annotate must be a boolean.', 'invalid_tool_arguments')
+            if 'replace' in params and type(params['replace']) is not bool:
+                raise DomainError('replace must be a boolean.', 'invalid_tool_arguments')
+
+            rich_keys = {'dataset', 'signals', 'strips', 'runs', 'series', 'views', 'title', 'focus_reason', 'reason'}
+            is_stage_push = req_mode in ('debug', 'gallery') or bool(set(params) & rich_keys)
+            if is_stage_push and req_mode != 'raw':
+                from spiceowl.waveform_stage import build_waveform_stage_dataset
+                prev_state = stage_store.get().get('stage')
+                stage_rec, summary = build_waveform_stage_dataset(
+                    direct_manager,
+                    params,
+                    previous_stage=prev_state,
+                )
+                stored = stage_store.update(stage_rec)
+                action_payload = {
+                    'operation': 'open_waveforms',
+                    'mode': summary['mode'],
+                    'stage_revision': stored['revision'],
+                    'active_view_id': summary['active_view_id'],
+                    'title': summary['title'],
+                    'focus_reason': summary['focus_reason'],
+                    'view_count': summary['view_count'],
+                }
+                if summary.get('primary_run_id'):
+                    action_payload['run_id'] = summary['primary_run_id']
+                revision = ui_patch_sink('chipdock_action', action_payload) if callable(ui_patch_sink) else None
+                return {
+                    'applied': True,
+                    'synced_to_ui': revision is not None,
+                    'revision': revision,
+                    'operation': 'open_waveforms',
+                    'mode': summary['mode'],
+                    'stage_revision': stored['revision'],
+                    'run_id': summary.get('primary_run_id'),
+                    'active_view_id': summary['active_view_id'],
+                    'title': summary['title'],
+                    'focus_reason': summary['focus_reason'],
+                    'view_count': summary['view_count'],
+                    'views_summary': summary['views_summary'],
+                    'warnings': summary['warnings'],
+                }
+
             run_id = str(params.get('run_id') or '').strip()
             view_id = str(params.get('view_id') or '').strip()
             if not run_id and not view_id:
-                raise DomainError('open_waveforms requires run_id or view_id.', 'invalid_tool_arguments')
-            if 'compare_prev' in params and type(params['compare_prev']) is not bool:
-                raise DomainError('compare_prev must be a boolean.', 'invalid_tool_arguments')
+                raise DomainError('open_waveforms requires run_id, view_id, or live stage fields (dataset/signals/strips/runs/series/views).', 'invalid_tool_arguments')
             action_payload = {'operation': 'open_waveforms'}
+            if req_mode == 'raw':
+                action_payload['mode'] = 'raw'
             if run_id:
                 action_payload['run_id'] = run_id
             if view_id:

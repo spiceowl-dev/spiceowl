@@ -93,9 +93,11 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
     from spiceowl.direct import DirectExecutionManager, DirectRecoverySupervisor
     from spiceowl.batch import DirectBatchManager
     from spiceowl.watch_handoff import WatchHandoffManager, build_codex_bridge_pusher
+    from spiceowl.waveform_stage import WaveformStageStore
     direct_manager = DirectExecutionManager(controller.store.directory, hosts=getattr(controller, "hosts", None))
     batch_manager = DirectBatchManager(controller.store.directory, direct_manager)
     handoff_manager = WatchHandoffManager(controller.store.directory)
+    waveform_stage_store = WaveformStageStore(controller.store.directory / "waveform_stage.json")
     from spiceowl.acp_bridge import UnifiedAgentBridge
     agent_ui_lock = threading.Lock()
     agent_ui_state: dict[str, object] = {"revision": 0, "patches": []}
@@ -201,6 +203,10 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     meta["title"] = payload.get("title")
                     meta["status"] = payload.get("status")
                     meta["run_id"] = payload.get("run_id")
+                elif payload.get("operation") == "open_waveforms":
+                    for k in ("mode", "stage_revision", "run_id", "active_view_id", "title", "focus_reason", "view_count"):
+                        if payload.get(k) is not None:
+                            meta[k] = payload.get(k)
             bridge_obj.emit_ui_patch(meta)
         return rev
 
@@ -253,6 +259,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
             active_source_box=workspace_source_box,
             circuitgit_entry_box=circuitgit_entry_box,
             chipdock_status_box=chipdock_status_box,
+            waveform_stage_store=waveform_stage_store,
             on_run_launched=on_run_launched,
             ui_base_url_box=ui_base_url_box)
         definitions = [{key: row[key] for key in ('name', 'description', 'inputSchema')}
@@ -1339,6 +1346,12 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 if self.command == "DELETE":
                     circuitgit_entry_box["entry"] = None
                     return self.reply({"active": False, "entry": None})
+            if path in ("/api/chipdock/waveform-stage", "/api/codex/waveform-stage"):
+                if self.command == "GET":
+                    return self.reply(waveform_stage_store.get())
+                if self.command == "DELETE":
+                    waveform_stage_store.clear()
+                    return self.reply({"active": False, "revision": waveform_stage_store.get()["revision"], "stage": None})
             if path == "/api/chipdock/schematic-status":
                 cond = chipdock_status_box["cond"]
                 if self.command == "GET":
@@ -2203,6 +2216,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
     server.direct_supervisor = direct_supervisor
     server.circuitgit_entry_box = circuitgit_entry_box
     server.chipdock_status_box = chipdock_status_box
+    server.waveform_stage_store = waveform_stage_store
     server.workspace_source_box = workspace_source_box
     original_close = server.server_close
     def close_with_monitor():

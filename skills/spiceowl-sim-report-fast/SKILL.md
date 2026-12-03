@@ -14,10 +14,11 @@ SpiceOwl 内置确定性 SVG 绘图引擎（原生支持线性/对数频率轴�
 1. **逐项回应用户全部指标（零遗漏）**：
    - 用户提出过的每一项硬指标与关注点（如增益、带宽/UGBW、相位裕度、功耗/电流、噪声、建立时间/过冲、工艺角 TT/SS/FF、管子饱和区等），**都必须进入 `spec_table`（指标核对表）与 `kpis`（带 `spec` 和 `margin`）**。
    - 若某项用户指标尚未仿真或超出当前测试台范围，必须明确列出并标注 `未测 / N/A` 及原因，绝不回避或默默略过。
-2. **波形图必须「按物理意义分组」，绝不乱堆**：
+2. **波形图由 Agent 自主判断精选（绝不写死，按物理意义分组，上限 ≤ 10 张）**：
+   - **选图自由度与数量预算**：最终报告放哪些波形、放几张图，**完全由 Agent 根据当前电路类型、用户指标与实际排查重点自主决定（不套固定模板）**——一般小/中型电路精选 **3～5 张**最关键的证据图即可，复杂多域/全 PVT 签核最多不超过 **10 张**（超出 10 张将被自动截断）。
    - **禁止把恒定偏置/电源轨（如 `vbias`、`vdd`、`vcm`）与小信号瞬态阶跃（如 `vinp`/`vout`）混在同一张图里**，避免纵轴被拉宽、压扁过冲与建立细节。
-   - **禁止把全部图位浪费在内部偏置节点而忽略最核心的分析域**：例如运放/放大器/滤波器设计，优先展示 **对数频率轴波特图**（`db20(loopGain)` + `phase(loopGain)` 或 `db20(vout / vinp)`，引擎自动标注 `0 dB` 与 `UGBW`）、**局部放大后的瞬态阶跃建立图**（善用 `x_min` / `x_max` 放大上升/下降沿），以及 **噪声频谱 / Corner 对比图**。
-   - **自由补充非索引曲线与派生图**：若某关键数据未被内置 `waveform_index` 索引（如 Spectre ASCII 噪声谱 `noise`、跨迭代/跨 Corner 叠加对比、FFT 频谱、柱状图等），**鼓励**通过 `plots[].series` 直接传入真实数值数组绘制高清交互 SVG（支持 `x_scale: "log"` / `y_scale: "log"`），或在有 Python 权限时用轻量脚本计算/绘制高分图并通过 `images`（`data:image/png;base64,...`）嵌入。
+   - **禁止把全部图位浪费在内部偏置节点而忽略最核心的分析域**：例如运放/放大器/滤波器设计，优先展示 **对数频率轴波特图**（`db20(loopGain)` + `phase(loopGain)` 或 `db20(vout / vinp)`，引擎自动标注 `0 dB` 与 `UGBW`）、**局部放大后的瞬态阶跃建立图**（善用 `x_min` / `x_max` 放大上升/下降沿），以及 **噪声频谱 / PVT 多角叠加图（直接传 `plots[].runs` 数组自动叠画）**。
+   - **自由补充非索引曲线与派生图**：若某关键数据需特殊派生（如 FFT 频谱、蒙特卡洛分布、跨迭代自定义指标曲线等），**鼓励**通过 `plots[].series` 直接传入真实数值数组绘制高清交互 SVG（支持 `x_scale: "log"` / `y_scale: "log"`），或在有 Python 权限时用轻量脚本计算/绘制高分图并通过 `images`（`data:image/png;base64,...`）嵌入。
 3. **凡经历多轮迭代优化，必须讲清中间迭代历程（`iterations`）**：
    - 使用 `iterations` 清晰呈现 `v1 → v2 → ... → 最终签核`：每一轮说明**未达标指标/瓶颈（`bottleneck`）→ 电路拓扑或器件尺寸修改（`changes`）→ 实测指标变化（`metrics`）→ 结论/是否采纳**（含对失败或剔除 run 的诚实说明）。
    - 配合 `tables` 附上 **器件尺寸表**、**MOS 直流工作点与饱和裕度表**、**多工艺角（TT/SS/FF）对比表**等关键工程表格。
@@ -39,7 +40,7 @@ SpiceOwl 内置确定性 SVG 绘图引擎（原生支持线性/对数频率轴�
 
 ### 第 1 步：汇总真实证据与用户需求清单（0~2 次只读调用）
 - 列出用户提出的所有指标要求与验证维度，核对真实仿真结果、波形索引（`waveform_index`）及迭代/Corner 实测指标。
-- 规划 **2~5 张与指标强相关的精选图表**（每张图只放同物理量、同量级信号）。
+- 规划由 Agent 自主决定的精选图表（小电路推荐 **3～5 张**，复杂签核最多 **≤ 10 张**，每张图只放同物理量、同量级信号）。
 
 ### 第 2 步：1 次零审批调用组装完整 HTML 报告
 - 单次设计/验证报告调用 `spiceowl_direct_control(operation="render_fast_report", ...)`；
@@ -50,10 +51,11 @@ SpiceOwl 内置确定性 SVG 绘图引擎（原生支持线性/对数频率轴�
   - `highlights`：3~6 条高信息密度工程要点；
   - `kpis`：4~6 张核心指标卡片（每张带 `label`、`value`、`spec`、`margin`、`status`: `pass|warn|fail|info`）；
   - `spec_table`：**设计需求与实测核对表**（`metric`、`target`、`measured`、`margin`、`status`、`note`）——逐一回应用户提出的每个指标；
-  - `plots`：2~5 张精选交互 SVG 图表：
+  - `plots`：由 Agent 自主精选的交互 SVG 图表（一般 3～5 张，硬上限 ≤ 10 张）：
     - 仿真数据集绘图：`{"title": "...", "dataset": "stbSim.stb", "signals": ["db20(loopGain)"], "x_scale": "log", "hlines": [...], "vlines": [...]}`；
+    - 多工艺角 / PVT / 迭代直接叠加：`{"title": "PVT 五角环路增益对比", "runs": [{"run_id": "<tt>", "label": "TT"}, {"run_id": "<ss>", "label": "SS"}, {"run_id": "<ff>", "label": "FF"}], "dataset": "stbSim.stb", "signals": ["db20(loopGain)"], "x_scale": "log"}`；
     - 瞬态局部放大：`{"title": "阶跃上升沿建立细节", "dataset": "tranSim.tran.tran", "signals": ["vinp", "vout"], "x_min": 14e-9, "x_max": 22e-9}`；
-    - 自定义实测曲线（如噪声谱、多角叠加）：`{"title": "输入等效噪声谱 (TT)", "series": [{"name": "TT 噪声", "x": [...], "y": [...], "unit": "nV/√Hz"}], "x_label": "freq", "x_unit": "Hz", "x_scale": "log", "y_scale": "log"}`；
+    - 自定义实测曲线（如 FFT、MC 分布）：`{"title": "输入等效噪声谱 (TT)", "series": [{"name": "TT 噪声", "x": [...], "y": [...], "unit": "nV/√Hz"}], "x_label": "freq", "x_unit": "Hz", "x_scale": "log", "y_scale": "log"}`；
   - `iterations`：**设计迭代优化历程**（`version`、`title`、`run_id`、`bottleneck`、`changes`、`metrics`、`status`、`note`）；
   - `tables`：**工程明细表数组**（如器件尺寸表、MOS 直流工作点与饱和裕度表、TT/SS/FF 工艺角对比表、噪声积分表），每表格式 `{"title": "...", "subtitle": "...", "columns": [...], "rows": [...], "note": "..."}`；
   - `sections`（可选）：深度文字分析小节 `[{"title": "拓扑与折衷分析", "body": "...", "bullets": [...]}]`；

@@ -35,6 +35,7 @@ TRACE_PALETTE: tuple[str, ...] = (
 
 MAX_SVG_VERTICES = 420
 DEFAULT_QUERY_MAX_POINTS = 1200
+MAX_REPORT_PLOTS = 10
 
 _SI_PREFIX_BY_EXP: dict[int, str] = {
     -15: "f",
@@ -2648,9 +2649,9 @@ def _render_plot_specs_for_run(
 
         x_scale = str(spec.get("x_scale") or "auto").strip().lower()
         y_scale = str(spec.get("y_scale") or "linear").strip().lower()
-        hlines = spec.get("hlines") if isinstance(spec.get("hlines"), list) else None
-        vlines = spec.get("vlines") if isinstance(spec.get("vlines"), list) else None
-        annotations = spec.get("annotations") if isinstance(spec.get("annotations"), list) else None
+        hlines = spec.get("hlines") if isinstance(spec.get("hlines"), list) else (spec.get("ref_lines") if isinstance(spec.get("ref_lines"), list) else None)
+        vlines = spec.get("vlines") if isinstance(spec.get("vlines"), list) else (spec.get("v_lines") if isinstance(spec.get("v_lines"), list) else None)
+        annotations = spec.get("annotations") if isinstance(spec.get("annotations"), list) else (spec.get("markers") if isinstance(spec.get("markers"), list) else None)
 
         # Path A: Direct pre-computed series (for ASCII noise PSD, FFT, cross-corner overlays, etc.)
         direct_series = spec.get("series")
@@ -2714,6 +2715,123 @@ def _render_plot_specs_for_run(
                 "signals": sig_names,
                 "x_scale": x_scale,
                 "y_scale": y_scale,
+                "ok": True,
+            })
+            continue
+
+        # Path A2: Multi-run PVT / iteration overlay (queries each run and merges curves cleanly)
+        raw_runs_req = spec.get("runs")
+        if isinstance(raw_runs_req, list) and raw_runs_req:
+            raw_signals_req = spec.get("signals")
+            expr_list = [str(s).strip() for s in raw_signals_req if isinstance(s, str) and s.strip()] if isinstance(raw_signals_req, list) else []
+            plot_title = str(spec.get("title") or "多工艺角 / 迭代波形对比").strip()
+            caption = str(spec.get("caption") or "").strip()
+            req_ds = str(spec.get("dataset")).strip() if isinstance(spec.get("dataset"), str) and spec["dataset"].strip() else None
+            x_min = float(spec["x_min"]) if _is_finite_number(spec.get("x_min")) else None
+            x_max = float(spec["x_max"]) if _is_finite_number(spec.get("x_max")) else None
+            merged_series: list[dict] = []
+            x_label_multi = str(spec.get("x_label") or "").strip()
+            x_unit_multi = str(spec.get("x_unit") or "").strip()
+            y_unit_multi = _normalize_unit(spec.get("y_unit"))
+            run_labels_used: list[str] = []
+            multi_sig = len(expr_list) > 1
+            for r_idx, r_item in enumerate(raw_runs_req[:12]):
+                if isinstance(r_item, str) and r_item.strip():
+                    target_rid = r_item.strip()
+                    r_label = target_rid
+                    r_color = None
+                elif isinstance(r_item, dict) and str(r_item.get("run_id") or "").strip():
+                    target_rid = str(r_item["run_id"]).strip()
+                    r_label = str(r_item.get("label") or r_item.get("corner") or r_item.get("name") or target_rid).strip()
+                    r_color = r_item.get("color")
+                else:
+                    continue
+                if not expr_list:
+                    continue
+                try:
+                    r_wf_idx = wf_idx if (target_rid == run_id and wf_idx is not None) else manager.waveform_index(target_rid, allow_remote=False)
+                except DomainError:
+                    continue
+                ds_name, ds_meta = _resolve_dataset_for_plot(r_wf_idx, req_ds, expr_list)
+                if not ds_name:
+                    continue
+                ds_sigs = _extract_ds_signals(ds_meta) if isinstance(ds_meta, dict) else []
+                known_names = {s["name"] for s in ds_sigs}
+                sig_units = {s["name"]: s["unit"] for s in ds_sigs if s.get("unit")}
+                sweep_meta = _as_dict(ds_meta.get("sweep")) if isinstance(ds_meta, dict) else {}
+                try:
+                    parsed_exprs = [parse_signal_expression(expr, known_names or None) for expr in expr_list]
+                    raw_fetch: list[str] = []
+                    seen_raw: set[str] = set()
+                    for p in parsed_exprs:
+                        for rs in p["raw_signals"]:
+                            if rs not in seen_raw:
+                                seen_raw.add(rs)
+                                raw_fetch.append(rs)
+                    q = manager.waveform_query(
+                        target_rid,
+                        ds_name,
+                        raw_fetch,
+                        x_min=x_min,
+                        x_max=x_max,
+                        max_points=DEFAULT_QUERY_MAX_POINTS,
+                        allow_remote=False,
+                    )
+                    s_list = evaluate_query_expressions(q, parsed_exprs, signal_units=sig_units)
+                    q_sweep = _as_dict(q.get("sweep"))
+                    if not x_label_multi:
+                        x_label_multi = str(q_sweep.get("name") or sweep_meta.get("name") or "time")
+                    if not x_unit_multi:
+                        x_unit_multi = str(q_sweep.get("unit") or sweep_meta.get("unit") or ("s" if x_label_multi.lower() == "time" else ""))
+                    for s_obj in s_list:
+                        if s_obj.get("unit") and not y_unit_multi:
+                            y_unit_multi = s_obj["unit"]
+                        disp_name = f"{r_label} · {s_obj['name']}" if multi_sig else r_label
+                        entry = {**s_obj, "name": disp_name}
+                        if r_color and not multi_sig:
+                            entry["color"] = r_color
+                        merged_series.append(entry)
+                    run_labels_used.append(r_label)
+                except (DomainError, ValueError, KeyError, TypeError):
+                    continue
+            if not merged_series:
+                cards_html.append(
+                    f'<div class="plot-warn"><strong>{html.escape(plot_title)}</strong>：多任务/PVT 叠加未能提取到有效波形数据。</div>'
+                )
+                plot_manifest.append({"title": plot_title, "dataset": req_ds or "multi_run", "signals": expr_list, "ok": False, "error": "multi_run_empty"})
+                continue
+            if not caption:
+                caption = f"跨任务叠加: {', '.join(run_labels_used[:8])} · 点击图例开关曲线，悬停查看精确坐标"
+            cards_html.append(
+                render_waveform_svg(
+                    merged_series,
+                    title=plot_title,
+                    x_label=x_label_multi or "x",
+                    x_unit=x_unit_multi,
+                    y_unit=y_unit_multi,
+                    caption=caption,
+                    x_scale=x_scale,
+                    y_scale=y_scale,
+                    hlines=hlines,
+                    vlines=vlines,
+                    annotations=annotations,
+                )
+            )
+            ok_count += 1
+            for s in merged_series:
+                stats_records.append({
+                    "plot": plot_title,
+                    "dataset": req_ds or "multi_run",
+                    "signal": s["name"],
+                    "unit": s.get("unit") or y_unit_multi,
+                    "stats": s.get("stats") or {},
+                })
+            plot_manifest.append({
+                "title": plot_title,
+                "dataset": req_ds or "multi_run",
+                "signals": [s["name"] for s in merged_series],
+                "x_scale": "log" if (x_scale == "log" or (x_scale == "auto" and (x_label_multi.lower() in ("freq", "frequency") or x_unit_multi == "Hz"))) else "linear",
+                "y_unit": y_unit_multi,
                 "ok": True,
             })
             continue
@@ -2944,8 +3062,16 @@ def build_fast_run_report(
     errs, warns, notices, diag_items = _extract_diag_counts(rep)
     datasets = wf_idx.get("datasets") if isinstance(wf_idx, dict) and isinstance(wf_idx.get("datasets"), list) else []
 
-    # Plots: multi-domain auto-selection (up to 4 plots) if caller omitted plots
-    effective_plot_specs = auto_select_plot_specs(wf_idx, max_plots=4) if plots is None else list(plots)
+    # Plots: Agent decides freely (1..MAX_REPORT_PLOTS=10); auto-select up to 4 only when omitted
+    plot_cap_warning: str | None = None
+    if plots is None:
+        effective_plot_specs = auto_select_plot_specs(wf_idx, max_plots=4)
+    else:
+        raw_plots_list = [p for p in plots if isinstance(p, dict)]
+        if len(raw_plots_list) > MAX_REPORT_PLOTS:
+            plot_cap_warning = f"plots 超过上限 {MAX_REPORT_PLOTS} 张（收到 {len(raw_plots_list)} 张），已保留前 {MAX_REPORT_PLOTS} 张。"
+            raw_plots_list = raw_plots_list[:MAX_REPORT_PLOTS]
+        effective_plot_specs = raw_plots_list
     plot_cards_html, plot_stats, plot_count, plot_manifest = _render_plot_specs_for_run(
         manager, run_id, wf_idx, effective_plot_specs
     )
@@ -3200,6 +3326,8 @@ def build_fast_run_report(
 
     # Actionable self-check warnings so the agent can immediately inspect & refine if needed
     audit_warnings: list[str] = []
+    if plot_cap_warning:
+        audit_warnings.append(plot_cap_warning)
     failed_plots = [p for p in plot_manifest if not p.get("ok")]
     if failed_plots:
         audit_warnings.append(f"{len(failed_plots)} 张图表未能成功生成: " + ", ".join(str(p.get("title")) for p in failed_plots))
@@ -3400,6 +3528,7 @@ def build_fast_scope_report(
             break
 
     effective_scope_plots: list[dict] = []
+    scope_plot_cap_warning: str | None = None
     if plots is None:
         if default_plot_run_id is not None:
             for spec in auto_select_plot_specs(_get_wf_idx(default_plot_run_id), max_plots=3):
@@ -3408,13 +3537,17 @@ def build_fast_scope_report(
                 spec_copy["title"] = f"{spec_copy['title']} ({default_plot_run_id})"
                 effective_scope_plots.append(spec_copy)
     elif isinstance(plots, list):
-        effective_scope_plots = list(plots)
+        raw_scope_plots = [p for p in plots if isinstance(p, dict)]
+        if len(raw_scope_plots) > MAX_REPORT_PLOTS:
+            scope_plot_cap_warning = f"plots 超过上限 {MAX_REPORT_PLOTS} 张（收到 {len(raw_scope_plots)} 张），已保留前 {MAX_REPORT_PLOTS} 张。"
+            raw_scope_plots = raw_scope_plots[:MAX_REPORT_PLOTS]
+        effective_scope_plots = raw_scope_plots
 
     for spec in effective_scope_plots:
         if not isinstance(spec, dict):
             continue
-        # Allow direct series plots without requiring a run_id
-        if isinstance(spec.get("series"), list) and spec["series"]:
+        # Allow direct series or multi-run PVT overlay plots without requiring a single run_id
+        if (isinstance(spec.get("series"), list) and spec["series"]) or (isinstance(spec.get("runs"), list) and spec["runs"]):
             cards, _, ok_c, mf = _render_plot_specs_for_run(manager, default_plot_run_id or "", None, [spec])
             plot_cards_all.extend(cards)
             plot_manifest_all.extend(mf)
@@ -3558,6 +3691,8 @@ def build_fast_scope_report(
         md_lines.extend(["", "## 工程备注", notes_md])
 
     audit_warnings: list[str] = []
+    if scope_plot_cap_warning:
+        audit_warnings.append(scope_plot_cap_warning)
     failed_plots = [p for p in plot_manifest_all if not p.get("ok")]
     if failed_plots:
         audit_warnings.append(f"{len(failed_plots)} 张图表未能成功生成: " + ", ".join(str(p.get("title")) for p in failed_plots))
