@@ -187,7 +187,15 @@ class LocalLibraryWorkflow:
         return src or next((v.get("entry") for v in ordered if v.get("entry") in paths), None)
 
     def capability(self) -> dict:
-        return {"schema": SCHEMA, "available": True, "workspace_dir": str(self.root), "managed": self.managed, "operations": sorted(READ_OPERATIONS | EXECUTE_OPERATIONS)}
+        return {
+            "schema": SCHEMA,
+            "available": True,
+            "workspace_dir": str(self.root),
+            "managed": self.managed,
+            "operations": sorted(READ_OPERATIONS | EXECUTE_OPERATIONS),
+            "read_operations": sorted(READ_OPERATIONS),
+            "execute_operations": sorted(EXECUTE_OPERATIONS),
+        }
 
     def catalog(self) -> dict:
         with self._lock:

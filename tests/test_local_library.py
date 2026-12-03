@@ -48,6 +48,10 @@ class LocalLibraryUnitTests(unittest.TestCase):
         cap = self.wf.read("capability", {})
         self.assertTrue(cap["available"])
         self.assertIn("create_view", cap["operations"])
+        for op in ("create_library", "create_cell", "clone_cell", "create_view"):
+            self.assertIn(op, cap["execute_operations"])
+        for op in ("catalog", "read_file"):
+            self.assertIn(op, cap["read_operations"])
 
         # 1. Create library
         lib_args = {"library_id": "analog", "name": "Analog Blocks", "description": "Custom circuits", "base_commit": self.head}
