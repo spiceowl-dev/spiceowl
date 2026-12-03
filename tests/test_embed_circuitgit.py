@@ -40,14 +40,14 @@ class CircuitGitEmbedServerTests(unittest.TestCase):
 
     def test_explicit_frame_ancestors_allows_only_configured_origins_and_keeps_popups_locked(self):
         server, base = self._start(
-            allowed_origins={"https://chipdock-dev.github.io", "http://127.0.0.1:8766"},
-            frame_ancestors=["https://chipdock-dev.github.io", "http://127.0.0.1:8766", "javascript:bad"],
+            allowed_origins={"https://ainalog-dev.github.io", "http://127.0.0.1:8766"},
+            frame_ancestors=["https://ainalog-dev.github.io", "http://127.0.0.1:8766", "javascript:bad"],
         )
         # Main SPA allows only validated frame-ancestors.
         with urlopen(f"{base}/", timeout=5) as resp:
             self.assertEqual(resp.status, 200)
             csp = resp.headers.get("Content-Security-Policy", "")
-            self.assertIn("frame-ancestors 'self' http://127.0.0.1:8766 https://chipdock-dev.github.io", csp)
+            self.assertIn("frame-ancestors 'self' http://127.0.0.1:8766 https://ainalog-dev.github.io", csp)
             self.assertNotIn("javascript:bad", csp)
 
         # /health advertises embed + ssh_setup capabilities.

@@ -485,7 +485,7 @@ class TestSshSetupUiAndServerRoutes(unittest.TestCase):
             self.assertIn("default-src 'none'", csp)
 
             html = ssh_setup_html(
-                "https://chipdock-dev.github.io",
+                "https://ainalog-dev.github.io",
                 "req-1",
                 "csrf-1",
                 state,

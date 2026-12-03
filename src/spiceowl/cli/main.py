@@ -1265,8 +1265,10 @@ def main(argv=None):
                     from spiceowl.web.server import DEFAULT_WEB_ORIGINS
                     extra_origins = set(DEFAULT_WEB_ORIGINS) | set(args.allowed_origin)
                 frame_ancestors = list(args.frame_ancestor or ())
-                if args.headless and "https://chipdock-dev.github.io" not in frame_ancestors:
-                    frame_ancestors.append("https://chipdock-dev.github.io")
+                if args.headless:
+                    for default_ancestor in ("https://ainalog-dev.github.io", "https://chipdock-dev.github.io"):
+                        if default_ancestor not in frame_ancestors:
+                            frame_ancestors.append(default_ancestor)
                 server_kwargs = dict(
                     live_client_config=args.live_client_config,
                     codex_executable=args.codex_executable,

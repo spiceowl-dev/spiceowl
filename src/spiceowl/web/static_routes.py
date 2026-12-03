@@ -19,7 +19,7 @@ APP_SCRIPT_MODULES = (
     "app.js",
 )
 
-DEFAULT_WEB_ORIGINS = frozenset({"https://spiceowl-dev.github.io", "https://chipdock-dev.github.io"})
+DEFAULT_WEB_ORIGINS = frozenset({"https://spiceowl-dev.github.io", "https://ainalog-dev.github.io", "https://chipdock-dev.github.io"})
 CONNECTOR_CAPABILITIES = {
     "ssh_setup": True,
     "ssh_import": True,

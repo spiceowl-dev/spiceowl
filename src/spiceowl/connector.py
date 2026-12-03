@@ -528,6 +528,8 @@ def start_connector_background(
         str(int(target_port)),
         "--headless",
         "--frame-ancestor",
+        "https://ainalog-dev.github.io",
+        "--frame-ancestor",
         "https://chipdock-dev.github.io",
     ]
     if enable_direct_exec:

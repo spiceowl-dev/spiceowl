@@ -207,7 +207,7 @@ try {
   await page.goto(origin + '/#agents', {waitUntil: 'networkidle'});
   await page.locator('[data-agent-channel="circuitgit"]').waitFor();
   const channel = page.locator('[data-agent-channel="circuitgit"]');
-  assert.equal(await channel.locator('a').getAttribute('href'), 'https://chipdock-dev.github.io/ChipDock/');
+  assert.equal(await channel.locator('a').getAttribute('href'), 'https://ainalog-dev.github.io/AInalog/');
   assert.match(await channel.innerText(), /not checked/i);
   assert.equal(await page.locator('#native-question-form, [data-action="native-probe"]').count(), 0);
   assert.equal(await page.locator('[data-action="native-select"]').count(), 4, 'History remains visible without registered profiles');
@@ -323,7 +323,7 @@ try {
   await publicPage.goto(origin + '/#agents');
   await publicPage.locator('[data-public-demo-info="agents"]').waitFor();
   assert.equal(await publicPage.locator('[data-public-demo-info="agents"] a[target="_blank"]').getAttribute('href'),
-    'https://chipdock-dev.github.io/ChipDock/');
+    'https://ainalog-dev.github.io/AInalog/');
   assert.equal(await publicPage.locator('#native-question-form, [data-action="native-probe"]').count(), 0);
   assert.equal(requests.slice(publicStart).some(item => item.path.startsWith('/api/')), false);
   await publicContext.close();
