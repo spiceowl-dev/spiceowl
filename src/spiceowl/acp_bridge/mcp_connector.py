@@ -190,9 +190,13 @@ def dispatch_streamable_mcp_request(
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": "spiceowl", "version": __version__},
                 "instructions": (
-                    "SpiceOwl local EDA simulation MCP server. "
-                    "Use `spiceowl_open_ui` whenever the user asks to view the SpiceOwl browser workbench, "
-                    "waveforms, or reports (or inside IDE preview panes). "
+                    "SpiceOwl + ChipDock local EDA design and simulation MCP server. "
+                    "Call `spiceowl_direct_read(operation='skills')` to discover built-in workflow skills "
+                    "(`chipdock-window-orchestration`, `chipdock-workbench-ops`, `chipdock-rnl-design`, "
+                    "`spiceowl-sim-submit`, `spiceowl-sim-report-fast`). "
+                    "Use `chipdock_workbench` to orchestrate browser panels, create/edit RNL schematics, "
+                    "sync design variables, open waveforms, and toggle DC annotations in real time; "
+                    "use `spiceowl_open_ui` when the user asks to view the SpiceOwl browser workbench or reports. "
                     "Read-only & UI sync tools execute immediately; remote simulation submits require "
                     "SpiceOwl permission mode `supervised` or `full_access`."
                 ),

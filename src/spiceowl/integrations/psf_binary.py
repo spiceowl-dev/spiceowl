@@ -30,7 +30,7 @@ import struct
 
 try:
     from spiceowl.domain.common import DomainError
-    from spiceowl.integrations.spectre_results import PsfError, parse_psf_ascii
+    from spiceowl.integrations.spectre_results import PsfError, parse_psf_analysis, parse_psf_ascii
 except ImportError:  # pragma: no cover - standalone remote Linux execution fallback
     class DomainError(Exception):
         def __init__(self, message, code="invalid_input"):
@@ -44,6 +44,9 @@ except ImportError:  # pragma: no cover - standalone remote Linux execution fall
     def parse_psf_ascii(_text):
         raise PsfError("Remote standalone fallback supports PSF Binary and PSFXL directly; collect PSF ASCII locally.", "psf_unsupported")
 
+    def parse_psf_analysis(_text, *, analysis_kind, analysis_name=None):
+        raise PsfError("Remote standalone fallback supports PSF Binary and PSFXL directly; collect PSF ASCII locally.", "psf_unsupported")
+
 # ---------------------------------------------------------------------------
 # Constants & safety bounds
 # ---------------------------------------------------------------------------
@@ -52,15 +55,18 @@ SCHEMA_INDEX = "spiceowl.waveform-index.v1"
 SCHEMA_QUERY = "spiceowl.waveform-query.v1"
 SCHEMA_CYCLES = "spiceowl.waveform-cycles.v1"
 
-PSF_BIN_MAGIC = 0x00000400  # 1024, big-endian uint32 at EOF
+PSF_BIN_MAGIC = 0x00000400  # 1024, big-endian uint32 at EOF (classic/synthetic)
+PSF_BIN_CLARISSA = b"Clarissa"  # Cadence Spectre PSF Binary trailer magic
 _SEC_HEADER = 0
 _SEC_TYPE = 1
 _SEC_SWEEP = 2
 _SEC_TRACE = 3
 _SEC_VALUE = 4
 
+_REC_END = 15
 _REC_TYPE_DEF = 16
 _REC_GROUP = 17
+_REC_STRUCT_END = 18
 _REC_WINDOW = 20
 _REC_SECTION = 21
 _REC_INDEX = 22
@@ -145,21 +151,31 @@ def detect_waveform_format(path: str | Path) -> str:
     if size < 8:
         return "unknown"
     name_lower = p.name.lower()
+    if name_lower == "logfile":
+        return "unknown"
     if name_lower.endswith(".psfxl") or (p.parent / (p.name + ".dat")).is_file():
         with p.open("rb") as f:
             head = f.read(256)
         if head.startswith(b"PSFXL") or b"PSFXL" in head[:128] or b"spiceowl.psfxl-bundle.v1" in head:
             return "psfxl"
     with p.open("rb") as f:
-        f.seek(size - 4)
-        tail = f.read(4)
-        if len(tail) == 4 and _be_u32(tail, 0) == PSF_BIN_MAGIC:
-            return "psfbin"
+        if size >= 12:
+            f.seek(size - 12)
+            tail12 = f.read(12)
+            if len(tail12) == 12 and tail12[:8] == PSF_BIN_CLARISSA:
+                return "psfbin"
+            if len(tail12) == 12 and _be_u32(tail12, 8) == PSF_BIN_MAGIC:
+                return "psfbin"
+        else:
+            f.seek(size - 4)
+            tail = f.read(4)
+            if len(tail) == 4 and _be_u32(tail, 0) == PSF_BIN_MAGIC:
+                return "psfbin"
         f.seek(0)
         head = f.read(4096)
     if b"\x00" not in head:
         text = head.decode("utf-8", errors="ignore")
-        if "HEADER" in text and ("TYPE" in text or "SWEEP" in text or "VALUE" in text):
+        if "HEADER" in text and "Log Generator" not in text and ("TYPE" in text or "SWEEP" in text or "VALUE" in text):
             return "psfascii"
     return "unknown"
 
@@ -373,7 +389,13 @@ def write_psfxl_bundle(
 # ---------------------------------------------------------------------------
 
 class _PsfBinaryReader:
-    """Zero-copy/streaming reader for big-endian Cadence PSF Binary files."""
+    """Zero-copy/streaming reader for big-endian Cadence PSF Binary files.
+
+    Supports both classic/synthetic ``0x00000400`` trailers and real Cadence
+    Spectre ``Clarissa`` trailers across swept (windowed and non-windowed,
+    real and complex) and non-swept operating-point (``dcOp`` / ``dcOpInfo``)
+    datasets.
+    """
 
     def __init__(self, path: Path):
         self.path = path
@@ -384,7 +406,12 @@ class _PsfBinaryReader:
         self.traces: list[dict] = []
         self.trace_by_name: dict[str, dict] = {}
         self.sections: dict[int, tuple[int, int]] = {}  # sec_id -> (body_start, body_end)
+        self._is_clarissa: bool = False
+        self._non_swept: bool = False
+        self._scalar_values: dict[str, float | complex] = {}
         self._windowed: bool = False
+        self._clarissa_windowed: bool = False
+        self._clarissa_window_size: int = 4096
         self._windows: list[tuple[int, int, int, float, float]] = []  # (data_off, count, sample_start, x_min, x_max)
         self._frame_size: int = 0
         self._value_body_start: int = 0
@@ -418,19 +445,181 @@ class _PsfBinaryReader:
                 break
         return props, off
 
+    def _parse_type_body(self, buf: bytes, off: int, end: int, *, depth: int = 0) -> tuple[dict, int]:
+        if depth > 4:
+            raise PsfError("Nested PSF binary struct exceeds supported depth.", "psf_unsupported")
+        if off + 8 > end:
+            raise PsfError("Truncated PSF TYPE record.", "psf_parse")
+        _arr_type, dtype = struct.unpack_from(">II", buf, off)
+        off += 8
+        fields: list[tuple[str, dict]] = []
+        if dtype == _DTYPE_STRUCT:
+            while off + 4 <= end:
+                ftag = _be_u32(buf, off)
+                if ftag == _REC_STRUCT_END:
+                    off += 4
+                    break
+                if ftag == _REC_TYPE_DEF:
+                    _frid = _be_u32(buf, off + 4)
+                    fname, off = _read_psf_str(buf, off + 8)
+                    fdesc, off = self._parse_type_body(buf, off, end, depth=depth + 1)
+                    fields.append((fname, fdesc))
+                else:
+                    raise PsfError(f"Unsupported PSF struct field tag {ftag}.", "psf_unsupported")
+        props, off = self._read_props(buf, off, end)
+        kind = {
+            _DTYPE_FLOAT64: "real",
+            _DTYPE_COMPLEX128: "complex",
+            _DTYPE_INT32: "integer",
+            _DTYPE_INT8: "integer",
+            _DTYPE_STR: "string",
+            _DTYPE_STRUCT: "struct",
+        }.get(dtype, "unknown")
+        return {"dtype": dtype, "kind": kind, "fields": fields, "properties": props}, off
+
+    def _read_typed_value(self, buf: bytes, off: int, end: int, tdef: dict):
+        dtype = tdef["dtype"]
+        if dtype == _DTYPE_STRUCT:
+            out: dict = {}
+            for fname, fdesc in tdef.get("fields") or []:
+                out[fname], off = self._read_typed_value(buf, off, end, fdesc)
+            return out, off
+        if dtype == _DTYPE_FLOAT64:
+            if off + 8 > end:
+                raise PsfError("Truncated PSF float64 value.", "psf_parse")
+            return _be_f64(buf, off), off + 8
+        if dtype == _DTYPE_COMPLEX128:
+            if off + 16 > end:
+                raise PsfError("Truncated PSF complex128 value.", "psf_parse")
+            re_v, im_v = struct.unpack_from(">dd", buf, off)
+            return complex(re_v, im_v), off + 16
+        if dtype in (_DTYPE_INT8, _DTYPE_INT32):
+            if off + 4 > end:
+                raise PsfError("Truncated PSF integer value.", "psf_parse")
+            return float(_be_i32(buf, off)), off + 4
+        if dtype == _DTYPE_STR:
+            return _read_psf_str(buf, off)
+        raise PsfError(f"Unsupported PSF binary scalar dtype {dtype}.", "psf_unsupported")
+
+    def _inferred_analysis(self) -> str:
+        raw = str(self.header.get("analysis type") or self.header.get("analysis") or "").strip().lower()
+        if self._non_swept:
+            return "dc_op"
+        if raw in ("tran", "ac", "dc", "noise", "stb", "xf", "sp", "pss"):
+            return raw
+        if raw in ("info", "dcop", "dc_op", "op"):
+            return "dc_op"
+        sname = str(self.sweep.get("name") or "").lower()
+        if "freq" in sname:
+            return "ac"
+        if "time" in sname:
+            return "tran"
+        return raw or "tran"
+
+    def _parse_non_swept_values(self, buf: bytes, sec_start_abs: int) -> None:
+        off, end = 0, len(buf)
+        if end >= 8 and _be_u32(buf, 0) == _REC_INDEX:
+            idx_end = _be_u32(buf, 4)
+            rel_end = idx_end - sec_start_abs
+            if 8 <= rel_end <= end:
+                off, end = 8, rel_end
+        self._non_swept = True
+        self._scalar_values = {}
+        self.traces = []
+        self.trace_by_name = {}
+        while off + 4 <= end:
+            tag = _be_u32(buf, off)
+            if tag in (_REC_END, _REC_INDEX):
+                break
+            if tag != _REC_TYPE_DEF:
+                raise PsfError(f"Unsupported non-swept PSF VALUE tag {tag}.", "psf_unsupported")
+            rec_id = _be_u32(buf, off + 4)
+            name, off = _read_psf_str(buf, off + 8)
+            if off + 4 > end:
+                raise PsfError("Truncated non-swept PSF VALUE record.", "psf_parse")
+            type_id = _be_u32(buf, off)
+            off += 4
+            tdef = self.types.get(type_id)
+            if not tdef:
+                raise PsfError(f"Undeclared PSF type id {type_id} in VALUE section.", "psf_parse")
+            val, off = self._read_typed_value(buf, off, end, tdef)
+            props, off = self._read_props(buf, off, end)
+            if tdef["kind"] == "struct" and isinstance(val, dict):
+                for fname, fdesc in tdef.get("fields") or []:
+                    fval = val.get(fname)
+                    if isinstance(fval, (int, float)) and math.isfinite(float(fval)):
+                        sig_name = f"{name}:{fname}"
+                        if sig_name in self.trace_by_name:
+                            continue
+                        unit = fdesc.get("properties", {}).get("units")
+                        entry = {
+                            "id": rec_id,
+                            "name": sig_name,
+                            "type_id": type_id,
+                            "kind": "real" if fdesc["kind"] != "integer" else "integer",
+                            "unit": unit,
+                            "properties": fdesc.get("properties") or {},
+                        }
+                        self.traces.append(entry)
+                        self.trace_by_name[sig_name] = entry
+                        self._scalar_values[sig_name] = float(fval)
+            elif isinstance(val, (int, float, complex)):
+                if isinstance(val, complex) or math.isfinite(float(val)):
+                    unit = props.get("units") or tdef.get("properties", {}).get("units")
+                    entry = {
+                        "id": rec_id,
+                        "name": name,
+                        "type_id": type_id,
+                        "kind": "complex" if isinstance(val, complex) else "real",
+                        "unit": unit,
+                        "properties": props,
+                    }
+                    self.traces.append(entry)
+                    self.trace_by_name[name] = entry
+                    self._scalar_values[name] = val if isinstance(val, complex) else float(val)
+        self.sweep = {
+            "id": 0,
+            "name": str(self.header.get("analysis name") or "dcOp"),
+            "type_id": 0,
+            "kind": "real",
+            "unit": "",
+            "properties": {},
+        }
+        self._sample_count = 1 if self.traces else 0
+        self._x_min = 0.0 if self._sample_count else None
+        self._x_max = 0.0 if self._sample_count else None
+
     def _parse_metadata(self) -> None:
         if self.size < 16:
             raise PsfError("PSF binary file is too small.", "psf_parse")
         with self.path.open("rb") as f:
-            f.seek(self.size - 8)
-            data_size, magic = struct.unpack(">II", f.read(8))
-            if magic != PSF_BIN_MAGIC or data_size > self.size - 8 or data_size < 8:
-                raise PsfError("Invalid PSF binary magic or TOC size.", "psf_parse")
-            toc_bytes = self.size - 8 - data_size
-            if toc_bytes <= 0 or toc_bytes % 8 != 0 or toc_bytes > 4096:
-                raise PsfError("Invalid PSF binary TOC table.", "psf_parse")
-            f.seek(data_size)
-            toc_raw = f.read(toc_bytes)
+            f.seek(self.size - 12)
+            tail12 = f.read(12)
+            if tail12[:8] == PSF_BIN_CLARISSA:
+                self._is_clarissa = True
+                data_size = _be_u32(tail12, 8)
+                toc_end = self.size - 12
+                if data_size > toc_end or data_size < 8:
+                    raise PsfError("Invalid Clarissa PSF binary TOC size.", "psf_parse")
+                toc_bytes = toc_end - data_size
+                if toc_bytes <= 0 or toc_bytes > 4096:
+                    raise PsfError("Invalid Clarissa PSF binary TOC table.", "psf_parse")
+                f.seek(data_size)
+                toc_raw = f.read(toc_bytes)
+                if len(toc_raw) % 8 == 4 and _be_u32(toc_raw, 0) == _REC_END:
+                    toc_raw = toc_raw[4:]
+                if len(toc_raw) == 0 or len(toc_raw) % 8 != 0:
+                    raise PsfError("Invalid Clarissa PSF binary TOC alignment.", "psf_parse")
+            else:
+                data_size, magic = struct.unpack_from(">II", tail12, 4)
+                if magic != PSF_BIN_MAGIC or data_size > self.size - 8 or data_size < 8:
+                    raise PsfError("Invalid PSF binary magic or TOC size.", "psf_parse")
+                toc_bytes = self.size - 8 - data_size
+                if toc_bytes <= 0 or toc_bytes % 8 != 0 or toc_bytes > 4096:
+                    raise PsfError("Invalid PSF binary TOC table.", "psf_parse")
+                f.seek(data_size)
+                toc_raw = f.read(toc_bytes)
+
             for i in range(0, len(toc_raw), 8):
                 sec_id, sec_off = struct.unpack_from(">II", toc_raw, i)
                 if sec_off + 8 > data_size:
@@ -450,16 +639,23 @@ class _PsfBinaryReader:
                     raise PsfError("PSF binary metadata section exceeds 8 MiB budget.", "psf_limit")
                 f.seek(start)
                 buf = f.read(end - start)
-                self._parse_section_buf(sec_id, buf)
+                self._parse_section_buf(sec_id, buf, start)
 
-            if _SEC_VALUE not in self.sections or not self.sweep:
-                raise PsfError("PSF binary is missing SWEEP or VALUE section.", "psf_parse")
+            if _SEC_VALUE not in self.sections:
+                raise PsfError("PSF binary is missing VALUE section.", "psf_parse")
 
             v_start, v_end = self.sections[_SEC_VALUE]
             self._value_body_start = v_start
             self._value_body_end = v_end
             if v_end <= v_start:
                 self._sample_count = 0
+                return
+
+            if not self.sweep:
+                if v_end - v_start > 16 * 1024 * 1024:
+                    raise PsfError("Non-swept PSF VALUE section exceeds 16 MiB budget.", "psf_limit")
+                f.seek(v_start)
+                self._parse_non_swept_values(f.read(v_end - v_start), v_start)
                 return
 
             # Compute trace offsets within a non-windowed frame & inspect VALUE format
@@ -475,12 +671,27 @@ class _PsfBinaryReader:
 
             f.seek(v_start)
             first_tag = _be_u32(f.read(4), 0)
-            if first_tag == _REC_WINDOW:
+            has_clarissa_window = (
+                self._is_clarissa
+                and (first_tag == _REC_WINDOW or int(self.header.get("PSF window size") or 0) > 0)
+            )
+            if has_clarissa_window:
+                self._windowed = True
+                self._clarissa_windowed = True
+                self._clarissa_window_size = max(512, int(self.header.get("PSF window size") or 4096))
+                self._scan_clarissa_windows(f, v_start, v_end)
+            elif first_tag == _REC_WINDOW:
                 self._windowed = True
                 self._scan_windows(f, v_start, v_end)
             elif first_tag == _REC_TYPE_DEF:
                 self._windowed = False
-                v_len = v_end - v_start
+                eff_end = v_end
+                if eff_end - v_start >= 4:
+                    f.seek(eff_end - 4)
+                    if _be_u32(f.read(4), 0) == _REC_END:
+                        eff_end -= 4
+                self._value_body_end = eff_end
+                v_len = eff_end - v_start
                 if self._frame_size <= 0 or v_len % self._frame_size != 0:
                     raise PsfError("Non-uniform PSF binary VALUE frame size.", "psf_unsupported")
                 self._sample_count = v_len // self._frame_size
@@ -490,47 +701,39 @@ class _PsfBinaryReader:
             else:
                 raise PsfError(f"Unsupported PSF binary VALUE record tag: {first_tag}.", "psf_unsupported")
 
-    def _parse_section_buf(self, sec_id: int, buf: bytes) -> None:
+    def _parse_section_buf(self, sec_id: int, buf: bytes, sec_start_abs: int = 0) -> None:
         off, end = 0, len(buf)
         if sec_id == _SEC_HEADER:
             self.header, _ = self._read_props(buf, off, end)
             return
+        if end >= 8 and _be_u32(buf, 0) == _REC_INDEX and sec_start_abs > 0:
+            idx_end = _be_u32(buf, 4)
+            rel_end = idx_end - sec_start_abs
+            if 8 <= rel_end <= end:
+                off, end = 8, rel_end
         while off + 4 <= end:
             tag = _be_u32(buf, off)
-            if tag == _REC_INDEX:
-                # Skip index section table if present
+            if tag in (_REC_INDEX, _REC_END):
                 break
             if tag == _REC_TYPE_DEF:
                 rec_id = _be_u32(buf, off + 4)
                 name, off = _read_psf_str(buf, off + 8)
                 if sec_id == _SEC_TYPE:
-                    if off + 8 > end:
-                        raise PsfError("Truncated PSF TYPE record.", "psf_parse")
-                    _arr_type, dtype = struct.unpack_from(">II", buf, off)
-                    off += 8
-                    props, off = self._read_props(buf, off, end)
-                    kind = {
-                        _DTYPE_FLOAT64: "real",
-                        _DTYPE_COMPLEX128: "complex",
-                        _DTYPE_INT32: "integer",
-                        _DTYPE_INT8: "integer",
-                        _DTYPE_STR: "string",
-                        _DTYPE_STRUCT: "struct",
-                    }.get(dtype, "unknown")
-                    self.types[rec_id] = {"id": rec_id, "name": name, "dtype": dtype, "kind": kind, "properties": props}
+                    tdef, off = self._parse_type_body(buf, off, end)
+                    self.types[rec_id] = {"id": rec_id, "name": name, **tdef}
                 elif sec_id == _SEC_SWEEP:
                     if off + 4 > end:
                         raise PsfError("Truncated PSF SWEEP record.", "psf_parse")
                     type_id = _be_u32(buf, off)
                     off += 4
                     props, off = self._read_props(buf, off, end)
-                    tdef = self.types.get(type_id, {"kind": "real"})
+                    tdef = self.types.get(type_id, {"kind": "real", "properties": {}})
                     self.sweep = {
                         "id": rec_id,
                         "name": name,
                         "type_id": type_id,
                         "kind": tdef["kind"],
-                        "unit": props.get("units"),
+                        "unit": props.get("units") or tdef.get("properties", {}).get("units"),
                         "properties": props,
                     }
                 elif sec_id == _SEC_TRACE:
@@ -539,19 +742,99 @@ class _PsfBinaryReader:
                     type_id = _be_u32(buf, off)
                     off += 4
                     props, off = self._read_props(buf, off, end)
-                    tdef = self.types.get(type_id, {"kind": "real"})
+                    tdef = self.types.get(type_id, {"kind": "real", "properties": {}})
                     entry = {
                         "id": rec_id,
                         "name": name,
                         "type_id": type_id,
                         "kind": tdef["kind"],
-                        "unit": props.get("units"),
+                        "unit": props.get("units") or tdef.get("properties", {}).get("units"),
                         "properties": props,
                     }
                     self.traces.append(entry)
                     self.trace_by_name[name] = entry
+            elif tag == _REC_GROUP and sec_id == _SEC_TRACE:
+                _grp_id = _be_u32(buf, off + 4)
+                _grp_name, off = _read_psf_str(buf, off + 8)
+                if off + 4 > end:
+                    raise PsfError("Truncated PSF TRACE group count.", "psf_parse")
+                count = _be_u32(buf, off)
+                off += 4
+                for _ in range(count):
+                    if off + 8 > end or _be_u32(buf, off) != _REC_TYPE_DEF:
+                        raise PsfError("Malformed PSF TRACE group member.", "psf_parse")
+                    m_id = _be_u32(buf, off + 4)
+                    m_name, off = _read_psf_str(buf, off + 8)
+                    if off + 4 > end:
+                        raise PsfError("Truncated PSF TRACE group member type.", "psf_parse")
+                    m_tid = _be_u32(buf, off)
+                    off += 4
+                    m_props, off = self._read_props(buf, off, end)
+                    tdef = self.types.get(m_tid, {"kind": "real", "properties": {}})
+                    entry = {
+                        "id": m_id,
+                        "name": m_name,
+                        "type_id": m_tid,
+                        "kind": tdef["kind"],
+                        "unit": m_props.get("units") or tdef.get("properties", {}).get("units"),
+                        "properties": m_props,
+                    }
+                    self.traces.append(entry)
+                    self.trace_by_name[m_name] = entry
+            elif sec_id == _SEC_SWEEP and self.sweep and end - off <= 8:
+                # Cadence Spectre appends a small sweep trailer word after the sweep declaration.
+                break
             else:
                 raise PsfError(f"Unsupported PSF binary record tag {tag} in section {sec_id}.", "psf_unsupported")
+
+    def _scan_clarissa_windows(self, f, v_start: int, v_end: int) -> None:
+        pos = v_start
+        win_size = self._clarissa_window_size
+        # Each Clarissa window allocates win_size for sweep + slot_bytes per trace.
+        slot_offsets: list[int] = []
+        acc = win_size
+        for tr in self.traces:
+            slot_offsets.append(acc)
+            acc += win_size * (2 if tr["kind"] == "complex" else 1)
+        block_bytes = acc
+        self._clarissa_slot_offsets = slot_offsets
+
+        sample_cursor = 0
+        while pos + 4 <= v_end:
+            f.seek(pos)
+            tag = _be_u32(f.read(4), 0)
+            if tag == _REC_END:
+                break
+            if tag == _REC_WINDOW:
+                if pos + 8 > v_end:
+                    raise PsfError("Truncated Clarissa zero-pad record.", "psf_parse")
+                pad_len = _be_u32(f.read(4), 0)
+                pos += 8 + pad_len
+                continue
+            if tag != _REC_TYPE_DEF or pos + block_bytes > v_end:
+                raise PsfError("Corrupt Clarissa windowed PSF binary block.", "psf_parse")
+            word = _be_u32(f.read(4), 0)
+            cnt = word & 0xFFFF
+            if cnt == 0:
+                cnt = (word >> 16) & 0xFFFF
+            max_pts = (win_size - 8) // 8
+            if cnt <= 0 or cnt > max_pts + 1:
+                raise PsfError(f"Invalid Clarissa window sample count {cnt}.", "psf_parse")
+            data_off = pos + 8
+            f.seek(data_off)
+            x_first = struct.unpack(">d", f.read(8))[0]
+            if cnt > 1:
+                f.seek(data_off + (cnt - 1) * 8)
+                x_last = struct.unpack(">d", f.read(8))[0]
+            else:
+                x_last = x_first
+            self._windows.append((data_off, cnt, sample_cursor, x_first, x_last))
+            sample_cursor += cnt
+            pos += block_bytes
+        self._sample_count = sample_cursor
+        if self._windows:
+            self._x_min = self._windows[0][3]
+            self._x_max = self._windows[-1][4]
 
     def _scan_windows(self, f, v_start: int, v_end: int) -> None:
         pos = v_start
@@ -597,6 +880,7 @@ class _PsfBinaryReader:
         return {
             "name": self.path.name,
             "format": "psfbin",
+            "analysis": self._inferred_analysis(),
             "windowed": self._windowed,
             "parser_backend": "spiceowl.psf_binary.native",
             "bytes": size,
@@ -631,10 +915,15 @@ class _PsfBinaryReader:
         if self._sample_count == 0:
             return
 
+        if self._non_swept:
+            if (x_min is not None and 0.0 < x_min) or (x_max is not None and 0.0 > x_max):
+                return
+            yield [0.0], {tr["name"]: [self._scalar_values[tr["name"]]] for tr in selected}
+            return
+
         with self.path.open("rb") as f:
             if self._windowed:
                 # Precompute per-trace byte offset multiplier inside each window
-                # Window layout: sweep[cnt]*8, then for each trace: cnt * (16 if complex else 8)
                 prefix_units = []
                 acc = 8  # sweep takes 8 bytes per sample
                 for tr in self.traces:
@@ -660,7 +949,10 @@ class _PsfBinaryReader:
                     xs_sub = xs[i0:i1]
                     cols: dict[str, list] = {}
                     for tr in selected:
-                        t_off = data_off + prefix_units[tr["index"]] * cnt + i0 * tr["value_bytes"]
+                        if self._clarissa_windowed:
+                            t_off = data_off + self._clarissa_slot_offsets[tr["index"]] + i0 * tr["value_bytes"]
+                        else:
+                            t_off = data_off + prefix_units[tr["index"]] * cnt + i0 * tr["value_bytes"]
                         f.seek(t_off)
                         if tr["kind"] == "complex":
                             raw_vals = struct.unpack(f">{2 * n_sub}d", f.read(n_sub * 16))
@@ -700,6 +992,10 @@ class _PsfBinaryReader:
     def count_in_range(self, *, x_min: float | None = None, x_max: float | None = None) -> int:
         if self._sample_count == 0:
             return 0
+        if self._non_swept:
+            if (x_min is not None and 0.0 < x_min) or (x_max is not None and 0.0 > x_max):
+                return 0
+            return 1
         if x_min is None and x_max is None:
             return self._sample_count
         with self.path.open("rb") as f:
@@ -824,36 +1120,109 @@ class _PsfxlReader:
 
 
 class _PsfAsciiReader:
-    """Adapter presenting PSF ASCII files through the same streaming interface."""
+    """Adapter presenting PSF ASCII files (TRAN, AC, DC, dcOp, dcOpInfo) uniformly."""
+
+    _ANALYSIS_TYPE_RE = re.compile(r'"analysis type"\s+"([^"]+)"')
 
     def __init__(self, path: Path):
         self.path = path
-        self.parsed = parse_psf_ascii(path.read_text(encoding="utf-8", errors="replace"))
-        self.values = self.parsed["values"]
-        self.units = self.parsed.get("units") or {}
-        self.xs = self.values["time"]
-        self.signal_names = [name for name in self.values if name != "time"]
+        text = path.read_text(encoding="utf-8", errors="replace")
+        head_match = self._ANALYSIS_TYPE_RE.search(text[:4096])
+        native_type = (head_match.group(1).strip().lower() if head_match else "")
+        self.values: dict[str, list] = {}
+        self.units: dict[str, str | None] = {}
+        self.kinds: dict[str, str] = {}
+        self.xs: list[float] = []
+        self.sweep_name: str = "time"
+        self.sweep_unit: str | None = "s"
+        self.analysis: str = "tran"
+
+        if native_type in ("ac", "dc", "info", "dcop"):
+            kind_arg = "ac" if native_type == "ac" else ("dc" if native_type == "dc" else "dc_op")
+            ds = parse_psf_analysis(text, analysis_kind=kind_arg)
+            axis = ds.get("axis")
+            if isinstance(axis, dict) and isinstance(axis.get("values"), list) and axis["values"]:
+                self.xs = [float(x) for x in axis["values"]]
+                self.sweep_name = str(axis.get("name") or ("freq" if kind_arg == "ac" else "sweep"))
+                self.sweep_unit = axis.get("unit")
+                self.analysis = kind_arg
+            else:
+                self.xs = [0.0]
+                self.sweep_name = str(ds.get("analysis", {}).get("name") or "dcOp")
+                self.sweep_unit = ""
+                self.analysis = "dc_op"
+            for row in ds.get("signals") or []:
+                name = str(row.get("name") or "")
+                if not name:
+                    continue
+                vkind = str(row.get("value_kind") or "real")
+                if vkind == "complex":
+                    reals = row.get("real") or []
+                    imags = row.get("imag") or []
+                    self.values[name] = [
+                        complex(float(r or 0.0), float(im or 0.0))
+                        for r, im in zip(reals, imags)
+                    ]
+                    self.kinds[name] = "complex"
+                else:
+                    raw_vals = row.get("values") or []
+                    if any(v is None or not isinstance(v, (int, float)) for v in raw_vals):
+                        continue
+                    self.values[name] = [float(v) for v in raw_vals]
+                    self.kinds[name] = "real"
+                self.units[name] = row.get("unit")
+            for dev in ds.get("operating_points") or []:
+                dev_name = str(dev.get("name") or "")
+                params = dev.get("parameters") if isinstance(dev.get("parameters"), dict) else {}
+                for pname, pdesc in params.items():
+                    if not isinstance(pdesc, dict) or pdesc.get("status") != "valid":
+                        continue
+                    val = pdesc.get("value")
+                    if not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+                        continue
+                    sig_name = f"{dev_name}:{pname}"
+                    if sig_name in self.values:
+                        continue
+                    self.values[sig_name] = [float(val)]
+                    self.units[sig_name] = pdesc.get("unit")
+                    self.kinds[sig_name] = "real" if pdesc.get("value_kind") != "integer" else "integer"
+            self.signal_names = list(self.values.keys())
+            if not self.signal_names:
+                raise PsfError("PSF ASCII dataset contains no numeric signals.", "psf_empty")
+        else:
+            parsed = parse_psf_ascii(text)
+            raw_values = parsed["values"]
+            self.units = parsed.get("units") or {}
+            self.xs = raw_values["time"]
+            self.sweep_name = "time"
+            self.sweep_unit = self.units.get("time")
+            self.analysis = "tran"
+            self.signal_names = [name for name in raw_values if name != "time"]
+            for name in self.signal_names:
+                self.values[name] = raw_values[name]
+                self.kinds[name] = "real"
 
     def summary(self) -> dict:
         size, digest, scope = _file_fingerprint(self.path)
         return {
             "name": self.path.name,
             "format": "psfascii",
+            "analysis": self.analysis,
             "windowed": False,
             "parser_backend": "spiceowl.psf_ascii.native",
             "bytes": size,
             "fingerprint": digest,
             "fingerprint_scope": scope,
             "sweep": {
-                "name": "time",
-                "unit": self.units.get("time"),
+                "name": self.sweep_name,
+                "unit": self.sweep_unit,
                 "count": len(self.xs),
                 "min": self.xs[0] if self.xs else None,
                 "max": self.xs[-1] if self.xs else None,
             },
             "signal_count": len(self.signal_names),
             "signals": [
-                {"name": name, "kind": "real", "unit": self.units.get(name)}
+                {"name": name, "kind": self.kinds.get(name, "real"), "unit": self.units.get(name)}
                 for name in self.signal_names
             ],
         }
@@ -867,7 +1236,7 @@ class _PsfAsciiReader:
     def iter_slice(self, signal_names: list[str], *, x_min: float | None = None,
                    x_max: float | None = None):
         for name in signal_names:
-            if name not in self.values or name == "time":
+            if name not in self.values:
                 raise PsfError(f"Requested signal '{name}' was not found in PSF ASCII dataset.", "psf_signal_missing")
         idxs = [
             i for i, x in enumerate(self.xs)

@@ -234,7 +234,7 @@ def _build_new_project_template(
     if simulator == 'ngspice':
         if kind == 'rc':
             return (
-                f'* {project_name} / {cell_name} — RC Low-Pass Starter\n'
+                f'* {project_name} / {cell_name} - RC Low-Pass Starter\n'
                 '.param RVAL=1k CVAL=1p\n'
                 'Vin in 0 dc 0 ac 1 pulse(0 1.8 5n 100p 100p 40n 100n)\n'
                 'R1 in out {RVAL}\n'
@@ -246,7 +246,7 @@ def _build_new_project_template(
             )
         if kind == 'inverter':
             return (
-                f'* {project_name} / {cell_name} — CMOS Inverter Starter\n'
+                f'* {project_name} / {cell_name} - CMOS Inverter Starter\n'
                 '.param VDD=1.8 WN=1u WP=2u L=180n CL=100f\n'
                 '.model nch nmos level=1 vto=0.45 kp=180u lambda=0.04\n'
                 '.model pch pmos level=1 vto=-0.45 kp=80u lambda=0.04\n'
@@ -262,7 +262,7 @@ def _build_new_project_template(
             )
         if kind == 'diffpair':
             return (
-                f'* {project_name} / {cell_name} — Differential Pair Starter\n'
+                f'* {project_name} / {cell_name} - Differential Pair Starter\n'
                 '.param VDD=1.8 VCM=0.9 ITAIL=200u W1=10u L1=360n RD=5k CL=1p\n'
                 '.model nch nmos level=1 vto=0.45 kp=180u lambda=0.04\n'
                 'Vdd vdd 0 {VDD}\n'
@@ -280,14 +280,14 @@ def _build_new_project_template(
                 '.end\n'
             )
         return (
-            f'* {project_name} / {cell_name} — Blank Schematic\n'
+            f'* {project_name} / {cell_name} - Blank Schematic\n'
             '.param VDD=1.8\n'
             '.end\n'
         )
     # Spectre default
     if kind == 'rc':
         return (
-            f'// {project_name} / {cell_name} — RC Low-Pass Starter\n'
+            f'// {project_name} / {cell_name} - RC Low-Pass Starter\n'
             'simulator lang=spectre\n'
             'parameters RVAL=1k CVAL=1p\n'
             'Vin (in 0) vsource dc=0 mag=1 type=pulse val0=0 val1=1.8 delay=5n rise=100p fall=100p width=40n period=100n\n'
@@ -299,7 +299,7 @@ def _build_new_project_template(
         )
     if kind == 'inverter':
         return (
-            f'// {project_name} / {cell_name} — CMOS Inverter Starter\n'
+            f'// {project_name} / {cell_name} - CMOS Inverter Starter\n'
             'simulator lang=spectre\n'
             'parameters VDD=1.8 WN=1u WP=2u L=180n CL=100f\n'
             'model nch mos1 type=n vto=0.45 kp=180u lambda=0.04\n'
@@ -315,7 +315,7 @@ def _build_new_project_template(
         )
     if kind == 'diffpair':
         return (
-            f'// {project_name} / {cell_name} — Differential Pair Starter\n'
+            f'// {project_name} / {cell_name} - Differential Pair Starter\n'
             'simulator lang=spectre\n'
             'parameters VDD=1.8 VCM=0.9 ITAIL=200u W1=10u L1=360n RD=5k CL=1p\n'
             'model nch mos1 type=n vto=0.45 kp=180u lambda=0.04\n'
@@ -333,7 +333,7 @@ def _build_new_project_template(
             'acSim ac start=100 stop=1G dec=40\n'
         )
     return (
-        f'// {project_name} / {cell_name} — Blank Schematic\n'
+        f'// {project_name} / {cell_name} - Blank Schematic\n'
         'simulator lang=spectre\n'
         'global 0\n'
         'parameters VDD=1.8\n'

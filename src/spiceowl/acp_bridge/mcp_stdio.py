@@ -89,9 +89,10 @@ def _handle_request(msg: dict) -> None:
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": {"name": "spiceowl", "version": __version__},
             "instructions": (
-                "SpiceOwl EDA simulation, host resource, library import, waveform analysis, "
-                "and overnight watch tools. Always prefer SpiceOwl tools for circuit simulation "
-                "management and UI synchronization."
+                "SpiceOwl + ChipDock EDA design, simulation, host resource, library import, waveform analysis, "
+                "and overnight watch tools. Call `spiceowl_direct_read(operation='skills')` to discover built-in "
+                "workflow skills, and use `chipdock_workbench` to keep the live ChipDock schematic, panels, "
+                "waveforms, and DC annotations synchronized with every design step."
             ),
         })
         return
