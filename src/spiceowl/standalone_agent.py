@@ -1824,6 +1824,13 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
         def direct_read(args, **_):
             op, params = args['operation'], args['arguments']
             try:
+                if op in ('waveform_query', 'waveform_measure', 'waveform_cycles'):
+                    required = ('run_id', 'dataset', 'signal' if op == 'waveform_measure' else 'signals')
+                    missing = [key for key in required if key not in params]
+                    if missing:
+                        raise DomainError(f'{op} requires arguments: {", ".join(missing)}.', 'invalid_tool_arguments')
+                    if 'allow_remote' in params:
+                        raise DomainError('direct_read only supports collected local waveforms; allow_remote is not supported.', 'invalid_tool_arguments')
                 if op == 'list':
                     allowed_list = {'limit', 'project_name', 'project', 'cell_name', 'testbench', 'host_id', 'state'}
                     unknown = set(params) - allowed_list
