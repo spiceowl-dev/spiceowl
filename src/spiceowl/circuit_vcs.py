@@ -484,24 +484,25 @@ class CircuitVcsStore:
 
     def __init__(self, root_dir: Path) -> None:
         self.root_dir = Path(root_dir)
-        self.root_dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._revision = 0
 
-    def _lib_dir(self, lib_key: str) -> Path:
+    def _lib_dir(self, lib_key: str, *, create: bool = False) -> Path:
         slug = normalize_vcs_key(lib_key, "default")
         d = self.root_dir / slug
-        d.mkdir(parents=True, exist_ok=True)
+        if create:
+            d.mkdir(parents=True, exist_ok=True)
         return d
 
-    def _cell_file(self, lib_key: str, cell_key: str) -> Path:
+    def _cell_file(self, lib_key: str, cell_key: str, *, create: bool = False) -> Path:
         cslug = normalize_vcs_key(cell_key, "top")
-        cells_dir = self._lib_dir(lib_key) / "cells"
-        cells_dir.mkdir(parents=True, exist_ok=True)
+        cells_dir = self._lib_dir(lib_key, create=create) / "cells"
+        if create:
+            cells_dir.mkdir(parents=True, exist_ok=True)
         return cells_dir / f"{cslug}.json"
 
     def _ensure_git_repo(self, lib_key: str) -> tuple[bool, Path]:
-        repo_dir = self._lib_dir(lib_key) / "repo"
+        repo_dir = self._lib_dir(lib_key, create=True) / "repo"
         repo_dir.mkdir(parents=True, exist_ok=True)
         if not (repo_dir / ".git").exists():
             ok, _ = _run_git(repo_dir, ["init", "-b", "main"])
@@ -555,8 +556,12 @@ class CircuitVcsStore:
     def _load_cell(self, lib_key: str, cell_key: str, *, lib_label: str = "", cell_label: str = "") -> dict[str, Any]:
         lk = normalize_vcs_key(lib_key, "default")
         ck = normalize_vcs_key(cell_key, "top")
-        p = self._cell_file(lk, ck)
-        if p.is_file():
+        p = self._cell_file(lk, ck, create=False)
+        try:
+            exists = p.is_file()
+        except OSError:
+            exists = False
+        if exists:
             try:
                 data = json.loads(p.read_text(encoding="utf-8"))
                 if isinstance(data, dict):
@@ -587,7 +592,7 @@ class CircuitVcsStore:
         }
 
     def _save_cell(self, data: dict[str, Any]) -> None:
-        p = self._cell_file(data["lib_key"], data["cell_key"])
+        p = self._cell_file(data["lib_key"], data["cell_key"], create=True)
         data["updated_at"] = _utc_now()
         self._revision += 1
         tmp = p.with_suffix(".json.tmp")
