@@ -15,6 +15,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import ctypes
 import errno
+import json
 import os
 from pathlib import Path
 import queue
@@ -684,6 +685,40 @@ def ssh_client_options(base_options: tuple[str, ...], *, executable: str | None 
     return tuple(opt for opt in base_options if opt not in _WINDOWS_UNSUPPORTED_SSH_OPTS)
 
 
+def _windows_codex_app_executables() -> list[Path]:
+    """Query this user's registered Store package, including non-system drives.
+
+    Do not enumerate the protected WindowsApps directory or hard-code a package
+    version. Only run this bounded, hidden query after ordinary CLI paths fail.
+    """
+    powershell = (Path(os.environ.get("SystemRoot") or r"C:\Windows")
+                  / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
+    script = (
+        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+        "Get-AppxPackage -Name OpenAI.Codex -ErrorAction Stop | "
+        "Sort-Object Version -Descending | "
+        "Select-Object -ExpandProperty InstallLocation | ConvertTo-Json -Compress"
+    )
+    try:
+        result = subprocess.run(
+            [str(powershell), "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True, encoding="utf-8", timeout=5,
+            **windows_no_window_kwargs(),
+        )
+        if result.returncode or not result.stdout.strip():
+            return []
+        locations = json.loads(result.stdout.lstrip("\ufeff"))
+        if isinstance(locations, str):
+            locations = [locations]
+        if not isinstance(locations, list):
+            return []
+        return [Path(location) / "app" / "resources" / "codex.exe"
+                for location in locations if isinstance(location, str) and location.strip()
+                and Path(location).is_absolute()]
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+
+
 def resolve_codex_executable(*, windows: bool | None = None, macos: bool | None = None) -> str | None:
     """Resolve the local Codex CLI executable even under minimal GUI/LaunchAgent PATHs."""
     override = os.environ.get("SPICEOWL_CODEX_EXECUTABLE")
@@ -709,6 +744,10 @@ def resolve_codex_executable(*, windows: bool | None = None, macos: bool | None 
             candidates.extend([
                 Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),
                 home / "Applications" / "ChatGPT.app" / "Contents" / "Resources" / "codex-cli" / "CodexCLI.app" / "Contents" / "MacOS" / "codex",
+                Path("/Applications/Codex.app/Contents/Resources/codex"),
+                home / "Applications" / "Codex.app" / "Contents" / "Resources" / "codex",
+                Path("/Applications/ChatGPT.app/Contents/Resources/codex"),
+                home / "Applications" / "ChatGPT.app" / "Contents" / "Resources" / "codex",
                 Path("/opt/homebrew/bin/codex"),
             ])
         candidates.extend([
@@ -733,4 +772,11 @@ def resolve_codex_executable(*, windows: bool | None = None, macos: bool | None 
                 return str(path)
         except OSError:
             continue
+    if use_windows:
+        for path in _windows_codex_app_executables():
+            try:
+                if path.is_file():
+                    return str(path)
+            except OSError:
+                continue
     return None
