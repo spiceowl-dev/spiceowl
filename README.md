@@ -12,6 +12,8 @@
 
 SpiceOwl is a web-first simulation management workbench natively supporting **macOS, Linux, and Windows**. [`https://spiceowl-dev.github.io/spiceowl/`](https://spiceowl-dev.github.io/spiceowl/) is the **single formal user interface** — no second local website or daily terminal commands. When you want to connect your own SSH/LSF/Slurm EDA cluster or your local Codex Agent, install the headless **SpiceOwl Connector** once (macOS: double-click `Install SpiceOwl Connector.command`; Windows: double-click `Install SpiceOwl Connector.bat`; registers `spiceowl://` without admin privileges and stays silently on `127.0.0.1:8765`), then click **"Connect local connector"** inside the web workbench.
 
+Codex detection also supports the Windows Store desktop app and Codex/ChatGPT app bundles in `/Applications` or `~/Applications` on macOS when the Connector has a minimal PATH. Custom locations can be selected with `SPICEOWL_CODEX_EXECUTABLE` before starting the Connector. Finding the executable does not verify account sign-in or subscription access.
+
 ## Product Launch Film & End-to-End Video Walkthrough
 
 > **Watch the full voiced product launch film (`10:45`, HD 1600×812 with Chinese voiceover + original soundtrack) or explore each workflow stage interactively on the [Product Showcase Page](https://spiceowl-dev.github.io/spiceowl/workflow.html#so-videos).**

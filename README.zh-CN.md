@@ -12,6 +12,8 @@
 
 SpiceOwl 原生支持 **macOS、Linux 与 Windows**，采用 **Web 优先** 架构：**[`https://spiceowl-dev.github.io/spiceowl/`](https://spiceowl-dev.github.io/spiceowl/) 就是唯一的正式产品界面**，日常无需命令行或切换第二套本地网址。需要连接自己的 SSH/LSF/Slurm EDA 集群或本机 Codex Agent 时，只需双击安装一次无界面 **SpiceOwl Connector**（macOS 双击 `Install SpiceOwl Connector.command`，Windows 双击 `Install SpiceOwl Connector.bat`，免管理员权限注册 `spiceowl://` 协议并在 `127.0.0.1:8765` 静默待命），从此全部操作在浏览器内一键直连完成。
 
+当 Connector 的 PATH 不完整时，Codex 检测也支持 Windows 商店桌面应用，以及 macOS `/Applications` 或 `~/Applications` 中的 Codex/ChatGPT 应用。自定义位置可在启动 Connector 前通过 `SPICEOWL_CODEX_EXECUTABLE` 指定。检测到可执行文件不代表已验证账号登录或订阅权限。
+
 ## 产品宣传片与全流程实战视频
 
 > **观看带自然 AI 语音解说 + 原创环境配乐的完整产品宣传片（`10:45`，1600×812 HD），或前往[产品导览页](https://spiceowl-dev.github.io/spiceowl/workflow.html#so-videos)按工作流环节在线播放。**

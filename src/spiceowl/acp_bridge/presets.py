@@ -265,7 +265,7 @@ def discover_agent_backends(
     codex_executable: str | Path | None = None,
     acp_custom_command: str | list[str] | tuple[str, ...] | None = None,
 ) -> list[dict]:
-    """Return all built-in Agent backends with live local installation availability (no subprocesses)."""
+    """Return all built-in Agent backends with local availability, without launching agent sessions."""
     out: list[dict] = []
     for preset in ACP_PRESETS:
         bid = preset["id"]
