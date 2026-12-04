@@ -94,10 +94,12 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
     from spiceowl.batch import DirectBatchManager
     from spiceowl.watch_handoff import WatchHandoffManager, build_codex_bridge_pusher
     from spiceowl.waveform_stage import WaveformStageStore
+    from spiceowl.circuit_vcs import CircuitVcsStore
     direct_manager = DirectExecutionManager(controller.store.directory, hosts=getattr(controller, "hosts", None))
     batch_manager = DirectBatchManager(controller.store.directory, direct_manager)
     handoff_manager = WatchHandoffManager(controller.store.directory)
     waveform_stage_store = WaveformStageStore(controller.store.directory / "waveform_stage.json")
+    circuit_vcs_store = CircuitVcsStore(controller.store.directory / "circuit_vcs")
     from spiceowl.acp_bridge import UnifiedAgentBridge
     agent_ui_lock = threading.Lock()
     agent_ui_state: dict[str, object] = {"revision": 0, "patches": []}
@@ -207,6 +209,10 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     for k in ("mode", "stage_revision", "run_id", "active_view_id", "title", "focus_reason", "view_count"):
                         if payload.get(k) is not None:
                             meta[k] = payload.get(k)
+                elif payload.get("operation") in ("rollback_version", "vcs_updated"):
+                    for k in ("lib_key", "cell_key", "target_version", "target_rev_id", "pr_number", "ci_status", "title"):
+                        if payload.get(k) is not None:
+                            meta[k] = payload.get(k)
             bridge_obj.emit_ui_patch(meta)
         return rev
 
@@ -260,6 +266,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
             circuitgit_entry_box=circuitgit_entry_box,
             chipdock_status_box=chipdock_status_box,
             waveform_stage_store=waveform_stage_store,
+            vcs_store=circuit_vcs_store,
             on_run_launched=on_run_launched,
             ui_base_url_box=ui_base_url_box)
         definitions = [{key: row[key] for key in ('name', 'description', 'inputSchema')}
@@ -1352,6 +1359,119 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 if self.command == "DELETE":
                     waveform_stage_store.clear()
                     return self.reply({"active": False, "revision": waveform_stage_store.get()["revision"], "stage": None})
+            if path == "/api/chipdock/vcs/state" and self.command == "GET":
+                q = parse_qs(url.query, keep_blank_values=True)
+                lib_key = (q.get("lib_key") or [None])[0] or "workspace"
+                cell_key = (q.get("cell_key") or [None])[0] or "top"
+                lib_label = (q.get("lib_label") or [""])[0]
+                cell_label = (q.get("cell_label") or [""])[0]
+                return self.reply(circuit_vcs_store.get_state(lib_key, cell_key, lib_label=lib_label, cell_label=cell_label))
+            if path == "/api/chipdock/vcs/snapshot" and self.command == "POST":
+                req = self.body(max_bytes=2 * 1024 * 1024 + 65536)
+                out = circuit_vcs_store.save_snapshot(
+                    str(req.get("lib_key") or "workspace"),
+                    str(req.get("cell_key") or "top"),
+                    file_name=str(req.get("file_name") or "circuit.scs"),
+                    netlist_text=str(req.get("netlist_text") or ""),
+                    support_files=req.get("support_files") if isinstance(req.get("support_files"), dict) else None,
+                    title=str(req.get("title") or ""),
+                    body=str(req.get("body") or ""),
+                    version=str(req.get("version") or ""),
+                    actor=str(req.get("actor") or "user"),
+                    metrics=req.get("metrics") if isinstance(req.get("metrics"), dict) else None,
+                    run_id=req.get("run_id"),
+                    lib_label=str(req.get("lib_label") or ""),
+                    cell_label=str(req.get("cell_label") or ""),
+                    rnl_applied=req.get("rnl_applied") if isinstance(req.get("rnl_applied"), bool) else None,
+                )
+                return self.reply(out, 201)
+            if path == "/api/chipdock/vcs/pr" and self.command == "POST":
+                req = self.body(max_bytes=2 * 1024 * 1024 + 65536)
+                out = circuit_vcs_store.submit_pr(
+                    str(req.get("lib_key") or "workspace"),
+                    str(req.get("cell_key") or "top"),
+                    title=str(req.get("title") or ""),
+                    version=str(req.get("version") or ""),
+                    labels=req.get("labels") if isinstance(req.get("labels"), list) else None,
+                    reason_unmet=str(req.get("reason_unmet") or ""),
+                    circuit_changes=str(req.get("circuit_changes") or ""),
+                    body=str(req.get("body") or ""),
+                    metrics=req.get("metrics") if isinstance(req.get("metrics"), dict) else None,
+                    run_id=req.get("run_id"),
+                    file_name=str(req.get("file_name") or "circuit.scs"),
+                    netlist_text=str(req.get("netlist_text") or ""),
+                    support_files=req.get("support_files") if isinstance(req.get("support_files"), dict) else None,
+                    actor=str(req.get("actor") or "user"),
+                    status=str(req.get("status") or "open"),
+                    lib_label=str(req.get("lib_label") or ""),
+                    cell_label=str(req.get("cell_label") or ""),
+                    rnl_applied=req.get("rnl_applied") if isinstance(req.get("rnl_applied"), bool) else None,
+                )
+                return self.reply(out, 201)
+            if path == "/api/chipdock/vcs/pr/status" and self.command == "POST":
+                req = self.body()
+                out = circuit_vcs_store.update_pr_status(
+                    str(req.get("lib_key") or "workspace"),
+                    str(req.get("cell_key") or "top"),
+                    int(req.get("pr_number") or 0),
+                    str(req.get("status") or "merged"),
+                )
+                return self.reply(out)
+            if path == "/api/chipdock/vcs/rollback" and self.command == "POST":
+                req = self.body()
+                out = circuit_vcs_store.rollback(
+                    str(req.get("lib_key") or "workspace"),
+                    str(req.get("cell_key") or "top"),
+                    req.get("target") or req.get("rev_id") or req.get("version") or "",
+                    reason=str(req.get("reason") or ""),
+                    actor=str(req.get("actor") or "user"),
+                )
+                restored = out["restored"]
+                _sync_workspace_source({
+                    "text": restored["text"],
+                    "file_name": restored["file_name"],
+                    "project_name": restored["project_name"],
+                    "lib_name": restored["lib_name"],
+                    "cell_name": restored["cell_name"],
+                    "support_files": restored["support_files"],
+                    "rnl_applied": restored["rnl_applied"],
+                }, source_origin="circuitgit")
+                return self.reply(out)
+            if path == "/api/chipdock/vcs/ci/save" and self.command == "POST":
+                req = self.body(max_bytes=2 * 1024 * 1024 + 65536)
+                out = circuit_vcs_store.save_tb_ci(
+                    str(req.get("lib_key") or "workspace"),
+                    str(req.get("cell_key") or "top"),
+                    name=str(req.get("name") or ""),
+                    enabled=bool(req.get("enabled", True)),
+                    tb_cell=str(req.get("tb_cell") or ""),
+                    tb_file=str(req.get("tb_file") or ""),
+                    tb_netlist=str(req.get("tb_netlist") or ""),
+                    simulator=str(req.get("simulator") or "spectre"),
+                    host_id=str(req.get("host_id") or ""),
+                    analyses=req.get("analyses") if isinstance(req.get("analyses"), list) else None,
+                    corners=req.get("corners") if isinstance(req.get("corners"), list) else None,
+                    specs=req.get("specs") if isinstance(req.get("specs"), list) else [],
+                    lib_label=str(req.get("lib_label") or ""),
+                    cell_label=str(req.get("cell_label") or ""),
+                )
+                return self.reply(out)
+            if path == "/api/chipdock/vcs/ci/run" and self.command == "POST":
+                req = self.body()
+                out = circuit_vcs_store.run_tb_ci(
+                    str(req.get("lib_key") or "workspace"),
+                    str(req.get("cell_key") or "top"),
+                    metrics=req.get("metrics") if isinstance(req.get("metrics"), dict) else None,
+                    run_id=req.get("run_id"),
+                    pr_number=req.get("pr_number"),
+                    source_sha256=req.get("source_sha256"),
+                    corner=str(req.get("corner") or "TT"),
+                    trigger=str(req.get("trigger") or "manual"),
+                    direct_manager=direct_manager if enable_direct_exec else None,
+                    submit_sim=bool(req.get("submit_sim", False)),
+                    host_id=req.get("host_id"),
+                )
+                return self.reply(out)
             if path == "/api/chipdock/schematic-status":
                 cond = chipdock_status_box["cond"]
                 if self.command == "GET":
@@ -2217,6 +2337,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
     server.circuitgit_entry_box = circuitgit_entry_box
     server.chipdock_status_box = chipdock_status_box
     server.waveform_stage_store = waveform_stage_store
+    server.circuit_vcs_store = circuit_vcs_store
     server.workspace_source_box = workspace_source_box
     original_close = server.server_close
     def close_with_monitor():

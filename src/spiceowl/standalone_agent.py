@@ -562,11 +562,14 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                                 active_source_box=None, circuitgit_entry_box=None,
                                 chipdock_status_box=None,
                                 waveform_stage_store=None,
+                                vcs_store=None,
                                 on_run_launched=None,
                                 ui_base_url_box=None, browser_opener=None):
     from spiceowl.read_api import open_read_views
     from spiceowl.waveform_stage import WaveformStageStore
+    from spiceowl.circuit_vcs import CircuitVcsStore, normalize_vcs_key
     stage_store = waveform_stage_store if waveform_stage_store is not None else WaveformStageStore()
+    circuit_vcs = vcs_store if vcs_store is not None else CircuitVcsStore(controller.store.directory / 'circuit_vcs')
     ssh_cfg = (Path(ssh_dir) / 'config') if ssh_dir else (Path.home() / '.ssh' / 'config')
 
     def library_browse(args, **_):
@@ -1408,10 +1411,25 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 res['panels'] = receipt['panels']
             return res
 
+        def _resolve_vcs_identity(p: dict) -> tuple[str, str, str, str, dict]:
+            cached = _active_cached_payload() or {}
+            lib_label = str(
+                p.get('library_name') or p.get('lib_name') or p.get('project_name')
+                or cached.get('lib_name') or cached.get('project_name') or 'workspace'
+            ).strip()[:180]
+            cell_label = str(
+                p.get('cell_name') or p.get('cell_id')
+                or cached.get('cell_name')
+                or (Path(str(p.get('file_name') or cached.get('file_name') or 'circuit.scs')).stem)
+            ).strip()[:180]
+            lib_key = normalize_vcs_key(p.get('lib_key') or p.get('library_id') or lib_label, 'workspace')
+            cell_key = normalize_vcs_key(p.get('cell_key') or p.get('cell_id') or cell_label, 'top')
+            return lib_key, cell_key, lib_label, cell_label, cached
+
         if op == 'log_milestone':
             allowed = {
                 'version', 'title', 'status', 'reason_unmet', 'circuit_changes',
-                'metrics', 'run_id', 'steps',
+                'metrics', 'run_id', 'steps', 'submit_pr', 'labels',
             }
             unknown = set(params) - allowed
             if unknown:
@@ -1458,11 +1476,280 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 'logged_at': utcnow(),
             }
             revision = ui_patch_sink('chipdock_action', action_payload) if callable(ui_patch_sink) else None
-            return {
+            out_res = {
                 'applied': True,
                 'synced_to_ui': revision is not None,
                 'revision': revision,
                 **action_payload,
+            }
+            if params.get('submit_pr') is True:
+                lib_key, cell_key, lib_label, cell_label, cached = _resolve_vcs_identity(params)
+                active_text = str(cached.get('text') or '')
+                if active_text.strip():
+                    raw_labels = [str(x).strip() for x in (params.get('labels') or []) if str(x).strip()]
+                    if status_val:
+                        raw_labels.append(status_val)
+                    pr_out = circuit_vcs.submit_pr(
+                        lib_key,
+                        cell_key,
+                        title=title,
+                        version=version,
+                        labels=raw_labels,
+                        reason_unmet=reason_unmet,
+                        circuit_changes=circuit_changes,
+                        metrics=metrics_out,
+                        run_id=run_id_val,
+                        file_name=str(cached.get('file_name') or f'{cell_key}.scs'),
+                        netlist_text=active_text,
+                        support_files=cached.get('support_files') or {},
+                        actor='ai',
+                        status='open',
+                        lib_label=lib_label,
+                        cell_label=cell_label,
+                        rnl_applied=cached.get('rnl_applied'),
+                    )
+                    if callable(ui_patch_sink):
+                        ui_patch_sink('chipdock_action', {
+                            'operation': 'vcs_updated',
+                            'lib_key': lib_key,
+                            'cell_key': cell_key,
+                            'pr_number': pr_out['pull_request']['pr_number'],
+                            'version': pr_out['pull_request']['version'],
+                            'title': title,
+                        })
+                    out_res['pull_request'] = pr_out['pull_request']
+            return out_res
+
+        if op == 'submit_pr':
+            allowed = {
+                'title', 'version', 'labels', 'reason_unmet', 'circuit_changes', 'body',
+                'metrics', 'run_id', 'status', 'netlist_text', 'file_name', 'support_files',
+                'library_id', 'library_name', 'lib_name', 'lib_key', 'project_name',
+                'cell_id', 'cell_name', 'cell_key', 'rnl_applied',
+            }
+            unknown = set(params) - allowed
+            if unknown:
+                raise DomainError(f'Unsupported submit_pr arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')
+            lib_key, cell_key, lib_label, cell_label, cached = _resolve_vcs_identity(params)
+            pr_title = str(params.get('title') or '').strip()[:180]
+            if not pr_title:
+                raise DomainError('submit_pr requires a non-empty title (reuse the major milestone title).', 'invalid_tool_arguments')
+            pr_text = params.get('netlist_text') if isinstance(params.get('netlist_text'), str) and params['netlist_text'].strip() else str(cached.get('text') or '')
+            if not pr_text.strip():
+                raise DomainError('submit_pr requires netlist_text or an active schematic/netlist synced to the workspace.', 'invalid_tool_arguments')
+            pr_file = str(params.get('file_name') or cached.get('file_name') or f'{cell_key}.scs').strip()
+            pr_support = dict(params['support_files']) if isinstance(params.get('support_files'), dict) else dict(cached.get('support_files') or {})
+            raw_labels = params.get('labels')
+            labels_list = [str(x).strip() for x in raw_labels if str(x).strip()][:8] if isinstance(raw_labels, list) else []
+            pr_metrics = params.get('metrics') if isinstance(params.get('metrics'), dict) else {}
+            pr_out = circuit_vcs.submit_pr(
+                lib_key,
+                cell_key,
+                title=pr_title,
+                version=str(params.get('version') or '').strip(),
+                labels=labels_list,
+                reason_unmet=str(params.get('reason_unmet') or '').strip(),
+                circuit_changes=str(params.get('circuit_changes') or '').strip(),
+                body=str(params.get('body') or '').strip(),
+                metrics=pr_metrics,
+                run_id=str(params.get('run_id') or '').strip() or None,
+                file_name=pr_file,
+                netlist_text=pr_text,
+                support_files=pr_support,
+                actor='ai',
+                status=str(params.get('status') or 'open').strip().lower(),
+                lib_label=lib_label,
+                cell_label=cell_label,
+                rnl_applied=params.get('rnl_applied') if 'rnl_applied' in params else cached.get('rnl_applied'),
+            )
+            revision = ui_patch_sink('chipdock_action', {
+                'operation': 'vcs_updated',
+                'lib_key': lib_key,
+                'cell_key': cell_key,
+                'pr_number': pr_out['pull_request']['pr_number'],
+                'version': pr_out['pull_request']['version'],
+                'title': pr_title,
+            }) if callable(ui_patch_sink) else None
+            return {
+                'applied': True,
+                'synced_to_ui': revision is not None,
+                'revision': revision,
+                'operation': 'submit_pr',
+                'lib_key': lib_key,
+                'cell_key': cell_key,
+                'pull_request': pr_out['pull_request'],
+                'version_revision': pr_out['revision'],
+                'ci_run': pr_out['ci_run'],
+            }
+
+        if op == 'list_versions':
+            allowed = {'library_id', 'library_name', 'lib_name', 'lib_key', 'project_name', 'cell_id', 'cell_name', 'cell_key'}
+            unknown = set(params) - allowed
+            if unknown:
+                raise DomainError(f'Unsupported list_versions arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')
+            lib_key, cell_key, lib_label, cell_label, _ = _resolve_vcs_identity(params)
+            st = circuit_vcs.get_state(lib_key, cell_key, lib_label=lib_label, cell_label=cell_label)
+            return {'operation': 'list_versions', **st}
+
+        if op == 'rollback_version':
+            allowed = {
+                'target', 'version', 'pr_number', 'rev_id', 'reason',
+                'library_id', 'library_name', 'lib_name', 'lib_key', 'project_name',
+                'cell_id', 'cell_name', 'cell_key', 'wait_for_render', 'wait_seconds',
+            }
+            unknown = set(params) - allowed
+            if unknown:
+                raise DomainError(f'Unsupported rollback_version arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')
+            lib_key, cell_key, lib_label, cell_label, cached = _resolve_vcs_identity(params)
+            target = params.get('target') or params.get('rev_id') or params.get('version') or (
+                f"pr#{params['pr_number']}" if params.get('pr_number') is not None else ''
+            )
+            if not str(target or '').strip():
+                raise DomainError('rollback_version requires target (e.g. "v1", "pr#2", or "rev-1").', 'invalid_tool_arguments')
+            rb = circuit_vcs.rollback(
+                lib_key,
+                cell_key,
+                target,
+                reason=str(params.get('reason') or '').strip(),
+                actor='ai',
+            )
+            restored = rb['restored']
+            payload = {
+                'text': restored['text'],
+                'file_name': restored['file_name'],
+                'project_name': restored['project_name'],
+                'lib_name': restored['lib_name'],
+                'cell_name': restored['cell_name'],
+                'view_name': str(cached.get('view_name') or 'schematic'),
+                'support_files': restored['support_files'],
+                'ssh_target': cached.get('ssh_target'),
+                'remote_path': cached.get('remote_path'),
+                'from_schematic': bool(restored['rnl_applied']),
+                'maestro_applied': bool(cached.get('maestro_applied')),
+                'maestro_config': cached.get('maestro_config'),
+                'rnl_applied': bool(restored['rnl_applied']),
+                'rnl_stats': None,
+                'warnings': [],
+                'clean': False,
+            }
+            _commit_active_project(payload, clear_first=False)
+            before_seq, client_seen = _snapshot_status_seq()
+            revision = ui_patch_sink('chipdock_action', {
+                'operation': 'rollback_version',
+                'lib_key': lib_key,
+                'cell_key': cell_key,
+                'target_version': restored['version'],
+                'target_rev_id': restored['rev_id'],
+                'rollback_rev_id': rb['rollback_revision']['rev_id'],
+                'title': rb['rollback_revision']['title'],
+                'payload': payload,
+            }) if callable(ui_patch_sink) else None
+            receipt = _wait_for_render_receipt(
+                revision,
+                wait_for_render=bool(params.get('wait_for_render', True)),
+                wait_seconds=params.get('wait_seconds', 4.0),
+                before_seq=before_seq,
+                client_seen=client_seen,
+            )
+            res = {
+                'applied': True,
+                'synced_to_ui': revision is not None,
+                'revision': revision,
+                'operation': 'rollback_version',
+                'lib_key': lib_key,
+                'cell_key': cell_key,
+                'restored_version': restored['version'],
+                'restored_rev_id': restored['rev_id'],
+                'rollback_revision': rb['rollback_revision'],
+                'render_verified': receipt is not None,
+            }
+            if receipt is not None:
+                res['render_receipt'] = receipt
+            return res
+
+        if op == 'save_tb_ci':
+            allowed = {
+                'name', 'enabled', 'tb_cell', 'tb_file', 'tb_netlist', 'tb_netlist_text',
+                'simulator', 'host_id', 'analyses', 'corners', 'specs',
+                'library_id', 'library_name', 'lib_name', 'lib_key', 'project_name',
+                'cell_id', 'cell_name', 'cell_key',
+            }
+            unknown = set(params) - allowed
+            if unknown:
+                raise DomainError(f'Unsupported save_tb_ci arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')
+            lib_key, cell_key, lib_label, cell_label, cached = _resolve_vcs_identity(params)
+            tb_text = str(params.get('tb_netlist') or params.get('tb_netlist_text') or cached.get('text') or '')
+            out = circuit_vcs.save_tb_ci(
+                lib_key,
+                cell_key,
+                name=str(params.get('name') or '').strip(),
+                enabled=bool(params.get('enabled', True)),
+                tb_cell=str(params.get('tb_cell') or cell_label).strip(),
+                tb_file=str(params.get('tb_file') or cached.get('file_name') or f'{cell_key}.scs').strip(),
+                tb_netlist=tb_text,
+                simulator=str(params.get('simulator') or 'spectre').strip().lower(),
+                host_id=str(params.get('host_id') or '').strip(),
+                analyses=params.get('analyses') if isinstance(params.get('analyses'), list) else None,
+                corners=params.get('corners') if isinstance(params.get('corners'), list) else None,
+                specs=params.get('specs') if isinstance(params.get('specs'), list) else [],
+                lib_label=lib_label,
+                cell_label=cell_label,
+            )
+            revision = ui_patch_sink('chipdock_action', {
+                'operation': 'vcs_updated',
+                'lib_key': lib_key,
+                'cell_key': cell_key,
+                'ci_name': out['ci_suite']['name'],
+                'title': f"已更新 Testbench CI：{out['ci_suite']['name']}",
+            }) if callable(ui_patch_sink) else None
+            return {
+                'applied': True,
+                'synced_to_ui': revision is not None,
+                'revision': revision,
+                'operation': 'save_tb_ci',
+                'lib_key': lib_key,
+                'cell_key': cell_key,
+                'ci_suite': {k: v for k, v in out['ci_suite'].items() if k != 'tb_netlist'},
+            }
+
+        if op == 'run_tb_ci':
+            allowed = {
+                'metrics', 'run_id', 'pr_number', 'corner', 'submit_sim', 'host_id',
+                'library_id', 'library_name', 'lib_name', 'lib_key', 'project_name',
+                'cell_id', 'cell_name', 'cell_key',
+            }
+            unknown = set(params) - allowed
+            if unknown:
+                raise DomainError(f'Unsupported run_tb_ci arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')
+            lib_key, cell_key, _, _, _ = _resolve_vcs_identity(params)
+            out = circuit_vcs.run_tb_ci(
+                lib_key,
+                cell_key,
+                metrics=params.get('metrics') if isinstance(params.get('metrics'), dict) else None,
+                run_id=str(params.get('run_id') or '').strip() or None,
+                pr_number=params.get('pr_number'),
+                corner=str(params.get('corner') or 'TT').strip(),
+                trigger='agent',
+                direct_manager=direct_manager,
+                submit_sim=bool(params.get('submit_sim', False)),
+                host_id=str(params.get('host_id') or '').strip() or None,
+            )
+            revision = ui_patch_sink('chipdock_action', {
+                'operation': 'vcs_updated',
+                'lib_key': lib_key,
+                'cell_key': cell_key,
+                'ci_status': out['ci_run']['status'],
+                'title': f"Testbench CI {out['ci_run']['status'].upper()} ({out['ci_run']['passed_count']}/{out['ci_run']['total']})",
+            }) if callable(ui_patch_sink) else None
+            return {
+                'applied': True,
+                'synced_to_ui': revision is not None,
+                'revision': revision,
+                'operation': 'run_tb_ci',
+                'lib_key': lib_key,
+                'cell_key': cell_key,
+                'ci_run': out['ci_run'],
+                'submitted_sim_run': out['submitted_sim_run'],
             }
 
         raise DomainError(f'Unknown chipdock_workbench operation: {op!r}.', 'invalid_tool_arguments')

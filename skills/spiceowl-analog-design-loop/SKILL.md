@@ -23,7 +23,10 @@ description: End-to-end accelerated analog IC design loop SOP (1-step PDK probe,
 3. **优先使用 `output_format="psfbin"`**：体积更小、传输与索引更快，且天然覆盖全部分析域；无需为了对比格式再额外重跑一次相同网表。
 4. **排查什么就同步展示什么波形（`chipdock-live-waveform-story`）**：
    - 每轮仿真拿到瓶颈后，调用 1 次零审批 `chipdock_workbench(operation="open_waveforms", arguments={"mode": "debug", ...})` 把**当下正在排查的波形**实时推给用户（例如 PM 不足推 `stbSim.stb` 的 `db20(loopGain)`/`phase(loopGain)` 并标出 `PM`；噪声高推 `noiseSim.noise` 双对数谱；过冲/建立慢推局部放大 `tranSim.tran.tran`），让用户与 Agent 所见完全同步！
-5. **参数微调优先 `edit_design_vars`**：不改拓扑只调尺寸/偏置时调用 `chipdock_workbench(operation="edit_design_vars")`，保留原理图 `@RNL` 布局坐标并自动同步到仿真器；每轮迭代完成后调 1 次 `log_milestone` 记录大节点（写明未达标原因、修改内容与实测指标）。
+5. **TB 写成 CI + 每版改电路自动提 PR + 退化可控回档（`spiceowl-circuit-vcs-ci`）**：
+   - 首版 TB 与目标规格确定后，调用 1 次 `chipdock_workbench(operation="save_tb_ci", ...)` 将 TB 与硬指标固化为可执行 **Testbench CI**（自动生成 GitHub Actions YAML）；
+   - 参数微调优先 `edit_design_vars`（保留 `@RNL` 布局坐标）；**每轮电路改动与仿真验收后，调用 `log_milestone(..., submit_pr=true)` 或 `submit_pr`**，复用大节点版本与描述提交 1 条带红绿 Diff 与自动 CI 验收结果的 Pull Request；
+   - 若某轮修改导致指标严重退化或用户要求回退，直接调用 `chipdock_workbench(operation="rollback_version", arguments={"target": "v1"})` 瞬间非破坏性回档至最佳基线版本！
 
 ## 阶段三：PVT / 工艺角并发批量签核（`spiceowl-pvt-mc-signoff`）
 
