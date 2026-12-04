@@ -7,10 +7,10 @@ description: Deep authoring mode for rich, self-contained interactive HTML simul
 
 本技能定义 SpiceOwl Agent 进行**深度定制化、出版级、可离线独立打开、可二次迭代编辑**的 HTML 仿真工程报告的标准化流程，覆盖 **单次仿真（Single Run）**、**Testbench 汇总（Testbench Rollup）** 与 **项目汇总（Project Rollup）** 三个层级。
 
-## 0. 双模式选择（Fast 极速默认 vs Deep 深度创作）
+## 0. 双模式选择（Fast 极速高质量默认 vs Deep 深度创作）
 
-- **默认 / 快速需求（优先）**：日常仿真完成自动汇报或常规单次/TB/Project 总结，**优先使用 `spiceowl-sim-report-fast`**（调用 `render_fast_report` / `render_fast_scope_report`，由内置模板与 SVG 绘图引擎自动生成，**1 分钟内出稿**）。
-- **深度定制需求（本技能）**：仅当用户明确要求**自定义版式排版、复杂器件/电路物理分析、或专属交互/派生图表**（如相干 FFT 频谱、ADC 线性度、多维 PVT 散点/热图）时，使用本 **`spiceowl-sim-report` 深度创作模式** 并通过 `save_ai_report` / `save_scope_report` 落盘。
+- **默认 / 快速高质量报告（优先）**：日常仿真汇报、完整电路设计迭代交付或常规单次/TB/Project 总结，**优先使用 `spiceowl-sim-report-fast`**（调用 `render_fast_report` / `render_fast_scope_report`，原生支持 `spec_table` 指标核对、`iterations` 迭代历程、`tables` 器件/工作点/Corner 表、`dimensions` 五维状态、对数频率波特图 `db20`/`phase` 与自定义 `series`/`images` 曲线，并支持 1~2 轮自检精修）。
+- **深度定制需求（本技能）**：当用户明确要求**自定义多栏版式排版、复杂器件/电路物理剖析、或专属交互/派生图表**（如相干 FFT 频谱、ADC 线性度、多维 PVT 散点/热图）时，使用本 **`spiceowl-sim-report` 深度创作模式** 并通过 `save_ai_report` / `save_scope_report` 落盘。
 
 ## 1. 数据优先铁律（Data-First Discipline）
 
@@ -57,7 +57,8 @@ description: Deep authoring mode for rich, self-contained interactive HTML simul
 
 ## 4. 三级报告作用域与零审批保存工具
 
-以下保存工具均为本机归档操作，**不触碰远端服务器、不修改网表、无需人工审批弹窗**，直接生效并实时推送刷新网页「仿真总览（Overview）」：
+- 以下保存工具均为本机归档操作，**不触碰远端服务器、不修改网表、无需人工审批弹窗**，直接生效并实时推送刷新网页「仿真总览（Overview）」，同时返回可直接点击预览的 **`report_url`** 与 **`markdown_link`**。
+- **网页端可点开交付铁律**：最终交付报告时，一律写成**零外链自包含 HTML** 并优先通过 `save_ai_report` / `save_scope_report` 归档，随后在最终回复中附上工具返回的 `markdown_link`；若在用户目录另存了独立 `.html` 报告，也必须单文件自包含并用 `[报告名](/绝对路径/xxx.html)` 给出，AInalog 将在内置沙箱预览窗中一键打开。
 
 ### 4.1 单次仿真报告（Single Run）
 调用 `spiceowl_direct_control(operation="save_ai_report", ...)`：

@@ -8,7 +8,7 @@ import subprocess
 import threading
 import time
 
-from .._platform import IS_WINDOWS, windows_batch_argv, windows_no_window_kwargs
+from .._platform import IS_WINDOWS, popen_isolation_kwargs, terminate_process_tree, windows_batch_argv
 from ..domain.common import DomainError
 
 MAX_LINE = 2 * 1024 * 1024
@@ -50,7 +50,7 @@ class StdioTransport:
                 self.process = subprocess.Popen(
                     windows_batch_argv(self.argv), cwd=self.cwd, stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                    **windows_no_window_kwargs(),
+                    **popen_isolation_kwargs(),
                 )
                 if not IS_WINDOWS:
                     os.set_blocking(self.process.stdin.fileno(), False)
@@ -190,14 +190,16 @@ class StdioTransport:
         with self.lock:
             self.closed = True
             proc = self.process
-            if proc is not None and proc.poll() is None:
-                proc.terminate()
         if proc is not None:
-            try:
-                proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=2)
+            if proc.poll() is None:
+                try:
+                    terminate_process_tree(proc, force=True, grace_timeout=2.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=2)
+                    except (OSError, subprocess.SubprocessError):
+                        pass
             if self.reader is not None and self.reader is not threading.current_thread():
                 self.reader.join(timeout=2)
             for stream in (proc.stdin, proc.stdout):

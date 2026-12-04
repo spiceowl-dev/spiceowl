@@ -71,7 +71,7 @@ _PURE = [
 _OWNER = [
     _definition('spiceowl_probe_host', 'Actively check one registered SSH host. Pauses for manual human approval; do not call in a loop across hosts or when [SPICEOWL_CTX] / spiceowl_list_hosts already provides host status unless the user explicitly asks to probe that host. No simulator launch.', _object({'host_id': _ID}, ('host_id',)), 'approval'),
     _definition('spiceowl_scan_resources', 'Actively sample an explicit registered host set once. Pauses for manual human approval; do not call when [SPICEOWL_CTX] already supplies recent live host metrics and SPICE licenses unless the user explicitly requests a fresh SSH scan. Observations are not reservations.', _object({'host_ids': _HOSTS}, ('host_ids',)), 'approval'),
-    _definition('spiceowl_recommend_hosts', 'Evaluate explicit CPU/RAM requirements against stored resource observations; does not contact a host.', _object({'host_ids': _HOSTS, 'requirements': _JSON}, ('host_ids', 'requirements'))),
+    _definition('spiceowl_recommend_hosts', 'Evaluate explicit CPU/RAM requirements (requirements: {cpu_count or cpus, memory_bytes or memory_gib, simulator}) against stored resource observations; does not contact a host.', _object({'host_ids': _HOSTS, 'requirements': _JSON}, ('host_ids', 'requirements'))),
     _definition('spiceowl_pdk_lookup', 'Query an operator-selected existing PDK LUT with explicit observation scope. A cache hit never replaces a fresh audit.',
         _object({'operation': {'type': 'string', 'enum': ['lookup', 'query_bindings', 'query_best_bindings', 'query_library_devices', 'lookup_library_models']}, 'arguments': _JSON}, ('operation', 'arguments'))),
     _definition('spiceowl_onboarding', 'Call the configured execution owner for one finite onboarding operation. Writes/remote checks require human review; Service review and submission remain separate.',
@@ -82,7 +82,7 @@ _OWNER = [
                  'arguments': _JSON}, ('operation', 'arguments')), 'approval'),
     _definition('spiceowl_lookup_submission', 'Reconcile one original submission key through the configured owner. Lookup never authorizes replay.',
         _object({'key': {'type': 'string', 'minLength': 8, 'maxLength': 160}}, ('key',))),
-    _definition('spiceowl_direct_read', 'Read locally stored direct-execution runs, frozen run inputs (netlist/config), PVT/MC batch summaries, submission key mappings, collected five-dimensional reports, saved single-run and Testbench/Project rollup HTML/Markdown AI reports (ai_report, scope_reports, scope_report), lossless analog metrics, recovery reports, incremental log tails, overnight watch handoff events/policy, the editable local night_watch.py script (watch_script), built-in SOP skills (skills/skill), or local binary/ASCII waveform slices & cycle metrics without network I/O.',
+    _definition('spiceowl_direct_read', 'Read locally stored direct-execution runs (list accepts optional limit/project_name/cell_name/host_id/state filters), frozen run inputs (netlist/config), PVT/MC batch summaries, submission key mappings, collected five-dimensional reports (returns {ready:false} if not yet collected), saved single-run and Testbench/Project rollup HTML/Markdown AI reports (ai_report, scope_reports, scope_report), lossless analog metrics, recovery reports, incremental log tails, overnight watch handoff events/policy, the editable local night_watch.py script (watch_script), built-in SOP skills (skills/skill), or local binary/ASCII waveform slices & cycle metrics without network I/O.',
         _object({'operation': {'type': 'string', 'enum': ['list', 'inspect', 'inputs', 'lookup', 'report', 'ai_report', 'scope_reports', 'scope_report', 'waveform_index', 'waveform_query', 'waveform_cycles', 'waveform_measure', 'recovery_reports', 'log_tail', 'watch_events', 'watch_policy', 'watch_script', 'batch_list', 'batch_inspect', 'batch_report', 'skills', 'skill']},
                  'arguments': _JSON}, ('operation', 'arguments'))),
     _definition('spiceowl_direct_control', 'Run one bounded direct SSH/LSF/Slurm run, delete a non-active local draft/completed record, generate a 1-minute report via built-in template + auto SVG waveform plotter without human approval (operation="render_fast_report" for a single run, operation="render_fast_scope_report" for Testbench/Project rollup), save a custom deep HTML/Markdown report without human approval (operation="save_ai_report" or operation="save_scope_report") in Overview, fast 1-call toggle/tune of night_watch.py CONFIG knobs without reading the script or running dry-run (operation="update_watch_config", zero approval, supports enabled/auto_push_to_agent/queue_timeout_seconds/max_memory_gib/max_resubmissions/license_retry_delay_seconds/preferred_hosts/auto_report_mode/note), edit/reset or sandbox dry-run test the local night_watch.py overnight watch script without human approval (operation="save_watch_script" supporting surgical edits/code/reset, operation="test_watch_script" supporting synthetic scenarios, custom log_excerpt, or a real run_id), run a PVT/MC batch operation, or record an Agent watch-handoff decision. Prefer operation="submit" to run prepare + stage + launch in one approval-gated single-SSH call (reuses active workspace netlist, support_files, and Project/TB metadata, supports surgical netlist_edits and flat cpus/memory_gib/wall_seconds); use operation="stage_and_launch" to stage and launch an existing prepared run in one call. Respects the explicit OvernightAutonomyPolicy when enabled; otherwise requires human tool review.',
@@ -147,9 +147,9 @@ _OWNER = [
             'run_id': _ID,
             'open_browser': {'type': 'boolean'},
         }), 'read'),
-    _definition('chipdock_workbench', 'Control the live ChipDock web workbench immediately without human approval or shell commands: read synced workbench state, open/closed window layout, & latest RNL compile/layout diagnostics (read_state), create a clean brand-new circuit project from scratch without inheriting prior cached files/SSH metadata (new_project), switch active built-in/library or cached remote projects (switch_project), render authored/edited RNL or Spectre schematics onto ChipDock\'s Schematic canvas with automatic render_receipt diagnostics (load_rnl), update design variables in-place preserving @RNL coordinates (edit_design_vars), sync schematic to SpiceOwl simulation (sync_to_sim), open SpiceOwl run waveforms or built-in waveform views (open_waveforms), toggle Virtuoso-style DC operating point back-annotation (set_dc_annotation), orchestrate opening, closing, maximizing, restoring, resetting, or stage-preset switching Dockview windows across workflow steps (manage_panels), or focus a single Dockview panel/dialog (focus_panel). Always use this tool instead of shell commandExecution for ChipDock UI/project operations.',
+    _definition('chipdock_workbench', 'Control the live AInalog/ChipDock web workbench immediately without human approval or shell commands: read synced workbench state, open/closed window layout, & latest RNL compile/layout diagnostics (read_state), create a clean brand-new circuit project from scratch without inheriting prior cached files/SSH metadata (new_project), switch active built-in/library or cached remote projects (switch_project), render authored/edited RNL or Spectre schematics onto the Schematic canvas with automatic render_receipt diagnostics (load_rnl), update design variables in-place preserving @RNL coordinates (edit_design_vars), sync schematic to SpiceOwl simulation (sync_to_sim), drive the live Waveforms window in real time (open_waveforms: supports mode="debug" to push the EXACT waveform currently being diagnosed — single-run STB Bode with auto PM/UGBW markers, Noise PSD, zoomed TRAN step, or multi-run PVT overlay via runs=[...] with title/focus_reason/ref_lines/v_lines/markers — mode="gallery" to mount the Agent\'s final curated waveform set of up to 10 views with specs, or raw run_id / view_id), toggle Virtuoso-style DC operating point back-annotation (set_dc_annotation), orchestrate opening, closing, maximizing, restoring, resetting, or stage-preset switching Dockview windows across workflow steps (manage_panels), focus a single Dockview panel/dialog (focus_panel), record a structured design-iteration major station in the live workflow tracker with unmet spec reason, circuit/sizing changes, measured metrics, run_id, and minor steps (log_milestone), submit a circuit Pull Request reusing the major milestone label/description with automatic diff & Testbench CI evaluation (submit_pr), list saved versions/PRs/CI status (list_versions), instantly roll back the live schematic & workspace to any previous revision/version/PR (rollback_version), convert a Testbench & quantitative specs into an executable Testbench CI suite + GitHub Actions YAML (save_tb_ci), or execute Testbench CI checks against simulation metrics/runs (run_tb_ci). Always use this tool instead of shell commandExecution for workbench UI/project operations.',
         _object({
-            'operation': {'type': 'string', 'enum': ['read_state', 'new_project', 'switch_project', 'load_rnl', 'edit_design_vars', 'sync_to_sim', 'open_waveforms', 'set_dc_annotation', 'focus_panel', 'manage_panels']},
+            'operation': {'type': 'string', 'enum': ['read_state', 'new_project', 'switch_project', 'load_rnl', 'edit_design_vars', 'sync_to_sim', 'open_waveforms', 'set_dc_annotation', 'focus_panel', 'manage_panels', 'log_milestone', 'submit_pr', 'list_versions', 'rollback_version', 'save_tb_ci', 'run_tb_ci']},
             'arguments': _JSON,
         }, ('operation', 'arguments')), 'read'),
 ]
@@ -175,35 +175,41 @@ def _json_copy(value, limit):
         raise DomainError('Tool data exceeds its finite JSON limits or is not valid JSON.', 'invalid_tool_data') from None
 
 
-def _validate(value, schema):
+def _validate(value, schema, _path='arguments'):
     expected = schema.get('type')
     if isinstance(expected, list):
         matches = any(_type_matches(value, item) for item in expected)
     else:
         matches = expected is None or _type_matches(value, expected)
     if not matches or 'enum' in schema and value not in schema['enum']:
-        raise DomainError('Tool argument type or enum does not match its schema.', 'invalid_tool_arguments')
+        if 'enum' in schema and matches:
+            allowed = ', '.join(repr(x) for x in schema['enum'][:24])
+            raise DomainError(f"Tool argument '{_path}' value {value!r} does not match allowed enum [{allowed}].", 'invalid_tool_arguments')
+        raise DomainError(f"Tool argument '{_path}' type does not match its schema (expected {expected}).", 'invalid_tool_arguments')
     if type(value) is dict:
         properties = schema.get('properties', {})
-        if not set(schema.get('required', ())) <= set(value) or len(value) > schema.get('maxProperties', 16384):
-            raise DomainError('Tool argument fields are incomplete or oversized.', 'invalid_tool_arguments')
+        missing = sorted(set(schema.get('required', ())) - set(value))
+        if missing or len(value) > schema.get('maxProperties', 16384):
+            detail = f" missing required fields: {', '.join(missing)}" if missing else ' oversized object'
+            raise DomainError(f"Tool argument '{_path}' fields are incomplete or oversized ({detail.strip()}).", 'invalid_tool_arguments')
         for key, item in value.items():
-            if key in properties: _validate(item, properties[key])
+            child_path = f'{_path}.{key}' if _path else key
+            if key in properties: _validate(item, properties[key], child_path)
             elif schema.get('additionalProperties') is False:
-                raise DomainError('Unexpected tool argument; model arguments cannot choose paths or approvals.', 'invalid_tool_arguments')
-            elif isinstance(schema.get('additionalProperties'), dict): _validate(item, schema['additionalProperties'])
+                raise DomainError(f"Unexpected tool argument '{child_path}'; model arguments cannot choose paths or approvals.", 'invalid_tool_arguments')
+            elif isinstance(schema.get('additionalProperties'), dict): _validate(item, schema['additionalProperties'], child_path)
     elif type(value) is list:
         if not schema.get('minItems', 0) <= len(value) <= schema.get('maxItems', 200000):
-            raise DomainError('Tool array length is out of bounds.', 'invalid_tool_arguments')
+            raise DomainError(f"Tool array '{_path}' length is out of bounds.", 'invalid_tool_arguments')
         if schema.get('uniqueItems') and len({json.dumps(item, sort_keys=True) for item in value}) != len(value):
-            raise DomainError('Tool array items must be distinct.', 'invalid_tool_arguments')
-        for item in value: _validate(item, schema.get('items', {}))
+            raise DomainError(f"Tool array '{_path}' items must be distinct.", 'invalid_tool_arguments')
+        for idx, item in enumerate(value): _validate(item, schema.get('items', {}), f'{_path}[{idx}]')
     elif type(value) is str:
         if not schema.get('minLength', 0) <= len(value) <= schema.get('maxLength', 1024 * 1024) or 'pattern' in schema and not re.fullmatch(schema['pattern'], value):
-            raise DomainError('Tool string length or format is invalid.', 'invalid_tool_arguments')
+            raise DomainError(f"Tool string '{_path}' length or format is invalid.", 'invalid_tool_arguments')
     elif type(value) in (int, float):
         if value < schema.get('minimum', float('-inf')) or value > schema.get('maximum', float('inf')):
-            raise DomainError('Tool numeric argument is out of bounds.', 'invalid_tool_arguments')
+            raise DomainError(f"Tool numeric argument '{_path}' is out of bounds.", 'invalid_tool_arguments')
 
 
 def _type_matches(value, expected):

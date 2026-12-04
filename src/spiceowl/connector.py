@@ -341,6 +341,7 @@ def _discover_headless_connector_pids(ports: tuple[int, ...]) -> list[int]:
     if IS_WINDOWS:
         # Fallback for Windows connectors started via HKCU Run autostart or before PID markers.
         ps_cmd = (
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
             "Get-CimInstance Win32_Process | "
             "Where-Object { $_.CommandLine -and $_.CommandLine -like '*spiceowl*' -and $_.CommandLine -like '*--headless*' } | "
             "ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }"
@@ -350,6 +351,8 @@ def _discover_headless_connector_pids(ports: tuple[int, ...]) -> list[int]:
                 ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
                 timeout=6,
                 creationflags=int(getattr(subprocess, "CREATE_NO_WINDOW", 0)),
@@ -362,7 +365,7 @@ def _discover_headless_connector_pids(ports: tuple[int, ...]) -> list[int]:
                 if "spiceowl" in cmdline and " serve " in f" {cmdline} " and "--headless" in cmdline:
                     if any(tok in cmdline for tok in port_tokens):
                         pids.append(int(parts[0]))
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError, UnicodeError):
             pass
         return pids
 
@@ -371,6 +374,8 @@ def _discover_headless_connector_pids(ports: tuple[int, ...]) -> list[int]:
             ["ps", "-axo", "pid=,command="],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=5,
         )
@@ -527,6 +532,8 @@ def start_connector_background(
         "--port",
         str(int(target_port)),
         "--headless",
+        "--frame-ancestor",
+        "https://ainalog-dev.github.io",
         "--frame-ancestor",
         "https://chipdock-dev.github.io",
     ]
@@ -753,8 +760,25 @@ def _install_windows(
     dry_run: bool = False,
 ) -> dict:
     py = _python_for_background()
-    command = f'"{py}" -X utf8 -m spiceowl --data-dir "{data_dir}" connector handle-uri "%1" --port {int(port)}'
-    autostart_cmd = f'"{py}" -X utf8 -m spiceowl --data-dir "{data_dir}" serve --port {int(port)} --headless --enable-direct-exec'
+    src_root = _needs_source_pythonpath()
+    frame_flags = "--frame-ancestor https://ainalog-dev.github.io --frame-ancestor https://chipdock-dev.github.io"
+    if src_root is not None:
+        launcher = data_dir / "connector_launcher.pyw"
+        if not dry_run:
+            data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            launcher.write_text(
+                "import sys\n"
+                f"sys.path.insert(0, {str(src_root)!r})\n"
+                "from spiceowl.cli.main import main\n"
+                "raise SystemExit(main(sys.argv[1:]))\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+        command = f'"{py}" -X utf8 "{launcher}" --data-dir "{data_dir}" connector handle-uri "%1" --port {int(port)}'
+        autostart_cmd = f'"{py}" -X utf8 "{launcher}" --data-dir "{data_dir}" serve --port {int(port)} --headless {frame_flags} --enable-direct-exec'
+    else:
+        command = f'"{py}" -X utf8 -m spiceowl --data-dir "{data_dir}" connector handle-uri "%1" --port {int(port)}'
+        autostart_cmd = f'"{py}" -X utf8 -m spiceowl --data-dir "{data_dir}" serve --port {int(port)} --headless {frame_flags} --enable-direct-exec'
     reg_entries = {
         r"HKCU\Software\Classes\spiceowl": "URL:SpiceOwl Connector Protocol",
         r"HKCU\Software\Classes\spiceowl\URL Protocol": "",

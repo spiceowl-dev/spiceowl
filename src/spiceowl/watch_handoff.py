@@ -27,7 +27,7 @@ import os
 from pathlib import Path
 import uuid
 
-from spiceowl._platform import file_lock
+from spiceowl._platform import atomic_replace, file_lock
 from spiceowl.domain.common import DomainError, utcnow
 from spiceowl.night_watch_script import NightWatchScriptStore
 
@@ -69,12 +69,12 @@ def _atomic_write_json(path: Path, value: dict) -> None:
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
             json.dump(value, stream, indent=2, ensure_ascii=False, allow_nan=False)
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
-        temp.replace(path)
+        atomic_replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
 
@@ -1048,11 +1048,10 @@ def build_completion_report_prompt(
     if report_mode == "fast":
         lines.extend([
             "",
-            "【⚡ 快速报告模式 · 目标：1 分钟内极速出稿（最多 2~4 步工具调用），遵循 `spiceowl-sim-report-fast` 规范】",
-            "1. **严禁手写 HTML/CSS/JS，严禁启动浏览器截图自检，严禁无意义多次复算！**",
-            "2. 如需确认 1~3 个核心数字（如增益/带宽/功耗/建立时间），仅做一次轻量 `spiceowl_direct_read`（`report` / `waveform_measure` / `waveform_query`），严禁编造未观测数据。",
-            f'3. 直接调用零审批工具 `spiceowl_direct_control(operation="render_fast_report", arguments={{"run_id": {run_id_json}, "title": "...", "summary": "<2~4 句简洁中文结论>", "highlights": ["..."], "kpis": [{{"label": "...", "value": "...", "status": "pass|warn|fail|info"}}], "plots": [{{"title": "...", "signals": ["..."]}}]}})` 一键生成并落盘。',
-            "4. SpiceOwl 后端会自动抓取真实 `results.raw` 波形（支持 `A - B`、`(A + B)/2` 表达式）、绘制高清交互式 SVG 图表并套用预设框架落盘——你只需写一段简洁清晰的中文总结并挑选 2~3 组关键信号即可（不传 `plots` 也会自动挑图）。",
+            "【⚡ 高质量快速报告模式 · 遵循 `spiceowl-sim-report-fast` 规范】",
+            "1. 复用内置模板与高精 SVG 引擎（免手写 HTML/CSS/JS，不启动无头浏览器截屏）；如内置波形索引未覆盖某类数据（如 ASCII 噪声谱/FFT/跨迭代曲线），可通过 `plots[].series` 直接传实测数组或用轻量 Python 生成 `images` 嵌入。",
+            "2. 核实真实数据后，直接调用零审批工具 `spiceowl_direct_control(operation=\"render_fast_report\", arguments={...})`（`run_id` = " + run_id_json + "），按任务实际填充：`title`、`summary`、`highlights`、`kpis`（带 `spec`/`margin`）、`spec_table`（逐项核对用户提出的全部指标）、`plots`（2~5 张按物理意义清晰分组的图：对数频率波特图 `db20(...)`/`phase(...)`、局部放大的瞬态阶跃图且不混入无关直流偏置）、`iterations`（如有迭代优化）、`tables`（器件尺寸/DC 工作点/Corner 表）、`dimensions`（如实填五维状态，避免 `unknown`）与 `notes`。",
+            "3. 调用后检查返回的 `plot_manifest`、`sections_included` 与 `warnings`；若发现图表量级不合适、遗漏关键指标或有提取告警，允许自由调整参数再覆盖生成 1 次精修版，最后在回复中附上返回的 `markdown_link`。",
         ])
     else:
         lines.extend([
@@ -1150,11 +1149,10 @@ def build_scope_report_prompt(
     if report_mode == "fast":
         lines.extend([
             "",
-            "【⚡ 快速报告模式 · 目标：1 分钟内极速出稿（最多 2~4 步工具调用），遵循 `spiceowl-sim-report-fast` 规范】",
-            "1. **严禁手写 HTML/CSS/JS，严禁启动浏览器截图自检，严禁无意义多次复算！**",
-            "2. 如需核实 1~3 项跨任务关键指标，仅对代表性任务做轻量只读查询（`report` / `ai_report` / `waveform_measure`），严禁编造未观测数据。",
-            f'3. 直接调用零审批工具 `spiceowl_direct_control(operation="render_fast_scope_report", arguments={{"scope": {scope_json}, "project": {proj_json}, "testbench": {tb_json}, "run_ids": {rids_preview}, "title": "...", "summary": "<2~4 句简洁中文综合结论>", "highlights": ["..."], "kpis": [...], "comparison_rows": [...], "plots": [{{"run_id": "...", "title": "...", "signals": ["..."]}}]}})` 一键生成并归档。',
-            "4. SpiceOwl 后端会自动汇总全部任务状态、构建横向对比表、抓取代表性任务的真实波形并绘制高清交互式 SVG 图表后套用预设框架落盘（不传 `plots` 也会自动挑图）。",
+            "【⚡ 高质量快速综合报告模式 · 遵循 `spiceowl-sim-report-fast` 规范】",
+            "1. 复用内置模板与高精 SVG 引擎（免手写 HTML/CSS/JS，不启动无头浏览器截屏）；跨任务/跨 Corner 对比可用 `comparison_rows`、`tables`、`iterations`、`spec_table` 及自定义 `plots[].series`/`images` 完整呈现。",
+            f'2. 直接调用零审批工具 `spiceowl_direct_control(operation="render_fast_scope_report", arguments={{"scope": {scope_json}, "project": {proj_json}, "testbench": {tb_json}, "run_ids": {rids_preview}, "title": "...", "summary": "...", "highlights": ["..."], "kpis": [...], "spec_table": [...], "comparison_rows": [...], "iterations": [...], "tables": [...], "dimensions": {{...}}, "plots": [...]}})` 生成并归档。',
+            "3. 检查返回的 `plot_manifest`、`sections_included` 与 `warnings`，如有缺漏或选图不佳可自由微调覆盖 1 次，并在最终回复中附上 `markdown_link`。",
         ])
     else:
         lines.extend([

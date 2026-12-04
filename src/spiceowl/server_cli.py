@@ -39,8 +39,10 @@ from spiceowl._platform import (
     IS_WINDOWS,
     chmod_private,
     default_state_dir,
+    is_pid_alive,
     popen_isolation_kwargs,
     terminate_process_tree,
+    windows_no_window_kwargs,
 )
 from spiceowl.adapters.executors.ssh import LOCAL_SSH_TARGET
 from spiceowl.adapters.simulators.probes import validate_tool
@@ -561,17 +563,7 @@ def _probe_local_server(port: int, *, timeout: float = 0.8) -> dict | None:
 def _is_pid_alive(pid: int | None) -> bool:
     if not pid or pid <= 0:
         return False
-    if IS_WINDOWS:
-        return True
-    try:
-        os.kill(int(pid), 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
+    return is_pid_alive(int(pid))
 
 
 def _write_server_markers(state_dir: Path, *, pid: int, port: int, bind_host: str = "0.0.0.0") -> None:
@@ -697,6 +689,7 @@ def stop_server_daemon(*, data_dir: str | Path | None = None) -> dict:
                 stderr=subprocess.DEVNULL,
                 check=False,
                 timeout=5,
+                **windows_no_window_kwargs(),
             )
             stopped = res.returncode == 0
         else:

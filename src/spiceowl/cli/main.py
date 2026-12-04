@@ -632,11 +632,36 @@ def parser():
     return result
 
 
+def _ensure_utf8_console_stdio() -> None:
+    """Prevent UnicodeEncodeError on Chinese Windows (cp936/GBK) consoles when printing UTF-8/emoji."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None:
+            continue
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def output(value):
-    print(json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False))
+    text = json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False)
+    if sys.stdout is None:
+        return
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        buf = getattr(sys.stdout, "buffer", None)
+        if buf is not None:
+            buf.write((text + "\n").encode("utf-8", errors="replace"))
+            buf.flush()
+        else:
+            print(json.dumps(value, indent=2, ensure_ascii=True, allow_nan=False))
 
 
 def main(argv=None):
+    _ensure_utf8_console_stdio()
     args = parser().parse_args(argv)
     try:
         if args.command == "server":
@@ -1266,8 +1291,10 @@ def main(argv=None):
                     from spiceowl.web.server import DEFAULT_WEB_ORIGINS
                     extra_origins = set(DEFAULT_WEB_ORIGINS) | set(args.allowed_origin)
                 frame_ancestors = list(args.frame_ancestor or ())
-                if args.headless and "https://chipdock-dev.github.io" not in frame_ancestors:
-                    frame_ancestors.append("https://chipdock-dev.github.io")
+                if args.headless:
+                    for default_ancestor in ("https://ainalog-dev.github.io", "https://chipdock-dev.github.io"):
+                        if default_ancestor not in frame_ancestors:
+                            frame_ancestors.append(default_ancestor)
                 server_kwargs = dict(
                     live_client_config=args.live_client_config,
                     codex_executable=args.codex_executable,

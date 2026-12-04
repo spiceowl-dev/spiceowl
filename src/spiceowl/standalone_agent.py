@@ -133,15 +133,86 @@ def _apply_netlist_edits(netlist_text: str, edits: list) -> str:
         if type(replace_all) is not bool:
             raise DomainError('netlist_edits replace_all must be a boolean.', 'invalid_tool_arguments')
         count = updated.count(find)
-        if count == 0:
-            raise DomainError('netlist_edits target was not found in the active netlist.', 'invalid_tool_arguments')
-        if count > 1 and not replace_all:
+        if count > 0:
+            if count > 1 and not replace_all:
+                raise DomainError(
+                    'netlist_edits target matched multiple locations; add more context or set replace_all=true.',
+                    'invalid_tool_arguments',
+                )
+            updated = updated.replace(find, replace) if replace_all else updated.replace(find, replace, 1)
+            continue
+        # Safe fallback: tolerate CRLF vs LF and horizontal whitespace differences ONLY when the match is unambiguous.
+        tokens = [re.escape(part) for part in re.split(r'[ \t]+', find.replace('\r\n', '\n').replace('\r', '\n'))]
+        pattern_str = r'[ \t]+'.join(tokens).replace(r'\n', r'\r?\n')
+        matches = list(re.finditer(pattern_str, updated))
+        if len(matches) == 1 or (len(matches) > 1 and replace_all):
+            updated = re.sub(pattern_str, lambda _: replace, updated, count=0 if replace_all else 1)
+            continue
+        if len(matches) > 1:
             raise DomainError(
                 'netlist_edits target matched multiple locations; add more context or set replace_all=true.',
                 'invalid_tool_arguments',
             )
-        updated = updated.replace(find, replace) if replace_all else updated.replace(find, replace, 1)
+        param_lines = [
+            ln.strip() for ln in updated.splitlines()
+            if re.match(r'^\s*(?:parameters|\.param)\b', ln, re.IGNORECASE)
+        ][:4]
+        include_lines = [
+            ln.strip() for ln in updated.splitlines()
+            if re.match(r'^\s*(?:include|\.include|\.lib)\b', ln, re.IGNORECASE) or 'section=' in ln.lower()
+        ][:4]
+        hints = []
+        if param_lines:
+            hints.append(f"Current parameter lines: {' | '.join(param_lines)}")
+        if include_lines:
+            hints.append(f"Current include/section lines: {' | '.join(include_lines)}")
+        hint = (' ' + ' ; '.join(hints)) if hints else ''
+        raise DomainError(
+            f'netlist_edits target was not found in the active netlist.{hint} '
+            'Call chipdock_workbench(operation="read_state", arguments={}) to inspect the latest active netlist.',
+            'invalid_tool_arguments',
+        )
     return updated
+
+
+def _apply_design_var_edits_to_text(netlist_text: str, norm_edits: list[dict]) -> str:
+    """Mirror frontend edit_design_vars in-place on backend cached netlist text so subsequent netlist_edits stay in sync."""
+    if not isinstance(netlist_text, str) or not netlist_text:
+        return netlist_text
+    eol = '\r\n' if '\r\n' in netlist_text else '\n'
+    lines = re.split(r'\r\n|\n|\r', netlist_text)
+    for item in norm_edits:
+        name = str(item.get('name') or '').strip()
+        value = str(item.get('value') or '').strip()
+        if not name or not value:
+            continue
+        esc = re.escape(name)
+        param_pat = re.compile(rf'(\b{esc}\s*=\s*)([^\s,;()]+)', re.IGNORECASE)
+        applied = False
+        # First pass: update `.param` / `parameters` lines.
+        for idx, line in enumerate(lines):
+            stripped = line.lstrip()
+            if not stripped or stripped.startswith('*') or stripped.startswith('//'):
+                continue
+            if re.match(r'^(?:\.param|parameters)\b', stripped, re.IGNORECASE) and param_pat.search(line):
+                lines[idx] = param_pat.sub(lambda m: f'{m.group(1)}{value}', line, count=1)
+                applied = True
+                break
+        if applied:
+            continue
+        # Second pass: support `INST.param` notation on device lines.
+        if '.' in name:
+            inst_name, dev_param = name.split('.', 1)
+            dev_pat = re.compile(rf'(\b{re.escape(dev_param)}\s*=\s*)([^\s,;()]+)', re.IGNORECASE)
+            for idx, line in enumerate(lines):
+                stripped = line.lstrip()
+                if not stripped or stripped.startswith('*') or stripped.startswith('//'):
+                    continue
+                first_tok = stripped.split()[0]
+                if first_tok.lower() == inst_name.lower() and dev_pat.search(line):
+                    lines[idx] = dev_pat.sub(lambda m: f'{m.group(1)}{value}', line, count=1)
+                    break
+    return eol.join(lines)
 
 
 _GEN_RNL_HEADER_RE = re.compile(
@@ -234,7 +305,7 @@ def _build_new_project_template(
     if simulator == 'ngspice':
         if kind == 'rc':
             return (
-                f'* {project_name} / {cell_name} — RC Low-Pass Starter\n'
+                f'* {project_name} / {cell_name} - RC Low-Pass Starter\n'
                 '.param RVAL=1k CVAL=1p\n'
                 'Vin in 0 dc 0 ac 1 pulse(0 1.8 5n 100p 100p 40n 100n)\n'
                 'R1 in out {RVAL}\n'
@@ -246,7 +317,7 @@ def _build_new_project_template(
             )
         if kind == 'inverter':
             return (
-                f'* {project_name} / {cell_name} — CMOS Inverter Starter\n'
+                f'* {project_name} / {cell_name} - CMOS Inverter Starter\n'
                 '.param VDD=1.8 WN=1u WP=2u L=180n CL=100f\n'
                 '.model nch nmos level=1 vto=0.45 kp=180u lambda=0.04\n'
                 '.model pch pmos level=1 vto=-0.45 kp=80u lambda=0.04\n'
@@ -262,7 +333,7 @@ def _build_new_project_template(
             )
         if kind == 'diffpair':
             return (
-                f'* {project_name} / {cell_name} — Differential Pair Starter\n'
+                f'* {project_name} / {cell_name} - Differential Pair Starter\n'
                 '.param VDD=1.8 VCM=0.9 ITAIL=200u W1=10u L1=360n RD=5k CL=1p\n'
                 '.model nch nmos level=1 vto=0.45 kp=180u lambda=0.04\n'
                 'Vdd vdd 0 {VDD}\n'
@@ -280,14 +351,14 @@ def _build_new_project_template(
                 '.end\n'
             )
         return (
-            f'* {project_name} / {cell_name} — Blank Schematic\n'
+            f'* {project_name} / {cell_name} - Blank Schematic\n'
             '.param VDD=1.8\n'
             '.end\n'
         )
     # Spectre default
     if kind == 'rc':
         return (
-            f'// {project_name} / {cell_name} — RC Low-Pass Starter\n'
+            f'// {project_name} / {cell_name} - RC Low-Pass Starter\n'
             'simulator lang=spectre\n'
             'parameters RVAL=1k CVAL=1p\n'
             'Vin (in 0) vsource dc=0 mag=1 type=pulse val0=0 val1=1.8 delay=5n rise=100p fall=100p width=40n period=100n\n'
@@ -299,7 +370,7 @@ def _build_new_project_template(
         )
     if kind == 'inverter':
         return (
-            f'// {project_name} / {cell_name} — CMOS Inverter Starter\n'
+            f'// {project_name} / {cell_name} - CMOS Inverter Starter\n'
             'simulator lang=spectre\n'
             'parameters VDD=1.8 WN=1u WP=2u L=180n CL=100f\n'
             'model nch mos1 type=n vto=0.45 kp=180u lambda=0.04\n'
@@ -315,7 +386,7 @@ def _build_new_project_template(
         )
     if kind == 'diffpair':
         return (
-            f'// {project_name} / {cell_name} — Differential Pair Starter\n'
+            f'// {project_name} / {cell_name} - Differential Pair Starter\n'
             'simulator lang=spectre\n'
             'parameters VDD=1.8 VCM=0.9 ITAIL=200u W1=10u L1=360n RD=5k CL=1p\n'
             'model nch mos1 type=n vto=0.45 kp=180u lambda=0.04\n'
@@ -333,7 +404,7 @@ def _build_new_project_template(
             'acSim ac start=100 stop=1G dec=40\n'
         )
     return (
-        f'// {project_name} / {cell_name} — Blank Schematic\n'
+        f'// {project_name} / {cell_name} - Blank Schematic\n'
         'simulator lang=spectre\n'
         'global 0\n'
         'parameters VDD=1.8\n'
@@ -490,9 +561,15 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                                 ui_patch_sink=None, ssh_dir=None,
                                 active_source_box=None, circuitgit_entry_box=None,
                                 chipdock_status_box=None,
+                                waveform_stage_store=None,
+                                vcs_store=None,
                                 on_run_launched=None,
                                 ui_base_url_box=None, browser_opener=None):
     from spiceowl.read_api import open_read_views
+    from spiceowl.waveform_stage import WaveformStageStore
+    from spiceowl.circuit_vcs import CircuitVcsStore, normalize_vcs_key
+    stage_store = waveform_stage_store if waveform_stage_store is not None else WaveformStageStore()
+    circuit_vcs = vcs_store if vcs_store is not None else CircuitVcsStore(controller.store.directory / 'circuit_vcs')
     ssh_cfg = (Path(ssh_dir) / 'config') if ssh_dir else (Path.home() / '.ssh' / 'config')
 
     def library_browse(args, **_):
@@ -854,8 +931,9 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 raise DomainError("new_project simulator must be 'spectre' or 'ngspice'.", 'invalid_tool_arguments')
             raw_cell = str(params.get('cell_name') or '').strip()
             raw_project = str(params.get('project_name') or '').strip()
-            raw_file = str(params.get('file_name') or '').strip()
-            cell_name = _sanitize_project_token(raw_cell or (Path(raw_file).stem if raw_file else '') or raw_project, 'new_circuit')
+            raw_file = re.split(r'[\\/]+', str(params.get('file_name') or '').strip())[-1].strip()
+            raw_stem = Path(raw_file).stem if raw_file else ''
+            cell_name = _sanitize_project_token(raw_cell or raw_stem or raw_project, 'new_circuit')
             project_name = (raw_project or raw_cell or cell_name)[:180]
             default_ext = '.sp' if simulator == 'ngspice' else '.scs'
             file_name = raw_file or f'{cell_name}{default_ext}'
@@ -982,7 +1060,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 isinstance(params.get('append_netlist'), str) and bool(params['append_netlist'].strip())
             )
             req_cell = str(params.get('cell_name') or '').strip()
-            req_file = str(params.get('file_name') or '').strip()
+            req_file = re.split(r'[\\/]+', str(params.get('file_name') or '').strip())[-1].strip()
             req_project = str(params.get('project_name') or '').strip()
             target_changed = bool(
                 cached and (
@@ -1088,6 +1166,13 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 if not name or not value or any(ch.isspace() for ch in value):
                     raise DomainError('Each edit_design_vars item requires a non-empty name and whitespace-free value.', 'invalid_tool_arguments')
                 norm_edits.append({'name': name[:128], 'value': value[:128]})
+            # Keep backend active_source_box & circuitgit_entry_box netlists in sync so follow-up netlist_edits match.
+            if isinstance(source_box.get('netlist_text'), str) and source_box['netlist_text']:
+                source_box['netlist_text'] = _apply_design_var_edits_to_text(source_box['netlist_text'], norm_edits)
+            if isinstance(circuitgit_entry_box, dict) and isinstance(circuitgit_entry_box.get('entry'), dict):
+                entry_txt = circuitgit_entry_box['entry'].get('netlist_text')
+                if isinstance(entry_txt, str) and entry_txt:
+                    circuitgit_entry_box['entry']['netlist_text'] = _apply_design_var_edits_to_text(entry_txt, norm_edits)
             revision = ui_patch_sink('chipdock_action', {
                 'operation': 'edit_design_vars',
                 'edits': norm_edits,
@@ -1107,17 +1192,73 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             return {'applied': True, 'synced_to_ui': revision is not None, 'revision': revision, 'operation': 'sync_to_sim'}
 
         if op == 'open_waveforms':
-            allowed = {'run_id', 'view_id', 'compare_prev'}
+            allowed = {
+                'run_id', 'view_id', 'compare_prev',
+                'mode', 'title', 'label', 'focus_reason', 'reason', 'subtitle', 'circuit_id',
+                'dataset', 'signals', 'strips', 'runs', 'series', 'views', 'active_view_id',
+                'x_min', 'x_max', 'x_scale', 'y_scale', 'x_label', 'x_unit', 'y_unit', 'y_range',
+                'ref_lines', 'hlines', 'v_lines', 'vlines', 'markers', 'annotations', 'bands',
+                'specs', 'auto_annotate', 'replace',
+            }
             unknown = set(params) - allowed
             if unknown:
                 raise DomainError(f'Unsupported open_waveforms arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')
+            req_mode = str(params.get('mode') or '').strip().lower()
+            if req_mode and req_mode not in ('raw', 'debug', 'gallery'):
+                raise DomainError('open_waveforms mode must be one of raw, debug, gallery.', 'invalid_tool_arguments')
+            if 'compare_prev' in params and type(params['compare_prev']) is not bool:
+                raise DomainError('compare_prev must be a boolean.', 'invalid_tool_arguments')
+            if 'auto_annotate' in params and type(params['auto_annotate']) is not bool:
+                raise DomainError('auto_annotate must be a boolean.', 'invalid_tool_arguments')
+            if 'replace' in params and type(params['replace']) is not bool:
+                raise DomainError('replace must be a boolean.', 'invalid_tool_arguments')
+
+            rich_keys = {'dataset', 'signals', 'strips', 'runs', 'series', 'views', 'title', 'focus_reason', 'reason'}
+            is_stage_push = req_mode in ('debug', 'gallery') or bool(set(params) & rich_keys)
+            if is_stage_push and req_mode != 'raw':
+                from spiceowl.waveform_stage import build_waveform_stage_dataset
+                prev_state = stage_store.get().get('stage')
+                stage_rec, summary = build_waveform_stage_dataset(
+                    direct_manager,
+                    params,
+                    previous_stage=prev_state,
+                )
+                stored = stage_store.update(stage_rec)
+                action_payload = {
+                    'operation': 'open_waveforms',
+                    'mode': summary['mode'],
+                    'stage_revision': stored['revision'],
+                    'active_view_id': summary['active_view_id'],
+                    'title': summary['title'],
+                    'focus_reason': summary['focus_reason'],
+                    'view_count': summary['view_count'],
+                }
+                if summary.get('primary_run_id'):
+                    action_payload['run_id'] = summary['primary_run_id']
+                revision = ui_patch_sink('chipdock_action', action_payload) if callable(ui_patch_sink) else None
+                return {
+                    'applied': True,
+                    'synced_to_ui': revision is not None,
+                    'revision': revision,
+                    'operation': 'open_waveforms',
+                    'mode': summary['mode'],
+                    'stage_revision': stored['revision'],
+                    'run_id': summary.get('primary_run_id'),
+                    'active_view_id': summary['active_view_id'],
+                    'title': summary['title'],
+                    'focus_reason': summary['focus_reason'],
+                    'view_count': summary['view_count'],
+                    'views_summary': summary['views_summary'],
+                    'warnings': summary['warnings'],
+                }
+
             run_id = str(params.get('run_id') or '').strip()
             view_id = str(params.get('view_id') or '').strip()
             if not run_id and not view_id:
-                raise DomainError('open_waveforms requires run_id or view_id.', 'invalid_tool_arguments')
-            if 'compare_prev' in params and type(params['compare_prev']) is not bool:
-                raise DomainError('compare_prev must be a boolean.', 'invalid_tool_arguments')
+                raise DomainError('open_waveforms requires run_id, view_id, or live stage fields (dataset/signals/strips/runs/series/views).', 'invalid_tool_arguments')
             action_payload = {'operation': 'open_waveforms'}
+            if req_mode == 'raw':
+                action_payload['mode'] = 'raw'
             if run_id:
                 action_payload['run_id'] = run_id
             if view_id:
@@ -1128,10 +1269,10 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             return {'applied': True, 'synced_to_ui': revision is not None, 'revision': revision, **action_payload}
 
         if op == 'set_dc_annotation':
-            allowed = {'enabled', 'preset'}
+            allowed = {'enabled', 'preset', 'run_id'}
             unknown = set(params) - allowed
             if unknown or not params:
-                raise DomainError('set_dc_annotation accepts only enabled (bool) and/or preset (off|nodes|compact|full).', 'invalid_tool_arguments')
+                raise DomainError('set_dc_annotation accepts enabled (bool), preset (off|nodes|compact|full), and optional run_id.', 'invalid_tool_arguments')
             action_payload = {'operation': 'set_dc_annotation'}
             if 'enabled' in params:
                 if type(params['enabled']) is not bool:
@@ -1141,6 +1282,11 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 if params['preset'] not in ('off', 'nodes', 'compact', 'full'):
                     raise DomainError('preset must be one of off, nodes, compact, full.', 'invalid_tool_arguments')
                 action_payload['preset'] = params['preset']
+            if 'run_id' in params:
+                rid = str(params.get('run_id') or '').strip()
+                if not rid or len(rid) > 160:
+                    raise DomainError('run_id must be a bounded non-empty string.', 'invalid_tool_arguments')
+                action_payload['run_id'] = rid
             revision = ui_patch_sink('chipdock_action', action_payload) if callable(ui_patch_sink) else None
             return {'applied': True, 'synced_to_ui': revision is not None, 'revision': revision, **action_payload}
 
@@ -1265,12 +1411,370 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 res['panels'] = receipt['panels']
             return res
 
+        def _resolve_vcs_identity(p: dict) -> tuple[str, str, str, str, dict]:
+            cached = _active_cached_payload() or {}
+            lib_label = str(
+                p.get('library_name') or p.get('lib_name') or p.get('project_name')
+                or cached.get('lib_name') or cached.get('project_name') or 'workspace'
+            ).strip()[:180]
+            cell_label = str(
+                p.get('cell_name') or p.get('cell_id')
+                or cached.get('cell_name')
+                or (Path(str(p.get('file_name') or cached.get('file_name') or 'circuit.scs')).stem)
+            ).strip()[:180]
+            lib_key = normalize_vcs_key(p.get('lib_key') or p.get('library_id') or lib_label, 'workspace')
+            cell_key = normalize_vcs_key(p.get('cell_key') or p.get('cell_id') or cell_label, 'top')
+            return lib_key, cell_key, lib_label, cell_label, cached
+
+        if op == 'log_milestone':
+            allowed = {
+                'version', 'title', 'status', 'reason_unmet', 'circuit_changes',
+                'metrics', 'run_id', 'steps', 'submit_pr', 'labels',
+            }
+            unknown = set(params) - allowed
+            if unknown:
+                raise DomainError(f'Unsupported log_milestone arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')
+            title = str(params.get('title') or '').strip()[:180]
+            if not title:
+                raise DomainError('log_milestone requires a non-empty title.', 'invalid_tool_arguments')
+            version = str(params.get('version') or '').strip()[:40]
+            status_val = str(params.get('status') or 'in_progress').strip().lower()
+            valid_statuses = {'in_progress', 'iterating', 'pass', 'fail', 'done'}
+            if status_val not in valid_statuses:
+                raise DomainError(f'log_milestone status must be one of {sorted(valid_statuses)}.', 'invalid_tool_arguments')
+            reason_unmet = str(params.get('reason_unmet') or '').strip()[:600]
+            circuit_changes = str(params.get('circuit_changes') or '').strip()[:800]
+            run_id_val = str(params.get('run_id') or '').strip()[:120] or None
+            metrics_out: dict[str, str] = {}
+            raw_metrics = params.get('metrics')
+            if raw_metrics is not None:
+                if not isinstance(raw_metrics, dict) or len(raw_metrics) > 24:
+                    raise DomainError('log_milestone metrics must be an object with at most 24 key/value entries.', 'invalid_tool_arguments')
+                for mk, mv in raw_metrics.items():
+                    k_str = str(mk).strip()[:64]
+                    if k_str:
+                        metrics_out[k_str] = str(mv).strip()[:96]
+            steps_out: list[str] = []
+            raw_steps = params.get('steps')
+            if raw_steps is not None:
+                if not isinstance(raw_steps, list) or len(raw_steps) > 16:
+                    raise DomainError('log_milestone steps must be a list of at most 16 short strings.', 'invalid_tool_arguments')
+                for st_item in raw_steps:
+                    st_text = str(st_item or '').strip()[:180]
+                    if st_text:
+                        steps_out.append(st_text)
+            action_payload = {
+                'operation': 'log_milestone',
+                'version': version,
+                'title': title,
+                'status': status_val,
+                'reason_unmet': reason_unmet,
+                'circuit_changes': circuit_changes,
+                'metrics': metrics_out,
+                'run_id': run_id_val,
+                'steps': steps_out,
+                'logged_at': utcnow(),
+            }
+            revision = ui_patch_sink('chipdock_action', action_payload) if callable(ui_patch_sink) else None
+            out_res = {
+                'applied': True,
+                'synced_to_ui': revision is not None,
+                'revision': revision,
+                **action_payload,
+            }
+            if params.get('submit_pr') is True:
+                lib_key, cell_key, lib_label, cell_label, cached = _resolve_vcs_identity(params)
+                active_text = str(cached.get('text') or '')
+                if active_text.strip():
+                    raw_labels = [str(x).strip() for x in (params.get('labels') or []) if str(x).strip()]
+                    if status_val:
+                        raw_labels.append(status_val)
+                    pr_out = circuit_vcs.submit_pr(
+                        lib_key,
+                        cell_key,
+                        title=title,
+                        version=version,
+                        labels=raw_labels,
+                        reason_unmet=reason_unmet,
+                        circuit_changes=circuit_changes,
+                        metrics=metrics_out,
+                        run_id=run_id_val,
+                        file_name=str(cached.get('file_name') or f'{cell_key}.scs'),
+                        netlist_text=active_text,
+                        support_files=cached.get('support_files') or {},
+                        actor='ai',
+                        status='open',
+                        lib_label=lib_label,
+                        cell_label=cell_label,
+                        rnl_applied=cached.get('rnl_applied'),
+                    )
+                    if callable(ui_patch_sink):
+                        ui_patch_sink('chipdock_action', {
+                            'operation': 'vcs_updated',
+                            'lib_key': lib_key,
+                            'cell_key': cell_key,
+                            'pr_number': pr_out['pull_request']['pr_number'],
+                            'version': pr_out['pull_request']['version'],
+                            'title': title,
+                        })
+                    out_res['pull_request'] = pr_out['pull_request']
+            return out_res
+
+        if op == 'submit_pr':
+            allowed = {
+                'title', 'version', 'labels', 'reason_unmet', 'circuit_changes', 'body',
+                'metrics', 'run_id', 'status', 'netlist_text', 'file_name', 'support_files',
+                'library_id', 'library_name', 'lib_name', 'lib_key', 'project_name',
+                'cell_id', 'cell_name', 'cell_key', 'rnl_applied',
+            }
+            unknown = set(params) - allowed
+            if unknown:
+                raise DomainError(f'Unsupported submit_pr arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')
+            lib_key, cell_key, lib_label, cell_label, cached = _resolve_vcs_identity(params)
+            pr_title = str(params.get('title') or '').strip()[:180]
+            if not pr_title:
+                raise DomainError('submit_pr requires a non-empty title (reuse the major milestone title).', 'invalid_tool_arguments')
+            pr_text = params.get('netlist_text') if isinstance(params.get('netlist_text'), str) and params['netlist_text'].strip() else str(cached.get('text') or '')
+            if not pr_text.strip():
+                raise DomainError('submit_pr requires netlist_text or an active schematic/netlist synced to the workspace.', 'invalid_tool_arguments')
+            pr_file = str(params.get('file_name') or cached.get('file_name') or f'{cell_key}.scs').strip()
+            pr_support = dict(params['support_files']) if isinstance(params.get('support_files'), dict) else dict(cached.get('support_files') or {})
+            raw_labels = params.get('labels')
+            labels_list = [str(x).strip() for x in raw_labels if str(x).strip()][:8] if isinstance(raw_labels, list) else []
+            pr_metrics = params.get('metrics') if isinstance(params.get('metrics'), dict) else {}
+            pr_out = circuit_vcs.submit_pr(
+                lib_key,
+                cell_key,
+                title=pr_title,
+                version=str(params.get('version') or '').strip(),
+                labels=labels_list,
+                reason_unmet=str(params.get('reason_unmet') or '').strip(),
+                circuit_changes=str(params.get('circuit_changes') or '').strip(),
+                body=str(params.get('body') or '').strip(),
+                metrics=pr_metrics,
+                run_id=str(params.get('run_id') or '').strip() or None,
+                file_name=pr_file,
+                netlist_text=pr_text,
+                support_files=pr_support,
+                actor='ai',
+                status=str(params.get('status') or 'open').strip().lower(),
+                lib_label=lib_label,
+                cell_label=cell_label,
+                rnl_applied=params.get('rnl_applied') if 'rnl_applied' in params else cached.get('rnl_applied'),
+            )
+            revision = ui_patch_sink('chipdock_action', {
+                'operation': 'vcs_updated',
+                'lib_key': lib_key,
+                'cell_key': cell_key,
+                'pr_number': pr_out['pull_request']['pr_number'],
+                'version': pr_out['pull_request']['version'],
+                'title': pr_title,
+            }) if callable(ui_patch_sink) else None
+            return {
+                'applied': True,
+                'synced_to_ui': revision is not None,
+                'revision': revision,
+                'operation': 'submit_pr',
+                'lib_key': lib_key,
+                'cell_key': cell_key,
+                'pull_request': pr_out['pull_request'],
+                'version_revision': pr_out['revision'],
+                'ci_run': pr_out['ci_run'],
+            }
+
+        if op == 'list_versions':
+            allowed = {'library_id', 'library_name', 'lib_name', 'lib_key', 'project_name', 'cell_id', 'cell_name', 'cell_key'}
+            unknown = set(params) - allowed
+            if unknown:
+                raise DomainError(f'Unsupported list_versions arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')
+            lib_key, cell_key, lib_label, cell_label, _ = _resolve_vcs_identity(params)
+            st = circuit_vcs.get_state(lib_key, cell_key, lib_label=lib_label, cell_label=cell_label)
+            return {'operation': 'list_versions', **st}
+
+        if op == 'rollback_version':
+            allowed = {
+                'target', 'version', 'pr_number', 'rev_id', 'reason',
+                'library_id', 'library_name', 'lib_name', 'lib_key', 'project_name',
+                'cell_id', 'cell_name', 'cell_key', 'wait_for_render', 'wait_seconds',
+            }
+            unknown = set(params) - allowed
+            if unknown:
+                raise DomainError(f'Unsupported rollback_version arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')
+            lib_key, cell_key, lib_label, cell_label, cached = _resolve_vcs_identity(params)
+            target = params.get('target') or params.get('rev_id') or params.get('version') or (
+                f"pr#{params['pr_number']}" if params.get('pr_number') is not None else ''
+            )
+            if not str(target or '').strip():
+                raise DomainError('rollback_version requires target (e.g. "v1", "pr#2", or "rev-1").', 'invalid_tool_arguments')
+            rb = circuit_vcs.rollback(
+                lib_key,
+                cell_key,
+                target,
+                reason=str(params.get('reason') or '').strip(),
+                actor='ai',
+            )
+            restored = rb['restored']
+            payload = {
+                'text': restored['text'],
+                'file_name': restored['file_name'],
+                'project_name': restored['project_name'],
+                'lib_name': restored['lib_name'],
+                'cell_name': restored['cell_name'],
+                'view_name': str(cached.get('view_name') or 'schematic'),
+                'support_files': restored['support_files'],
+                'ssh_target': cached.get('ssh_target'),
+                'remote_path': cached.get('remote_path'),
+                'from_schematic': bool(restored['rnl_applied']),
+                'maestro_applied': bool(cached.get('maestro_applied')),
+                'maestro_config': cached.get('maestro_config'),
+                'rnl_applied': bool(restored['rnl_applied']),
+                'rnl_stats': None,
+                'warnings': [],
+                'clean': False,
+            }
+            _commit_active_project(payload, clear_first=False)
+            before_seq, client_seen = _snapshot_status_seq()
+            revision = ui_patch_sink('chipdock_action', {
+                'operation': 'rollback_version',
+                'lib_key': lib_key,
+                'cell_key': cell_key,
+                'target_version': restored['version'],
+                'target_rev_id': restored['rev_id'],
+                'rollback_rev_id': rb['rollback_revision']['rev_id'],
+                'title': rb['rollback_revision']['title'],
+                'payload': payload,
+            }) if callable(ui_patch_sink) else None
+            receipt = _wait_for_render_receipt(
+                revision,
+                wait_for_render=bool(params.get('wait_for_render', True)),
+                wait_seconds=params.get('wait_seconds', 4.0),
+                before_seq=before_seq,
+                client_seen=client_seen,
+            )
+            res = {
+                'applied': True,
+                'synced_to_ui': revision is not None,
+                'revision': revision,
+                'operation': 'rollback_version',
+                'lib_key': lib_key,
+                'cell_key': cell_key,
+                'restored_version': restored['version'],
+                'restored_rev_id': restored['rev_id'],
+                'rollback_revision': rb['rollback_revision'],
+                'render_verified': receipt is not None,
+            }
+            if receipt is not None:
+                res['render_receipt'] = receipt
+            return res
+
+        if op == 'save_tb_ci':
+            allowed = {
+                'name', 'enabled', 'tb_cell', 'tb_file', 'tb_netlist', 'tb_netlist_text',
+                'simulator', 'host_id', 'analyses', 'corners', 'specs',
+                'library_id', 'library_name', 'lib_name', 'lib_key', 'project_name',
+                'cell_id', 'cell_name', 'cell_key',
+            }
+            unknown = set(params) - allowed
+            if unknown:
+                raise DomainError(f'Unsupported save_tb_ci arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')
+            lib_key, cell_key, lib_label, cell_label, cached = _resolve_vcs_identity(params)
+            tb_text = str(params.get('tb_netlist') or params.get('tb_netlist_text') or cached.get('text') or '')
+            out = circuit_vcs.save_tb_ci(
+                lib_key,
+                cell_key,
+                name=str(params.get('name') or '').strip(),
+                enabled=bool(params.get('enabled', True)),
+                tb_cell=str(params.get('tb_cell') or cell_label).strip(),
+                tb_file=str(params.get('tb_file') or cached.get('file_name') or f'{cell_key}.scs').strip(),
+                tb_netlist=tb_text,
+                simulator=str(params.get('simulator') or 'spectre').strip().lower(),
+                host_id=str(params.get('host_id') or '').strip(),
+                analyses=params.get('analyses') if isinstance(params.get('analyses'), list) else None,
+                corners=params.get('corners') if isinstance(params.get('corners'), list) else None,
+                specs=params.get('specs') if isinstance(params.get('specs'), list) else [],
+                lib_label=lib_label,
+                cell_label=cell_label,
+            )
+            revision = ui_patch_sink('chipdock_action', {
+                'operation': 'vcs_updated',
+                'lib_key': lib_key,
+                'cell_key': cell_key,
+                'ci_name': out['ci_suite']['name'],
+                'title': f"已更新 Testbench CI：{out['ci_suite']['name']}",
+            }) if callable(ui_patch_sink) else None
+            return {
+                'applied': True,
+                'synced_to_ui': revision is not None,
+                'revision': revision,
+                'operation': 'save_tb_ci',
+                'lib_key': lib_key,
+                'cell_key': cell_key,
+                'ci_suite': {k: v for k, v in out['ci_suite'].items() if k != 'tb_netlist'},
+            }
+
+        if op == 'run_tb_ci':
+            allowed = {
+                'metrics', 'run_id', 'pr_number', 'corner', 'submit_sim', 'host_id',
+                'library_id', 'library_name', 'lib_name', 'lib_key', 'project_name',
+                'cell_id', 'cell_name', 'cell_key',
+            }
+            unknown = set(params) - allowed
+            if unknown:
+                raise DomainError(f'Unsupported run_tb_ci arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')
+            lib_key, cell_key, _, _, _ = _resolve_vcs_identity(params)
+            out = circuit_vcs.run_tb_ci(
+                lib_key,
+                cell_key,
+                metrics=params.get('metrics') if isinstance(params.get('metrics'), dict) else None,
+                run_id=str(params.get('run_id') or '').strip() or None,
+                pr_number=params.get('pr_number'),
+                corner=str(params.get('corner') or 'TT').strip(),
+                trigger='agent',
+                direct_manager=direct_manager,
+                submit_sim=bool(params.get('submit_sim', False)),
+                host_id=str(params.get('host_id') or '').strip() or None,
+            )
+            revision = ui_patch_sink('chipdock_action', {
+                'operation': 'vcs_updated',
+                'lib_key': lib_key,
+                'cell_key': cell_key,
+                'ci_status': out['ci_run']['status'],
+                'title': f"Testbench CI {out['ci_run']['status'].upper()} ({out['ci_run']['passed_count']}/{out['ci_run']['total']})",
+            }) if callable(ui_patch_sink) else None
+            return {
+                'applied': True,
+                'synced_to_ui': revision is not None,
+                'revision': revision,
+                'operation': 'run_tb_ci',
+                'lib_key': lib_key,
+                'cell_key': cell_key,
+                'ci_run': out['ci_run'],
+                'submitted_sim_run': out['submitted_sim_run'],
+            }
+
         raise DomainError(f'Unknown chipdock_workbench operation: {op!r}.', 'invalid_tool_arguments')
+
+    def _recommend_hosts_handler(args, **_):
+        raw_req = args.get('requirements')
+        if not isinstance(raw_req, dict):
+            raise DomainError('requirements must be an object.', 'invalid_tool_arguments')
+        norm_req = dict(raw_req)
+        if 'cpus' in norm_req and 'cpu_count' not in norm_req:
+            raw_cpus = norm_req.pop('cpus')
+            if type(raw_cpus) is bool or not isinstance(raw_cpus, int):
+                raise DomainError('Requested cpus must be an integer.', 'invalid_requirements')
+            norm_req['cpu_count'] = raw_cpus
+        if 'memory_gib' in norm_req and 'memory_bytes' not in norm_req:
+            raw_mem = norm_req.pop('memory_gib')
+            if type(raw_mem) is bool or not isinstance(raw_mem, (int, float)) or raw_mem <= 0:
+                raise DomainError('Requested memory_gib must be a positive number.', 'invalid_requirements')
+            norm_req['memory_bytes'] = int(round(float(raw_mem) * (2 ** 30)))
+        return controller.hosts.recommend(norm_req, args['host_ids'])
 
     handlers = {
         'spiceowl_probe_host': lambda args, **_: controller.hosts.probe(args['host_id']),
         'spiceowl_scan_resources': lambda args, **_: controller.hosts.scan(args['host_ids']),
-        'spiceowl_recommend_hosts': lambda args, **_: controller.hosts.recommend(args['requirements'], args['host_ids']),
+        'spiceowl_recommend_hosts': _recommend_hosts_handler,
         'spiceowl_library_browse': library_browse,
         'spiceowl_library_open': library_open,
         'spiceowl_ui_configure': ui_configure,
@@ -1321,9 +1825,32 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             op, params = args['operation'], args['arguments']
             try:
                 if op == 'list':
-                    if params:
-                        raise DomainError('list takes empty arguments.', 'invalid_tool_arguments')
-                    return {'runs': direct_manager.list(batch_map=batch_manager.run_batch_map())}
+                    allowed_list = {'limit', 'project_name', 'project', 'cell_name', 'testbench', 'host_id', 'state'}
+                    unknown = set(params) - allowed_list
+                    if unknown:
+                        raise DomainError(
+                            f'list accepts only optional {", ".join(sorted(allowed_list))} filters.',
+                            'invalid_tool_arguments',
+                        )
+                    runs = direct_manager.list(batch_map=batch_manager.run_batch_map())
+                    proj_f = str(params.get('project_name') or params.get('project') or '').strip().lower()
+                    cell_f = str(params.get('cell_name') or params.get('testbench') or '').strip().lower()
+                    host_f = str(params.get('host_id') or '').strip().lower()
+                    state_f = str(params.get('state') or '').strip().lower()
+                    if proj_f:
+                        runs = [r for r in runs if str((r.get('organization') or {}).get('project') or r.get('project_name') or '').lower() == proj_f]
+                    if cell_f:
+                        runs = [r for r in runs if str((r.get('organization') or {}).get('testbench') or r.get('cell_name') or '').lower() == cell_f]
+                    if host_f:
+                        runs = [r for r in runs if str(r.get('host_id') or '').lower() == host_f]
+                    if state_f:
+                        runs = [r for r in runs if str(r.get('state') or '').lower() == state_f]
+                    if 'limit' in params and params['limit'] is not None:
+                        lim = params['limit']
+                        if type(lim) is not int or lim < 1 or lim > 500:
+                            raise DomainError('list limit must be an integer between 1 and 500.', 'invalid_tool_arguments')
+                        runs = runs[:lim]
+                    return {'runs': runs}
                 if op == 'inspect':
                     return direct_manager.read(params['run_id'])
                 if op == 'inputs':
@@ -1331,7 +1858,20 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 if op == 'lookup':
                     return direct_manager.lookup_submission(params['key'])
                 if op == 'report':
-                    return direct_manager.report(params['run_id'])
+                    try:
+                        return direct_manager.report(params['run_id'])
+                    except DomainError as exc:
+                        if exc.code == 'not_found':
+                            raise
+                        rec = direct_manager.read(params['run_id'])
+                        return {
+                            'ready': False,
+                            'run_id': params['run_id'],
+                            'state': rec.get('state'),
+                            'raw_remote_state': rec.get('raw_remote_state'),
+                            'collection_phase': rec.get('collection_phase'),
+                            'message': str(exc),
+                        }
                 if op == 'ai_report':
                     return {'run_id': params['run_id'], 'ai_report': direct_manager.read_ai_report(params['run_id'])}
                 if op == 'scope_reports':
@@ -1581,12 +2121,22 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                         summary=params.get('summary'),
                         highlights=params.get('highlights'),
                         kpis=params.get('kpis'),
+                        spec_table=params.get('spec_table') or params.get('specs'),
+                        iterations=params.get('iterations'),
+                        tables=params.get('tables'),
+                        comparison_rows=params.get('comparison_rows'),
+                        sections=params.get('sections'),
+                        dimensions=params.get('dimensions'),
                         plots=params.get('plots'),
                         notes=params.get('notes'),
                         images=params.get('images'),
                         source=params.get('source') or 'agent_fast',
                         mode=params.get('mode') or 'fast',
                     )
+                    base_url = ((ui_base_url_box.get('url') if isinstance(ui_base_url_box, dict) else None) or 'http://127.0.0.1:8765').rstrip('/')
+                    report_url = f"{base_url}/api/direct/runs/{params['run_id']}/ai-report.html"
+                    rep_title = str(saved.get('title') or f"{params['run_id']} 仿真报告")
+                    saved = {**saved, 'report_url': report_url, 'markdown_link': f'[{rep_title}]({report_url})'}
                     if callable(ui_patch_sink):
                         ui_patch_sink('direct_run_updated', {
                             'run_id': params['run_id'],
@@ -1597,6 +2147,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                         })
                     return saved
                 if op == 'render_fast_scope_report':
+                    from urllib.parse import urlencode as _urlencode
                     saved = direct_manager.render_fast_scope_report(
                         scope=params['scope'],
                         project=params['project'],
@@ -1606,13 +2157,25 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                         summary=params.get('summary'),
                         highlights=params.get('highlights'),
                         kpis=params.get('kpis'),
+                        spec_table=params.get('spec_table') or params.get('specs'),
+                        iterations=params.get('iterations'),
+                        tables=params.get('tables'),
                         comparison_rows=params.get('comparison_rows'),
+                        sections=params.get('sections'),
+                        dimensions=params.get('dimensions'),
                         plots=params.get('plots'),
                         notes=params.get('notes'),
                         images=params.get('images'),
                         source=params.get('source') or 'agent_fast',
                         mode=params.get('mode') or 'fast',
                     )
+                    base_url = ((ui_base_url_box.get('url') if isinstance(ui_base_url_box, dict) else None) or 'http://127.0.0.1:8765').rstrip('/')
+                    q_params = {'scope': params['scope'], 'project': params['project']}
+                    if params.get('testbench'):
+                        q_params['testbench'] = params['testbench']
+                    report_url = f"{base_url}/api/direct/scope-reports/html?{_urlencode(q_params)}"
+                    rep_title = str(saved.get('title') or f"{params['project']} 汇总报告")
+                    saved = {**saved, 'report_url': report_url, 'markdown_link': f'[{rep_title}]({report_url})'}
                     if callable(ui_patch_sink):
                         ui_patch_sink('direct_scope_report_updated', {
                             'scope': params['scope'],
@@ -1635,6 +2198,11 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                         source=params.get('source', 'agent'),
                         mode=report_mode,
                     )
+                    base_url = ((ui_base_url_box.get('url') if isinstance(ui_base_url_box, dict) else None) or 'http://127.0.0.1:8765').rstrip('/')
+                    if saved.get('has_html'):
+                        report_url = f"{base_url}/api/direct/runs/{params['run_id']}/ai-report.html"
+                        rep_title = str(saved.get('title') or f"{params['run_id']} 仿真报告")
+                        saved = {**saved, 'report_url': report_url, 'markdown_link': f'[{rep_title}]({report_url})'}
                     if callable(ui_patch_sink):
                         ui_patch_sink('direct_run_updated', {
                             'run_id': params['run_id'],
@@ -1645,6 +2213,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                         })
                     return saved
                 if op == 'save_scope_report':
+                    from urllib.parse import urlencode as _urlencode
                     report_mode = params.get('mode')
                     if report_mode is None and isinstance(params.get('html'), str) and params['html'].strip():
                         report_mode = 'deep'
@@ -1660,6 +2229,14 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                         source=params.get('source', 'agent'),
                         mode=report_mode,
                     )
+                    base_url = ((ui_base_url_box.get('url') if isinstance(ui_base_url_box, dict) else None) or 'http://127.0.0.1:8765').rstrip('/')
+                    if saved.get('has_html'):
+                        q_params = {'scope': params['scope'], 'project': params['project']}
+                        if params.get('testbench'):
+                            q_params['testbench'] = params['testbench']
+                        report_url = f"{base_url}/api/direct/scope-reports/html?{_urlencode(q_params)}"
+                        rep_title = str(saved.get('title') or f"{params['project']} 汇总报告")
+                        saved = {**saved, 'report_url': report_url, 'markdown_link': f'[{rep_title}]({report_url})'}
                     if callable(ui_patch_sink):
                         ui_patch_sink('direct_scope_report_updated', {
                             'scope': params['scope'],

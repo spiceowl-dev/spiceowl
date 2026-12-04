@@ -22,7 +22,7 @@ import secrets
 import subprocess
 from typing import Any
 
-from spiceowl._platform import windows_no_window_kwargs
+from spiceowl._platform import ssh_client_options, windows_no_window_kwargs
 from spiceowl.adapters.executors.ssh import is_local_ssh_target, resolve_ssh_executable
 from spiceowl.domain.common import DomainError
 from spiceowl.onboarding.virtuoso_rnl import REMOTE_OA_DUMP_SKILL, inject_rnl_geometry
@@ -1857,7 +1857,7 @@ def _build_ssh_argv(ssh_target: str, ssh_config: str | Path | None = None, *, ss
         if not isinstance(ssh_hostname, str) or not _HOSTNAME_RE.fullmatch(ssh_hostname):
             raise DomainError("Invalid SSH hostname override.")
         argv.extend(["-o", f"HostName={ssh_hostname}"])
-    for option in _SSH_OPTIONS:
+    for option in ssh_client_options(_SSH_OPTIONS):
         argv.extend(["-o", option])
     argv.extend(["--", ssh_target, "/bin/sh -s"])
     return argv

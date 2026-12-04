@@ -104,12 +104,17 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
     from spiceowl.direct import DirectExecutionManager, DirectRecoverySupervisor
     from spiceowl.batch import DirectBatchManager
     from spiceowl.watch_handoff import WatchHandoffManager, build_codex_bridge_pusher
+    from spiceowl.waveform_stage import WaveformStageStore
+    from spiceowl.circuit_vcs import CircuitVcsStore
     direct_manager = DirectExecutionManager(controller.store.directory, hosts=getattr(controller, "hosts", None))
     batch_manager = DirectBatchManager(controller.store.directory, direct_manager)
     handoff_manager = WatchHandoffManager(controller.store.directory)
+    waveform_stage_store = WaveformStageStore(controller.store.directory / "waveform_stage.json")
+    circuit_vcs_store = CircuitVcsStore(controller.store.directory / "circuit_vcs")
     from spiceowl.acp_bridge import UnifiedAgentBridge
     agent_ui_lock = threading.Lock()
     agent_ui_state: dict[str, object] = {"revision": 0, "patches": []}
+    last_direct_run_patch_sig: dict[str, tuple] = {}
     workspace_source_box: dict = {}
 
     def _sync_workspace_source(res: dict, *, host_id: str | None = None, source_origin: str = "ssh") -> None:
@@ -141,6 +146,24 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
 
     def record_ui_patch(kind: str, payload: dict) -> int:
         with agent_ui_lock:
+            if kind == "direct_run_updated" and isinstance(payload, dict):
+                rid = str(payload.get("run_id") or "")
+                if rid:
+                    sig = (
+                        payload.get("state"),
+                        payload.get("raw_remote_state"),
+                        payload.get("collection_phase"),
+                        bool(payload.get("ai_report_ready")),
+                        bool(payload.get("has_html")),
+                        payload.get("title"),
+                        payload.get("mode"),
+                    )
+                    if last_direct_run_patch_sig.get(rid) == sig:
+                        return int(agent_ui_state["revision"])
+                    last_direct_run_patch_sig[rid] = sig
+                    if len(last_direct_run_patch_sig) > 256:
+                        oldest_key = next(iter(last_direct_run_patch_sig))
+                        last_direct_run_patch_sig.pop(oldest_key, None)
             rev = int(agent_ui_state["revision"]) + 1
             agent_ui_state["revision"] = rev
             entry = {"revision": rev, "kind": kind, "payload": payload}
@@ -188,6 +211,19 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     meta["project"] = payload.get("project")
                 if payload.get("panel"):
                     meta["panel"] = payload.get("panel")
+                if payload.get("operation") == "log_milestone":
+                    meta["version"] = payload.get("version")
+                    meta["title"] = payload.get("title")
+                    meta["status"] = payload.get("status")
+                    meta["run_id"] = payload.get("run_id")
+                elif payload.get("operation") == "open_waveforms":
+                    for k in ("mode", "stage_revision", "run_id", "active_view_id", "title", "focus_reason", "view_count"):
+                        if payload.get(k) is not None:
+                            meta[k] = payload.get(k)
+                elif payload.get("operation") in ("rollback_version", "vcs_updated"):
+                    for k in ("lib_key", "cell_key", "target_version", "target_rev_id", "pr_number", "ci_status", "title"):
+                        if payload.get(k) is not None:
+                            meta[k] = payload.get(k)
             bridge_obj.emit_ui_patch(meta)
         return rev
 
@@ -240,6 +276,8 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
             active_source_box=workspace_source_box,
             circuitgit_entry_box=circuitgit_entry_box,
             chipdock_status_box=chipdock_status_box,
+            waveform_stage_store=waveform_stage_store,
+            vcs_store=circuit_vcs_store,
             on_run_launched=on_run_launched,
             ui_base_url_box=ui_base_url_box)
         definitions = [{key: row[key] for key in ('name', 'description', 'inputSchema')}
@@ -929,6 +967,39 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                         "revision": cur_rev,
                         "patches": selected,
                     })
+                if self.command == 'GET' and action == 'history':
+                    query = parse_qs(url.query, keep_blank_values=True)
+                    if set(query) - {'thread_id', 'before', 'before_id', 'limit', 'token'} or 'thread_id' not in query or len(query['thread_id']) != 1:
+                        raise DomainError('Codex history requires thread_id and accepts optional before, before_id, limit.')
+                    tid = query['thread_id'][0]
+                    before_val = None
+                    if 'before' in query:
+                        if len(query['before']) != 1 or not query['before'][0].isdigit() or len(query['before'][0]) > 12:
+                            raise DomainError('Invalid history cursor.')
+                        before_val = int(query['before'][0])
+                    before_id_val = None
+                    if 'before_id' in query:
+                        if len(query['before_id']) != 1 or not 1 <= len(query['before_id'][0]) <= 256:
+                            raise DomainError('Invalid history item anchor.')
+                        before_id_val = query['before_id'][0]
+                    limit_val = 60
+                    if 'limit' in query:
+                        if len(query['limit']) != 1 or not query['limit'][0].isdigit() or len(query['limit'][0]) > 4:
+                            raise DomainError('Invalid history limit.')
+                        limit_val = int(query['limit'][0])
+                    return self.reply(controller.codex.history(
+                        tid, before=before_val, before_id=before_id_val, limit=limit_val,
+                    ))
+                if self.command == 'GET' and action == 'threads':
+                    query = parse_qs(url.query, keep_blank_values=True)
+                    if set(query) - {'limit', 'token'}:
+                        raise DomainError('Codex threads accepts optional limit only.')
+                    limit_val = 50
+                    if 'limit' in query:
+                        if len(query['limit']) != 1 or not query['limit'][0].isdigit() or len(query['limit'][0]) > 4:
+                            raise DomainError('Invalid thread list limit.')
+                        limit_val = int(query['limit'][0])
+                    return self.reply(controller.codex.list_threads(limit=limit_val))
                 if url.query: raise DomainError('Codex client operations do not accept extra query arguments.')
                 if self.command == 'GET' and action == 'status':
                     return self.reply(controller.codex.status())
@@ -1108,6 +1179,85 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     "mode": saved.get("mode"),
                 })
                 return self.reply({"report": saved})
+            if path == "/api/local-report/read" and self.command == "POST":
+                from pathlib import Path as _Path
+                from urllib.parse import unquote as _unquote
+                req = self.body(max_bytes=16384)
+                if set(req) != {"path"} or not isinstance(req.get("path"), str):
+                    raise DomainError("Local report read requires only a string path.", "invalid_local_report")
+                raw_path = req["path"].strip()
+                if not raw_path or len(raw_path) > 2048 or "\x00" in raw_path:
+                    raise DomainError("Invalid local report path.", "invalid_local_report")
+                if raw_path.lower().startswith("file://"):
+                    parsed_file = urlsplit(raw_path)
+                    raw_path = _unquote(parsed_file.path or "")
+                    if re.match(r"^/[A-Za-z]:/", raw_path):
+                        raw_path = raw_path[1:]
+                elif raw_path.startswith("~"):
+                    raw_path = str(_Path(raw_path).expanduser())
+                candidate = _Path(raw_path)
+                if not candidate.is_absolute():
+                    raise DomainError("Local report path must be absolute.", "invalid_local_report")
+                ext = candidate.suffix.lower()
+                allowed_exts = {
+                    ".html": "html",
+                    ".htm": "html",
+                    ".md": "markdown",
+                    ".markdown": "markdown",
+                    ".svg": "svg",
+                    ".txt": "text",
+                }
+                if ext not in allowed_exts:
+                    raise DomainError("Only .html, .htm, .md, .svg, and .txt report files can be previewed.", "invalid_local_report")
+                # Reject symlinks anywhere along the requested path.
+                probe = candidate
+                while True:
+                    try:
+                        if probe.is_symlink():
+                            raise DomainError("Symlink report paths are not permitted.", "forbidden")
+                    except OSError:
+                        raise DomainError("Report file is inaccessible.", "not_found") from None
+                    if probe.parent == probe:
+                        break
+                    probe = probe.parent
+                try:
+                    resolved = candidate.resolve(strict=True)
+                except OSError:
+                    raise DomainError("Report file was not found.", "not_found") from None
+                if not resolved.is_file():
+                    raise DomainError("Report path is not a regular file.", "not_found")
+                state_roots = [controller.store.directory.resolve(), direct_manager.data_dir.resolve()]
+                home_root = _Path.home().resolve()
+                in_state = any(resolved.is_relative_to(r) for r in state_roots)
+                in_home = resolved.is_relative_to(home_root)
+                if not (in_state or in_home):
+                    raise DomainError("Report file must reside inside the user workspace or SpiceOwl state directory.", "forbidden")
+                if not in_state and in_home:
+                    rel_parts = resolved.relative_to(home_root).parts
+                    for idx, seg in enumerate(rel_parts):
+                        if seg.startswith("."):
+                            # Allow only ~/.local/state/spiceowl/...
+                            if not (idx == 0 and seg == ".local" and len(rel_parts) >= 3 and rel_parts[1] == "state" and rel_parts[2] == "spiceowl"):
+                                raise DomainError("Hidden dotfiles and credential directories cannot be read as reports.", "forbidden")
+                        if seg.lower() in ("keychains", "cookies", "credentials"):
+                            raise DomainError("Protected system directories cannot be read as reports.", "forbidden")
+                try:
+                    size_bytes = resolved.stat().st_size
+                except OSError:
+                    raise DomainError("Report file could not be inspected.", "not_found") from None
+                if size_bytes > 8 * 1024 * 1024:
+                    raise DomainError("Report file exceeds the 8 MiB preview limit.", "invalid_local_report")
+                try:
+                    content = resolved.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    raise DomainError("Failed to read report file.", "not_found") from None
+                return self.reply({
+                    "path": str(resolved),
+                    "name": resolved.name,
+                    "kind": allowed_exts[ext],
+                    "size_bytes": size_bytes,
+                    "content": content,
+                })
             if path == "/api/direct/prepare" and self.command == "POST":
                 if url.query:
                     raise DomainError("Direct prepare does not accept query parameters.")
@@ -1243,6 +1393,125 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 if body["operation"] not in _LOCAL_LIBRARY_EXECUTES:
                     raise DomainError("Unsupported library write operation.")
                 return self.reply(local_library.execute(body["operation"], body["args"], body["idempotency_key"]))
+            if path in ("/api/chipdock/waveform-stage", "/api/codex/waveform-stage"):
+                if self.command == "GET":
+                    return self.reply(waveform_stage_store.get())
+                if self.command == "DELETE":
+                    waveform_stage_store.clear()
+                    return self.reply({"active": False, "revision": waveform_stage_store.get()["revision"], "stage": None})
+            if path == "/api/chipdock/vcs/state" and self.command == "GET":
+                q = parse_qs(url.query, keep_blank_values=True)
+                lib_key = (q.get("lib_key") or [None])[0] or "workspace"
+                cell_key = (q.get("cell_key") or [None])[0] or "top"
+                lib_label = (q.get("lib_label") or [""])[0]
+                cell_label = (q.get("cell_label") or [""])[0]
+                return self.reply(circuit_vcs_store.get_state(lib_key, cell_key, lib_label=lib_label, cell_label=cell_label))
+            if path == "/api/chipdock/vcs/snapshot" and self.command == "POST":
+                req = self.body(max_bytes=2 * 1024 * 1024 + 65536)
+                out = circuit_vcs_store.save_snapshot(
+                    str(req.get("lib_key") or "workspace"),
+                    str(req.get("cell_key") or "top"),
+                    file_name=str(req.get("file_name") or "circuit.scs"),
+                    netlist_text=str(req.get("netlist_text") or ""),
+                    support_files=req.get("support_files") if isinstance(req.get("support_files"), dict) else None,
+                    title=str(req.get("title") or ""),
+                    body=str(req.get("body") or ""),
+                    version=str(req.get("version") or ""),
+                    actor=str(req.get("actor") or "user"),
+                    metrics=req.get("metrics") if isinstance(req.get("metrics"), dict) else None,
+                    run_id=req.get("run_id"),
+                    lib_label=str(req.get("lib_label") or ""),
+                    cell_label=str(req.get("cell_label") or ""),
+                    rnl_applied=req.get("rnl_applied") if isinstance(req.get("rnl_applied"), bool) else None,
+                )
+                return self.reply(out, 201)
+            if path == "/api/chipdock/vcs/pr" and self.command == "POST":
+                req = self.body(max_bytes=2 * 1024 * 1024 + 65536)
+                out = circuit_vcs_store.submit_pr(
+                    str(req.get("lib_key") or "workspace"),
+                    str(req.get("cell_key") or "top"),
+                    title=str(req.get("title") or ""),
+                    version=str(req.get("version") or ""),
+                    labels=req.get("labels") if isinstance(req.get("labels"), list) else None,
+                    reason_unmet=str(req.get("reason_unmet") or ""),
+                    circuit_changes=str(req.get("circuit_changes") or ""),
+                    body=str(req.get("body") or ""),
+                    metrics=req.get("metrics") if isinstance(req.get("metrics"), dict) else None,
+                    run_id=req.get("run_id"),
+                    file_name=str(req.get("file_name") or "circuit.scs"),
+                    netlist_text=str(req.get("netlist_text") or ""),
+                    support_files=req.get("support_files") if isinstance(req.get("support_files"), dict) else None,
+                    actor=str(req.get("actor") or "user"),
+                    status=str(req.get("status") or "open"),
+                    lib_label=str(req.get("lib_label") or ""),
+                    cell_label=str(req.get("cell_label") or ""),
+                    rnl_applied=req.get("rnl_applied") if isinstance(req.get("rnl_applied"), bool) else None,
+                )
+                return self.reply(out, 201)
+            if path == "/api/chipdock/vcs/pr/status" and self.command == "POST":
+                req = self.body()
+                out = circuit_vcs_store.update_pr_status(
+                    str(req.get("lib_key") or "workspace"),
+                    str(req.get("cell_key") or "top"),
+                    int(req.get("pr_number") or 0),
+                    str(req.get("status") or "merged"),
+                )
+                return self.reply(out)
+            if path == "/api/chipdock/vcs/rollback" and self.command == "POST":
+                req = self.body()
+                out = circuit_vcs_store.rollback(
+                    str(req.get("lib_key") or "workspace"),
+                    str(req.get("cell_key") or "top"),
+                    req.get("target") or req.get("rev_id") or req.get("version") or "",
+                    reason=str(req.get("reason") or ""),
+                    actor=str(req.get("actor") or "user"),
+                )
+                restored = out["restored"]
+                _sync_workspace_source({
+                    "text": restored["text"],
+                    "file_name": restored["file_name"],
+                    "project_name": restored["project_name"],
+                    "lib_name": restored["lib_name"],
+                    "cell_name": restored["cell_name"],
+                    "support_files": restored["support_files"],
+                    "rnl_applied": restored["rnl_applied"],
+                }, source_origin="circuitgit")
+                return self.reply(out)
+            if path == "/api/chipdock/vcs/ci/save" and self.command == "POST":
+                req = self.body(max_bytes=2 * 1024 * 1024 + 65536)
+                out = circuit_vcs_store.save_tb_ci(
+                    str(req.get("lib_key") or "workspace"),
+                    str(req.get("cell_key") or "top"),
+                    name=str(req.get("name") or ""),
+                    enabled=bool(req.get("enabled", True)),
+                    tb_cell=str(req.get("tb_cell") or ""),
+                    tb_file=str(req.get("tb_file") or ""),
+                    tb_netlist=str(req.get("tb_netlist") or ""),
+                    simulator=str(req.get("simulator") or "spectre"),
+                    host_id=str(req.get("host_id") or ""),
+                    analyses=req.get("analyses") if isinstance(req.get("analyses"), list) else None,
+                    corners=req.get("corners") if isinstance(req.get("corners"), list) else None,
+                    specs=req.get("specs") if isinstance(req.get("specs"), list) else [],
+                    lib_label=str(req.get("lib_label") or ""),
+                    cell_label=str(req.get("cell_label") or ""),
+                )
+                return self.reply(out)
+            if path == "/api/chipdock/vcs/ci/run" and self.command == "POST":
+                req = self.body()
+                out = circuit_vcs_store.run_tb_ci(
+                    str(req.get("lib_key") or "workspace"),
+                    str(req.get("cell_key") or "top"),
+                    metrics=req.get("metrics") if isinstance(req.get("metrics"), dict) else None,
+                    run_id=req.get("run_id"),
+                    pr_number=req.get("pr_number"),
+                    source_sha256=req.get("source_sha256"),
+                    corner=str(req.get("corner") or "TT"),
+                    trigger=str(req.get("trigger") or "manual"),
+                    direct_manager=direct_manager if enable_direct_exec else None,
+                    submit_sim=bool(req.get("submit_sim", False)),
+                    host_id=req.get("host_id"),
+                )
+                return self.reply(out)
             if path == "/api/chipdock/schematic-status":
                 cond = chipdock_status_box["cond"]
                 if self.command == "GET":
@@ -2116,6 +2385,8 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
     server.direct_supervisor = direct_supervisor
     server.circuitgit_entry_box = circuitgit_entry_box
     server.chipdock_status_box = chipdock_status_box
+    server.waveform_stage_store = waveform_stage_store
+    server.circuit_vcs_store = circuit_vcs_store
     server.workspace_source_box = workspace_source_box
     server.local_library = local_library
     original_close = server.server_close

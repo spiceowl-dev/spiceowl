@@ -19,7 +19,7 @@ APP_SCRIPT_MODULES = (
     "app.js",
 )
 
-DEFAULT_WEB_ORIGINS = frozenset({"https://spiceowl-dev.github.io", "https://chipdock-dev.github.io"})
+DEFAULT_WEB_ORIGINS = frozenset({"https://spiceowl-dev.github.io", "https://ainalog-dev.github.io", "https://chipdock-dev.github.io"})
 CONNECTOR_CAPABILITIES = {
     "ssh_setup": True,
     "ssh_import": True,
@@ -27,6 +27,7 @@ CONNECTOR_CAPABILITIES = {
     "acp": True,
     "mcp_server": True,
     "chipdock_workbench": True,
+    "codex_history": True,
     "local_library": True,
 }
 _ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9._-]+(?::\d{1,5})?$")

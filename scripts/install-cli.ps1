@@ -176,6 +176,7 @@ if (-not $PyExe) {
             $UseUv = $uvCmd.Source
         } else {
             $env:UV_UNMANAGED_INSTALL = $UvDir
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
             Invoke-RestMethod "https://astral.sh/uv/install.ps1" | Invoke-Expression
             if (Test-Path $UvExe) {
                 $UseUv = $UvExe

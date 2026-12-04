@@ -54,9 +54,14 @@ def _gateway_request(method: str, path: str, body: dict | None = None, *, timeou
 
 
 def _send(msg: dict) -> None:
-    line = json.dumps(msg, separators=(",", ":"), ensure_ascii=False) + "\n"
-    sys.stdout.write(line)
-    sys.stdout.flush()
+    raw = (json.dumps(msg, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
+    buf = getattr(sys.stdout, "buffer", None)
+    if buf is not None:
+        buf.write(raw)
+        buf.flush()
+    else:
+        sys.stdout.write(raw.decode("utf-8"))
+        sys.stdout.flush()
 
 
 def _reply_ok(rid, result: dict) -> None:
@@ -89,9 +94,10 @@ def _handle_request(msg: dict) -> None:
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": {"name": "spiceowl", "version": __version__},
             "instructions": (
-                "SpiceOwl EDA simulation, host resource, library import, waveform analysis, "
-                "and overnight watch tools. Always prefer SpiceOwl tools for circuit simulation "
-                "management and UI synchronization."
+                "SpiceOwl + ChipDock EDA design, simulation, host resource, library import, waveform analysis, "
+                "and overnight watch tools. Call `spiceowl_direct_read(operation='skills')` to discover built-in "
+                "workflow skills, and use `chipdock_workbench` to keep the live ChipDock schematic, panels, "
+                "waveforms, and DC annotations synchronized with every design step."
             ),
         })
         return

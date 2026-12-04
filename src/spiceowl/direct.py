@@ -32,7 +32,7 @@ import shutil
 import threading
 import uuid
 
-from spiceowl._platform import file_lock
+from spiceowl._platform import atomic_replace, file_lock
 from spiceowl.adapters.executors import direct as transport
 from spiceowl.domain.common import DomainError, new_id, require_id, utcnow
 from spiceowl.hosts import HostRegistry, profile_from_record
@@ -203,12 +203,12 @@ def _atomic_write(path, value):
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
             json.dump(value, stream, indent=2, ensure_ascii=False, allow_nan=False)
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
-        temp.replace(path)
+        atomic_replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
 
@@ -219,11 +219,11 @@ def _atomic_write_text(path, text: str) -> None:
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
             stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
-        temp.replace(path)
+        atomic_replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
 
@@ -1287,8 +1287,14 @@ class DirectExecutionManager:
         summary: str | None = None,
         highlights: list[str] | None = None,
         kpis: list[dict] | None = None,
+        spec_table: list[dict] | None = None,
+        iterations: list[dict] | None = None,
+        tables: list[dict] | None = None,
+        comparison_rows: list[dict] | None = None,
+        sections: list[dict] | None = None,
+        dimensions: dict | None = None,
         plots: list[dict] | None = None,
-        notes: str | None = None,
+        notes: str | list[str] | None = None,
         images: list[dict] | None = None,
         source: str = "agent_fast",
         mode: str = "fast",
@@ -1303,6 +1309,12 @@ class DirectExecutionManager:
             summary=summary,
             highlights=highlights,
             kpis=kpis,
+            spec_table=spec_table,
+            iterations=iterations,
+            tables=tables,
+            comparison_rows=comparison_rows,
+            sections=sections,
+            dimensions=dimensions,
             plots=plots,
             notes=notes,
             images=images,
@@ -1319,6 +1331,9 @@ class DirectExecutionManager:
             mode=built["mode"],
         )
         saved["plot_count"] = built["plot_count"]
+        saved["plot_manifest"] = built.get("plot_manifest", [])
+        saved["sections_included"] = built.get("sections_included", {})
+        saved["warnings"] = built.get("warnings", [])
         return saved
 
     def read_ai_report(self, run_id: str) -> dict | None:
@@ -1515,9 +1530,14 @@ class DirectExecutionManager:
         summary: str | None = None,
         highlights: list[str] | None = None,
         kpis: list[dict] | None = None,
+        spec_table: list[dict] | None = None,
+        iterations: list[dict] | None = None,
+        tables: list[dict] | None = None,
         comparison_rows: list[dict] | None = None,
+        sections: list[dict] | None = None,
+        dimensions: dict | None = None,
         plots: list[dict] | None = None,
-        notes: str | None = None,
+        notes: str | list[str] | None = None,
         images: list[dict] | None = None,
         source: str = "agent_fast",
         mode: str = "fast",
@@ -1535,7 +1555,12 @@ class DirectExecutionManager:
             summary=summary,
             highlights=highlights,
             kpis=kpis,
+            spec_table=spec_table,
+            iterations=iterations,
+            tables=tables,
             comparison_rows=comparison_rows,
+            sections=sections,
+            dimensions=dimensions,
             plots=plots,
             notes=notes,
             images=images,
@@ -1555,6 +1580,9 @@ class DirectExecutionManager:
             mode=built["mode"],
         )
         saved["plot_count"] = built["plot_count"]
+        saved["plot_manifest"] = built.get("plot_manifest", [])
+        saved["sections_included"] = built.get("sections_included", {})
+        saved["warnings"] = built.get("warnings", [])
         return saved
 
     def list_scope_reports(self) -> list[dict]:
@@ -1732,11 +1760,11 @@ class DirectExecutionManager:
             temp_md = md_path.with_name(f".{md_path.name}.{uuid.uuid4().hex}.tmp")
             fd = os.open(temp_md, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             try:
-                with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
                     stream.write(markdown)
                     stream.flush()
                     os.fsync(stream.fileno())
-                temp_md.replace(md_path)
+                atomic_replace(temp_md, md_path)
             finally:
                 temp_md.unlink(missing_ok=True)
             idx_path = self._recovery_index_path()
@@ -2551,6 +2579,7 @@ class DirectRecoverySupervisor:
         force: bool = False,
         custom_prompt: str | None = None,
         mode: str | None = None,
+        _notify_on_busy: bool = True,
     ) -> dict:
         """Push a structured completion report prompt to the connected Agent and persist receipt."""
         from spiceowl.watch_handoff import build_completion_report_prompt
@@ -2631,6 +2660,8 @@ class DirectRecoverySupervisor:
             "pushed_at": now if pushed else None,
             "force": bool(force or clean_custom is not None),
         }
+        if handoff_receipt["status"] == "agent_busy" and not _notify_on_busy:
+            return deepcopy(handoff_receipt)
         updated_record = self.manager.mark_completion_handoff(run_id, handoff_receipt)
         self._notify_update(updated_record)
         return deepcopy(handoff_receipt)
@@ -2759,7 +2790,11 @@ class DirectRecoverySupervisor:
                     if self._stop.is_set():
                         return
                     try:
-                        receipt = self.push_completion_report(run_id, force=False)
+                        receipt = self.push_completion_report(
+                            run_id,
+                            force=False,
+                            _notify_on_busy=(attempt >= 60),
+                        )
                     except Exception:
                         return
                     if receipt.get("pushed") or receipt.get("status") != "agent_busy":

@@ -13,10 +13,12 @@ here so future features stay cross-platform by default.
 from __future__ import annotations
 
 from contextlib import contextmanager
+import ctypes
 import errno
 import os
 from pathlib import Path
 import queue
+import re
 import selectors
 import shutil
 import signal
@@ -69,6 +71,77 @@ def venv_executable(venv_dir: str | Path, name: str, *, windows: bool | None = N
         filename = name if name.lower().endswith(".exe") else f"{name}.exe"
         return root / "Scripts" / filename
     return root / "bin" / name
+
+
+def console_python_executable(python_exe: str | Path | None = None, *, windows: bool | None = None) -> str:
+    """Resolve console ``python.exe`` when running under GUI ``pythonw.exe`` on Windows.
+
+    Background SpiceOwl Connectors run under ``pythonw.exe`` to suppress console windows.
+    When spawning stdio JSON-RPC child servers (``mcp_stdio``, ``claude_acp``, dry-run
+    subprocesses), prefer the sibling ``python.exe`` (paired with ``CREATE_NO_WINDOW``)
+    so stdio pipes and uncaught error reporting stay reliable.
+    """
+    exe = Path(python_exe if python_exe is not None else sys.executable)
+    use_windows = (IS_WINDOWS or exe.name.lower() == "pythonw.exe") if windows is None else windows
+    if use_windows and exe.name.lower() == "pythonw.exe":
+        sibling = exe.with_name("python.exe")
+        if sibling.is_file():
+            return str(sibling)
+    return str(exe)
+
+
+def atomic_replace(src: str | Path, dst: str | Path, *, retries: int = 8, base_delay: float = 0.015) -> None:
+    """Atomically replace ``dst`` with ``src``, retrying transient Windows sharing locks."""
+    attempts = max(1, int(retries)) if IS_WINDOWS else 1
+    for idx in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if not IS_WINDOWS or idx >= attempts - 1:
+                raise
+            time.sleep(base_delay * (idx + 1))
+
+
+def is_pid_alive(pid: int) -> bool:
+    """Cross-platform check whether a local process ID is currently alive."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if not IS_WINDOWS:
+        try:
+            os.kill(pid, 0)
+            return True
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+    try:
+        from ctypes import wintypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        ERROR_ACCESS_DENIED = 5
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return ctypes.get_last_error() == ERROR_ACCESS_DENIED
+        try:
+            exit_code = wintypes.DWORD(0)
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return int(exit_code.value) == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -127,13 +200,14 @@ def unlock_file(stream) -> None:
 
 
 @contextmanager
-def file_lock(path: str | Path, *, nonblocking: bool = False, mode: str = "a+",
+def file_lock(path: str | Path, *, nonblocking: bool = False, mode: str = "a+b",
               create_dir: bool = True, dir_mode: int = 0o700):
     """Context manager acquiring a cross-platform exclusive lock on ``path``."""
     target = Path(path)
     if create_dir:
         target.parent.mkdir(parents=True, exist_ok=True, mode=dir_mode)
-    with target.open(mode) as stream:
+    open_kwargs = {} if "b" in mode else {"encoding": "utf-8"}
+    with target.open(mode, **open_kwargs) as stream:
         lock_file(stream, nonblocking=nonblocking)
         try:
             yield stream
@@ -223,11 +297,48 @@ def windows_no_window_kwargs(*, windows: bool | None = None) -> dict:
     return {"creationflags": int(no_window)} if no_window else {}
 
 
+_NPM_CMD_TARGET_RE = re.compile(
+    r'"%(?:~dp0|dp0%)\\+([^"\r\n]+?\.(?:m?js|cjs))"\s+%\*',
+    re.IGNORECASE,
+)
+
+
+def _resolve_windows_npm_shim(shim_path: str) -> list[str] | None:
+    """Resolve a standard npm ``.cmd`` shim directly to ``[node.exe, <script.js>]``.
+
+    Bypassing ``cmd.exe`` avoids Windows batch metacharacter & embedded-quote
+    corruption (for example ``-c sandbox_mode="read-only"``) and prevents
+    orphaned child trees when stopping the process.
+    """
+    p = Path(shim_path)
+    if p.suffix.lower() != ".cmd" or not p.is_file():
+        return None
+    try:
+        raw = p.read_bytes()[:8192].decode("utf-8", errors="ignore")
+    except OSError:
+        return None
+    match = _NPM_CMD_TARGET_RE.search(raw)
+    if not match:
+        return None
+    rel_target = match.group(1).replace("\\", "/")
+    script_path = (p.parent / rel_target).resolve()
+    if not script_path.is_file():
+        return None
+    local_node = p.parent / "node.exe"
+    node_exe = str(local_node) if local_node.is_file() else (shutil.which("node.exe") or shutil.which("node"))
+    if not node_exe:
+        return None
+    return [node_exe, str(script_path)]
+
+
 def windows_batch_argv(argv: list[str] | tuple[str, ...], *, windows: bool | None = None) -> list[str]:
-    """Wrap Windows .cmd/.bat shims via ``cmd.exe /d /c call`` so spaces + quoted args never strip quotes."""
+    """Unwrap npm ``.cmd`` shims directly to Node, or wrap generic ``.cmd/.bat`` via ``cmd.exe /d /c call``."""
     cmd = list(argv)
     use_windows = IS_WINDOWS if windows is None else windows
     if use_windows and cmd and str(cmd[0]).lower().endswith((".cmd", ".bat")):
+        unwrapped = _resolve_windows_npm_shim(str(cmd[0]))
+        if unwrapped is not None:
+            return [*unwrapped, *cmd[1:]]
         comspec = os.environ.get("COMSPEC") or "cmd.exe"
         return [comspec, "/d", "/c", "call", *cmd]
     return cmd
@@ -244,6 +355,22 @@ def popen_isolation_kwargs(*, windows: bool | None = None, no_window: bool = Tru
     return {"start_new_session": True}
 
 
+def _run_windows_taskkill(pid: int, *, force: bool) -> None:
+    cmd = ["taskkill", "/F", "/T", "/PID", str(pid)] if force else ["taskkill", "/T", "/PID", str(pid)]
+    killer = _REAL_POPEN(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        **windows_no_window_kwargs(),
+    )
+    try:
+        killer.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        killer.kill()
+        killer.wait(timeout=1)
+
+
 def terminate_process_tree(process: subprocess.Popen, *, force: bool = True,
                            grace_timeout: float = 1.0) -> None:
     """Stop an owned child process and its descendants across POSIX and Windows."""
@@ -251,27 +378,23 @@ def terminate_process_tree(process: subprocess.Popen, *, force: bool = True,
         return
     if IS_WINDOWS:
         if not force:
+            # Signal the full process tree BEFORE terminating the top-level PID;
+            # calling process.terminate() first would kill cmd.exe immediately and
+            # leave descendants orphaned because taskkill /T cannot walk a dead parent.
             try:
-                process.terminate()
-            except OSError:
-                pass
+                _run_windows_taskkill(process.pid, force=False)
+            except (OSError, subprocess.SubprocessError):
+                try:
+                    process.terminate()
+                except OSError:
+                    pass
             try:
                 process.wait(timeout=grace_timeout)
                 return
             except subprocess.TimeoutExpired:
                 pass
         try:
-            killer = _REAL_POPEN(
-                ["taskkill", "/F", "/T", "/PID", str(process.pid)],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                **windows_no_window_kwargs(),
-            )
-            try:
-                killer.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                killer.kill()
-                killer.wait(timeout=1)
+            _run_windows_taskkill(process.pid, force=True)
         except (OSError, subprocess.SubprocessError):
             try:
                 process.kill()
@@ -537,20 +660,28 @@ def resolve_ssh_executable(*, windows: bool | None = None) -> str:
     return "ssh.exe"
 
 
+_WINDOWS_UNSUPPORTED_SSH_OPTS = frozenset({
+    "SessionType=default",
+    "ForkAfterAuthentication=no",
+    "StdinNull=no",
+})
+
+
 def ssh_client_options(base_options: tuple[str, ...], *, executable: str | None = None,
                        windows: bool | None = None) -> tuple[str, ...]:
     """Filter OpenSSH client options for compatibility on Windows without spawning processes.
 
     ``_ssh_argv`` must remain a pure argument builder (no subprocess side effects).
-    Windows 10 ships OpenSSH_for_Windows_8.1 which predates ``SessionType=default``
-    (added in OpenSSH 8.7), so that option is omitted on Windows while keeping
-    all other security-hardening options intact.
+    Windows 10 ships OpenSSH_for_Windows_8.1 and Windows 11 < 24H2 ships OpenSSH 8.6,
+    which predate OpenSSH 8.7 options (``SessionType``, ``ForkAfterAuthentication``,
+    ``StdinNull``). Omit those options on Windows while keeping all other
+    security-hardening options intact.
     """
     del executable
     use_windows = IS_WINDOWS if windows is None else windows
     if not use_windows:
         return base_options
-    return tuple(opt for opt in base_options if opt != "SessionType=default")
+    return tuple(opt for opt in base_options if opt not in _WINDOWS_UNSUPPORTED_SSH_OPTS)
 
 
 def resolve_codex_executable(*, windows: bool | None = None, macos: bool | None = None) -> str | None:

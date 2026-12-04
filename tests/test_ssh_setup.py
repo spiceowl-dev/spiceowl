@@ -271,6 +271,8 @@ class TestSshHostKeysDeployAndDiagnostics(unittest.TestCase):
                 captured["stdin"] = (stdin_bytes or b"").decode("utf-8")
                 captured["askpass"] = Path(env["SSH_ASKPASS"])
                 captured["askpass_exists_during_run"] = captured["askpass"].is_file()
+                captured["secret_file"] = Path(env["SPICEOWL_ASKPASS_SECRET_FILE"]) if env.get("SPICEOWL_ASKPASS_SECRET_FILE") else None
+                captured["secret_exists_during_run"] = captured["secret_file"].is_file() if captured["secret_file"] else None
                 captured["askpass_require"] = env.get("SSH_ASKPASS_REQUIRE")
                 return 0, b"SPICEOWL_KEY_DEPLOYED\n", b""
 
@@ -289,9 +291,15 @@ class TestSshHostKeysDeployAndDiagnostics(unittest.TestCase):
             self.assertEqual(res["code"], "deployed")
             self.assertTrue(captured["askpass_exists_during_run"])
             self.assertEqual(captured["askpass_require"], "force")
-            # Ephemeral askpass temp directory MUST be deleted immediately in finally
-            self.assertFalse(captured["askpass"].exists())
-            self.assertFalse(captured["askpass"].parent.exists())
+            # Ephemeral password temp directory MUST be deleted immediately in finally
+            if captured["secret_file"] is not None:
+                self.assertEqual(captured["askpass"].suffix.lower(), ".exe")
+                self.assertTrue(captured["secret_exists_during_run"])
+                self.assertFalse(captured["secret_file"].exists())
+                self.assertFalse(captured["secret_file"].parent.exists())
+            else:
+                self.assertFalse(captured["askpass"].exists())
+                self.assertFalse(captured["askpass"].parent.exists())
             # Password never appears in argv, stdin, or return payload
             self.assertNotIn(secret_pw, " ".join(captured["argv"]))
             self.assertNotIn(secret_pw, captured["stdin"])
@@ -441,7 +449,7 @@ class TestSshHostKeysDeployAndDiagnostics(unittest.TestCase):
             self.assertTrue(managed_map["jump-legacy"]["legacy_kex"])
             conf_text = (ssh_dir / MANAGED_FILENAME).read_text(encoding="utf-8")
             self.assertIn("HostKeyAlgorithms +ssh-rsa", conf_text)
-            self.assertIn("PubkeyAcceptedAlgorithms +ssh-rsa", conf_text)
+            self.assertIn("PubkeyAcceptedKeyTypes +ssh-rsa", conf_text)
 
             # ensure_managed_key(key_type="rsa") generates 4096-bit RSA key
             def fake_rsa_keygen(argv, **_kwargs):
@@ -470,7 +478,7 @@ class TestSshHostKeysDeployAndDiagnostics(unittest.TestCase):
                 )
             self.assertTrue(dep_res["ok"])
             self.assertIn("HostKeyAlgorithms=+ssh-rsa", dep_argv)
-            self.assertIn("PubkeyAcceptedAlgorithms=+ssh-rsa", dep_argv)
+            self.assertIn("PubkeyAcceptedKeyTypes=+ssh-rsa", dep_argv)
 
 
 class TestSshSetupUiAndServerRoutes(unittest.TestCase):
@@ -485,7 +493,7 @@ class TestSshSetupUiAndServerRoutes(unittest.TestCase):
             self.assertIn("default-src 'none'", csp)
 
             html = ssh_setup_html(
-                "https://chipdock-dev.github.io",
+                "https://ainalog-dev.github.io",
                 "req-1",
                 "csrf-1",
                 state,

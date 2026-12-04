@@ -25,7 +25,7 @@ import sys
 import time
 import uuid
 
-from spiceowl._platform import file_lock
+from spiceowl._platform import atomic_replace, console_python_executable, file_lock, windows_no_window_kwargs
 from spiceowl.domain.common import DomainError, utcnow
 
 
@@ -721,11 +721,11 @@ def _atomic_write_text(path: Path, text: str) -> None:
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
             stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
-        temp.replace(path)
+        atomic_replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
 
@@ -735,12 +735,12 @@ def _atomic_write_json(path: Path, value: dict) -> None:
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
             json.dump(value, stream, indent=2, ensure_ascii=False, allow_nan=False)
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
-        temp.replace(path)
+        atomic_replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
 
@@ -1314,13 +1314,14 @@ class NightWatchScriptStore:
         }
         try:
             proc = subprocess.run(
-                [sys.executable, "-I", "-c", _SUBPROCESS_RUNNER],
+                [console_python_executable(), "-I", "-c", _SUBPROCESS_RUNNER],
                 input=json.dumps(payload, ensure_ascii=True, default=str),
                 text=True,
                 encoding="utf-8",
                 capture_output=True,
                 timeout=DRY_RUN_TIMEOUT_SECONDS,
                 check=False,
+                **windows_no_window_kwargs(),
             )
         except subprocess.TimeoutExpired:
             return {

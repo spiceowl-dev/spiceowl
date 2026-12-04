@@ -365,7 +365,7 @@ class AcpPresetTests(unittest.TestCase):
 
         with patch("spiceowl.acp_bridge.presets.find_cli_executable", side_effect=fake_find):
             argv, meta = resolve_acp_command("claude")
-        self.assertEqual(argv, [sys.executable, "-m", "spiceowl.acp_bridge.claude_acp"])
+        self.assertEqual(argv, [sys.executable, "-X", "utf8", "-m", "spiceowl.acp_bridge.claude_acp"])
         self.assertEqual(meta["id"], "claude")
 
     def test_resolve_custom_and_reject_unknown_backend(self):

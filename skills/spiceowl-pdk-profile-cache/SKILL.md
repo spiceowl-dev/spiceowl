@@ -1,0 +1,57 @@
+---
+name: spiceowl-pdk-profile-cache
+description: Fast local PDK profile card lookup & caching SOP (outside git repos) so new analog IC designs skip 40-60s repetitive PDK path/corner/binning exploration while preserving strict provenance and privacy.
+---
+
+# SpiceOwl 本地 PDK 画像卡缓存 SOP（PDK Profile Cache）
+
+在多轮或跨电路的模拟 IC 设计任务中，重复通过 SSH `find` / `ls` / `grep` 翻找同一台服务器上的 PDK 模型库、Corner 名称与 MOS 尺寸 bin 边界，往往会消耗 40～60 秒甚至触发报错。本技能定义一套**零提交、纯本机状态目录**的 PDK 画像卡复用流程。
+
+## 1. 隐私与仓外存储铁律
+
+- **严禁将私密 PDK 路径、模型文件或工艺参数写入任何 Git 仓库**（包括项目代码、README、提交记录）。
+- 所有画像卡只允许保存在本机私密状态目录：
+  `~/.local/state/spiceowl/pdk_profiles/<host_id>__<pdk_slug>.json`
+- 画像卡仅作为**实测加速索引**，绝不允许凭空编造未观测过的路径、Corner 或器件名。
+
+## 2. 1 步先查缓存，命中即省 60 秒
+
+在启动新电路前（若上下文 `[SPICEOWL_CTX]` 未直接给出网表模型行）：
+
+1. **先查本机画像卡**（若有本机读文件权限，只需 1 秒）：
+   - 检查 `~/.local/state/spiceowl/pdk_profiles/` 下是否存在当前 `host_id` + 目标工艺关键字（如 `t28`、`n40`、`gf22`、`sky130`）对应的 `.json`；
+   - 若命中且 `verified_at` 较新，直接核对其中记录的 `include_path`、`sections`、`devices`、`finger_width_bounds` 与 `nominal_vdd`，**立刻开始搭网表**，省去反复 SSH 翻目录。
+2. **未命中时：1 条简洁命令探清全部信息并落盘**：
+   - 使用 `spiceowl_library_browse` 或 **1 条无多层嵌套转义的 SSH 探测命令**，一次性收集：
+     - `include` 模型入口路径与常用 `section=`（如 `tt` / `ss` / `ff` / `sf` / `fs`）；
+     - 核心器件名（标准/低/高 Vt NMOS/PMOS、电阻、电容、`*_mac` 子电路）；
+     - 器件参数签名（`w` / `l` / `nf` / `m`、单指宽度 `wf` 上下限与最小 `l`）；
+     - 典型电源电压 `nominal_vdd` 与参考仿真环境脚本。
+   - 探测完立刻将**真实观测到的字段**写入 `~/.local/state/spiceowl/pdk_profiles/<host_id>__<pdk_slug>.json` 供后续电路直接秒用。
+
+## 3. 画像卡推荐 JSON 结构（精简紧凑）
+
+```json
+{
+  "schema": "spiceowl.pdk-profile.v1",
+  "host_id": "eda-node-01",
+  "pdk_name": "t28_hpc_plus_ull",
+  "verified_at": "2026-12-04T02:00:00Z",
+  "nominal_vdd": 0.9,
+  "model_includes": [
+    {"path": "/observed/path/to/toplevel.scs", "sections": ["tt", "ss", "ff", "sf", "fs"]}
+  ],
+  "devices": {
+    "nmos_lvt": {"model": "nch_lvt_mac", "params": ["w", "l", "nf", "m"], "wf_min_um": 0.1, "wf_max_um": 2.0, "l_min_um": 0.03},
+    "pmos_lvt": {"model": "pch_lvt_mac", "params": ["w", "l", "nf", "m"], "wf_min_um": 0.1, "wf_max_um": 2.0, "l_min_um": 0.03},
+    "nmos_svt": {"model": "nch_mac", "params": ["w", "l", "nf", "m"], "wf_min_um": 0.1, "wf_max_um": 2.0, "l_min_um": 0.03}
+  },
+  "notes": "Single-finger width above 2um triggers model bin error; split via nf."
+}
+```
+
+## 4. 失效与纠错规则
+
+- 若仿真报 `Cannot open include file`、`Unknown section` 或 `model bin out of range`：
+  - 立刻依据真实 Spectre 报错修正网表，并同步更新对应的本地画像卡（不要把错误路径留给下一次任务）。
+- 同一电路已开启 `spiceowl_library_open` 并带有 Maestro 配置时，始终以当前 Maestro / 网表实测 `include` 为第一优先级。

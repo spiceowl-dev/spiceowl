@@ -148,6 +148,153 @@ class PsfBinaryParserTests(unittest.TestCase):
             self.assertEqual(cyc["worst_cycle_index"], 7)
             self.assertTrue(cyc["key_cycles"]["worst_case"]["exact"])
 
+    def test_psf_ascii_ac_dc_dcopinfo_and_logfile_skip(self):
+        ac_text = "\n".join([
+            "HEADER",
+            '"PSFversion" "1.00"',
+            '"analysis type" "ac"',
+            '"analysis name" "acSim"',
+            "TYPE",
+            '"freq" FLOAT DOUBLE PROP( "units" "Hz" )',
+            '"V" COMPLEX DOUBLE PROP( "units" "V" )',
+            "SWEEP",
+            '"freq" "freq"',
+            "TRACE",
+            '"vout" "V"',
+            "VALUE",
+            '"freq" 10.0',
+            '"vout" (100.0 0.0)',
+            '"freq" 1000.0',
+            '"vout" (70.710678 -70.710678)',
+            "END",
+        ])
+        dc_text = "\n".join([
+            "HEADER",
+            '"PSFversion" "1.00"',
+            '"analysis type" "dc"',
+            '"analysis name" "dcOp"',
+            "TYPE",
+            '"V" FLOAT DOUBLE PROP( "units" "V" )',
+            "VALUE",
+            '"vdd" "V" 1.8',
+            '"vout" "V" 0.905',
+            "END",
+        ])
+        info_text = "\n".join([
+            "HEADER",
+            '"PSFversion" "1.00"',
+            '"analysis type" "info"',
+            '"analysis name" "dcOpInfo"',
+            '"AnalysisType" "dcOp"',
+            "TYPE",
+            '"mos1" STRUCT( "ids" FLOAT DOUBLE PROP( "units" "A" ) "gm" FLOAT DOUBLE PROP( "units" "S" ) "region" INT LONG )',
+            "VALUE",
+            '"M1" "mos1" ( 5.0e-5 9.0e-4 2 ) PROP( "model" "nch" )',
+            "END",
+        ])
+        log_text = 'HEADER\n"PSFversion" "1.00"\n"Log Generator" "drlLog rev. 1.0"\nTYPE\nVALUE\nEND\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp) / "results.raw"
+            raw.mkdir()
+            (raw / "acSim.ac").write_text(ac_text, encoding="utf-8")
+            (raw / "dcOp.dc").write_text(dc_text, encoding="utf-8")
+            (raw / "dcOpInfo.info").write_text(info_text, encoding="utf-8")
+            (raw / "logFile").write_text(log_text, encoding="utf-8")
+
+            self.assertEqual(psf_binary.detect_waveform_format(raw / "logFile"), "unknown")
+            idx = psf_binary.index_waveform_directory(raw)
+            self.assertEqual(idx["skipped"], [])
+            by_name = {ds["dataset"]: ds for ds in idx["datasets"]}
+            self.assertEqual(set(by_name), {"acSim.ac", "dcOp.dc", "dcOpInfo.info"})
+            self.assertEqual(by_name["acSim.ac"]["analysis"], "ac")
+            self.assertEqual(by_name["dcOp.dc"]["analysis"], "dc_op")
+            self.assertEqual(by_name["dcOpInfo.info"]["analysis"], "dc_op")
+
+            q_ac = psf_binary.query_waveform(raw / "acSim.ac", ["vout"])
+            self.assertAlmostEqual(q_ac["signals"]["vout"]["values"][0]["mag"], 100.0, places=6)
+            q_dc = psf_binary.query_waveform(raw / "dcOp.dc", ["vdd", "vout"])
+            self.assertAlmostEqual(q_dc["signals"]["vout"]["values"][0], 0.905, places=6)
+            q_op = psf_binary.query_waveform(raw / "dcOpInfo.info", ["M1:ids", "M1:gm", "M1:region"])
+            self.assertAlmostEqual(q_op["signals"]["M1:ids"]["values"][0], 5.0e-5, places=10)
+            self.assertEqual(q_op["signals"]["M1:region"]["values"][0], 2.0)
+
+    def test_psf_binary_clarissa_windowed_ac_and_dcop_roundtrip(self):
+        import struct
+
+        def pack_str(s: str) -> bytes:
+            raw = s.encode("utf-8")
+            pad = (-len(raw)) & 3
+            return struct.pack(">I", len(raw)) + raw + (b"\x00" * pad)
+
+        def prop_str(k: str, v: str) -> bytes:
+            return struct.pack(">I", 33) + pack_str(k) + pack_str(v)
+
+        def prop_int(k: str, v: int) -> bytes:
+            return struct.pack(">I", 34) + pack_str(k) + struct.pack(">i", v)
+
+        def wrap_clarissa(sections: list[tuple[int, bytes]], *, lead_end_tag: bool = False) -> bytes:
+            out = bytearray(struct.pack(">I", 0x400))
+            toc: list[tuple[int, int]] = []
+            for sid, body in sections:
+                sec_off = len(out)
+                toc.append((sid, sec_off))
+                sec_end = sec_off + 8 + len(body)
+                out += struct.pack(">II", 21, sec_end) + body
+            data_size = len(out)
+            if lead_end_tag:
+                out += struct.pack(">I", 15)
+            for sid, sec_off in toc:
+                out += struct.pack(">II", sid, sec_off)
+            out += b"Clarissa" + struct.pack(">I", data_size)
+            return bytes(out)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp) / "results.raw"
+            raw.mkdir()
+
+            # 1) Clarissa windowed TRAN with GROUP in SEC 3 and 512B window
+            wsize = 512
+            hdr = prop_str("analysis type", "tran") + prop_int("PSF window size", wsize)
+            typ = (
+                struct.pack(">II", 16, 1) + pack_str("sweep") + struct.pack(">II", 0, 11) + prop_str("units", "s")
+                + struct.pack(">II", 16, 2) + pack_str("V") + struct.pack(">II", 0, 11) + prop_str("units", "V")
+            )
+            swp = struct.pack(">II", 16, 10) + pack_str("time") + struct.pack(">I", 1) + struct.pack(">I", 3)
+            trc = (
+                struct.pack(">II", 17, 11) + pack_str("group") + struct.pack(">I", 1)
+                + struct.pack(">II", 16, 12) + pack_str("vout") + struct.pack(">I", 2)
+            )
+            # Alignment pad tag=20 + window block (tag=16, (63<<16)|3) + 2*wsize + END(15)
+            pad = struct.pack(">II", 20, 16) + (b"\x00" * 16)
+            slot0 = bytearray(wsize)
+            struct.pack_into(">II3d", slot0, 0, 16, (63 << 16) | 3, 0.0, 1e-9, 2e-9)
+            slot1 = bytearray(wsize)
+            struct.pack_into(">3d", slot1, 8, 1.1, 1.25, 1.2)
+            val_tran = pad + bytes(slot0) + bytes(slot1) + struct.pack(">I", 15)
+            (raw / "tranSim.tran.tran").write_bytes(
+                wrap_clarissa([(0, hdr), (1, typ), (2, swp), (3, trc), (4, val_tran)], lead_end_tag=True)
+            )
+
+            # 2) Clarissa non-swept dcOp.dc
+            dc_hdr = prop_str("analysis type", "dc") + prop_str("analysis name", "dcOp")
+            dc_typ = struct.pack(">II", 16, 10) + pack_str("V") + struct.pack(">II", 0, 11) + prop_str("units", "V")
+            dc_val = struct.pack(">II", 16, 20) + pack_str("vout") + struct.pack(">Id", 10, 1.176) + struct.pack(">I", 15)
+            (raw / "dcOp.dc").write_bytes(wrap_clarissa([(0, dc_hdr), (1, dc_typ), (4, dc_val)]))
+
+            idx = psf_binary.index_waveform_directory(raw)
+            self.assertEqual(idx["skipped"], [])
+            by_name = {ds["dataset"]: ds for ds in idx["datasets"]}
+            self.assertEqual(set(by_name), {"tranSim.tran.tran", "dcOp.dc"})
+            self.assertEqual(by_name["tranSim.tran.tran"]["analysis"], "tran")
+            self.assertEqual(by_name["tranSim.tran.tran"]["sweep"]["count"], 3)
+            self.assertEqual(by_name["dcOp.dc"]["analysis"], "dc_op")
+
+            qt = psf_binary.query_waveform(raw / "tranSim.tran.tran", ["vout"])
+            self.assertEqual(qt["x"], [0.0, 1e-9, 2e-9])
+            self.assertEqual(qt["signals"]["vout"]["values"], [1.1, 1.25, 1.2])
+            qd = psf_binary.query_waveform(raw / "dcOp.dc", ["vout"])
+            self.assertAlmostEqual(qd["signals"]["vout"]["values"][0], 1.176, places=9)
+
 
 class EnvelopeAndCycleSlicerTests(unittest.TestCase):
     def test_minmax_envelope_preserves_glitch_and_zoom_switches_to_exact(self):
