@@ -426,7 +426,7 @@ def parser():
     d_wfq.add_argument("--x-min", type=float)
     d_wfq.add_argument("--x-max", type=float)
     d_wfq.add_argument("--max-points", type=int, default=2000)
-    d_wfq.add_argument("--exact", action="store_true", help="Require 100% lossless exact samples (refuses downsampling).")
+    d_wfq.add_argument("--exact", action="store_true", help="Require 100%% lossless exact samples (refuses downsampling).")
     d_wfc = direct_actions.add_parser("waveform-cycles", help="Run Cycle Slicer, per-cycle trend metrics, worst-case detection, and cycle overlay.")
     d_wfc.add_argument("run_id")
     d_wfc.add_argument("--dataset", required=True)
