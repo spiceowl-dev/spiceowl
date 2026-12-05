@@ -167,8 +167,36 @@ INCLUDE_RE = re.compile(
     r'^\s*(?:\.?include|ahdl_include|\.lib)\s+(?:"([^"]+)"|\'([^\']+)\'|([^\s;]+))',
     re.IGNORECASE,
 )
-CDS_DEFINE_RE = re.compile(r'^\s*DEFINE\s+([A-Za-z0-9_.\-]+)\s+(.+?)\s*$', re.IGNORECASE)
+CDS_DEFINE_RE = re.compile(r'^\s*DEFINE\s+([A-Za-z0-9_.\-#]+)\s+(.+?)\s*$', re.IGNORECASE)
 CDS_INCLUDE_RE = re.compile(r'^\s*(?:SOFT)?INCLUDE\s+(.+?)\s*$', re.IGNORECASE)
+OA_HEX_RE = re.compile(r'#([0-9a-fA-F]{2})')
+OA_SAFE_CDS_CHAR_RE = re.compile(r'[A-Za-z0-9_.]')
+
+
+def oa_decode_name(name):
+    if not name or '#' not in name:
+        return name
+
+    def _repl(match):
+        code = int(match.group(1), 16)
+        if 32 <= code <= 126:
+            return chr(code)
+        return match.group(0)
+
+    return OA_HEX_RE.sub(_repl, name)
+
+
+def oa_encode_cds_name(name):
+    if not name:
+        return name
+    logical = oa_decode_name(name)
+    out = []
+    for ch in logical:
+        if OA_SAFE_CDS_CHAR_RE.match(ch):
+            out.append(ch)
+        else:
+            out.append('#%02x' % ord(ch))
+    return ''.join(out)
 
 
 def secret_component(name):
@@ -250,7 +278,8 @@ def parse_cds_lib(target_dir):
         m = CDS_DEFINE_RE.match(stripped)
         if not m:
             continue
-        lib_name = m.group(1).strip()
+        raw_lib_name = m.group(1).strip()
+        lib_name = oa_decode_name(raw_lib_name)
         raw_loc = m.group(2).strip().strip('"').strip("'")
         if not lib_name or not raw_loc or lib_name in seen:
             continue
@@ -268,7 +297,7 @@ def parse_cds_lib(target_dir):
         if sensitive_path(real_loc) or not os.path.isdir(real_loc):
             continue
         seen.add(lib_name)
-        libs.append({'name': lib_name, 'path': real_loc})
+        libs.append({'name': lib_name, 'cds_name': raw_lib_name, 'path': real_loc})
         if len(libs) >= 48:
             break
     return libs
@@ -278,6 +307,7 @@ def find_cds_lib_for_library(lib_dir, override_cds_lib=None):
     '''Locate the cds.lib defining lib_dir (or nearest ancestor cds.lib).'''
     lib_real = os.path.realpath(lib_dir)
     lib_base = os.path.basename(lib_real)
+    decoded_base = oa_decode_name(lib_base)
     candidates = []
     if override_cds_lib:
         p = resolve_user_path(override_cds_lib)
@@ -307,11 +337,11 @@ def find_cds_lib_for_library(lib_dir, override_cds_lib=None):
     for cand in candidates:
         libs = parse_cds_lib(os.path.dirname(cand))
         for item in libs:
-            if item['name'] == lib_base:
+            if item['name'] == decoded_base or item.get('cds_name') == lib_base:
                 return cand, item['name'], True
     if candidates:
-        return candidates[0], lib_base, False
-    return None, lib_base, False
+        return candidates[0], decoded_base, False
+    return None, decoded_base, False
 
 
 def is_schematic_dir(path):
@@ -800,8 +830,8 @@ def build_virtuoso_context(target_dir):
     if is_schematic_dir(target_dir):
         cell_dir = os.path.dirname(target_dir)
         lib_dir = os.path.dirname(cell_dir)
-        view_name = os.path.basename(target_dir)
-        cell_name = os.path.basename(cell_dir)
+        view_name = oa_decode_name(os.path.basename(target_dir))
+        cell_name = oa_decode_name(os.path.basename(cell_dir))
         cds_lib, lib_name, _ = find_cds_lib_for_library(lib_dir)
         _, mviews, all_views = scan_cell_views(cell_dir)
         enriched = []
@@ -840,7 +870,7 @@ def build_virtuoso_context(target_dir):
     sch_dir, mviews, all_views = scan_cell_views(target_dir)
     if sch_dir:
         lib_dir = os.path.dirname(target_dir)
-        cell_name = os.path.basename(target_dir)
+        cell_name = oa_decode_name(os.path.basename(target_dir))
         cds_lib, lib_name, _ = find_cds_lib_for_library(lib_dir)
         enriched = []
         for mv in mviews:
@@ -867,7 +897,7 @@ def build_virtuoso_context(target_dir):
             'is_cell_dir': True,
             'lib_name': lib_name,
             'cell_name': cell_name,
-            'view_name': os.path.basename(sch_dir),
+            'view_name': oa_decode_name(os.path.basename(sch_dir)),
             'schematic_dir': sch_dir,
             'cell_dir': target_dir,
             'cds_lib': cds_lib,
@@ -1173,7 +1203,12 @@ def _extract_cadence_error(out_s, err_s, rc):
             if len(picked) >= 4:
                 break
     if picked:
-        return ' '.join(picked)[:360]
+        for ln in lines:
+            s = ln.strip()
+            if s.startswith('*WARNING* (DB-') and s not in picked:
+                picked.append(s)
+                break
+        return ' '.join(picked)[:480]
     snippet = ((err_s or '').strip() or (out_s or '').strip() or ('exit code %d' % rc))[-280:]
     return snippet
 
@@ -1263,7 +1298,7 @@ def _parse_osshnl109_cellviews(text):
     '''Extract (lib, cell, view) triples reported by Cadence ERROR (OSSHNL-109).'''
     found = []
     seen = set()
-    for m in re.finditer(r"OSSHNL-109\):\s+The cellview\s+'([^/'\s]+)/([^/'\s]+)/([^/'\s]+)'", text or ''):
+    for m in re.finditer(r"OSSHNL-109\):\s+The cellview\s+'([^/'\n]+)/([^/'\n]+)/([^/'\n]+)'", text or ''):
         triple = (m.group(1), m.group(2), m.group(3))
         if triple not in seen:
             seen.add(triple)
@@ -1276,12 +1311,16 @@ def _shadow_check_and_save(work_dir, cds_lib, lib_name, lib_dir, specs, env_hint
     if not specs:
         return False, 'No unchecked cellviews identified'
     lib_dirs = {lib_name: lib_dir}
+    lib_cds_names = {lib_name: oa_encode_cds_name(lib_name)}
     if cds_lib and os.path.isfile(cds_lib):
         for entry in parse_cds_lib(os.path.dirname(cds_lib)):
             ename = entry.get('name')
             epath = entry.get('path')
-            if ename and epath and os.path.isdir(epath) and ename not in lib_dirs:
-                lib_dirs[ename] = epath
+            if ename and epath and os.path.isdir(epath):
+                if ename not in lib_dirs:
+                    lib_dirs[ename] = epath
+                if entry.get('cds_name') and (ename == lib_name or ename not in lib_cds_names):
+                    lib_cds_names[ename] = entry['cds_name']
 
     by_lib = {}
     for s_lib, s_cell, s_view in specs:
@@ -1296,15 +1335,16 @@ def _shadow_check_and_save(work_dir, cds_lib, lib_name, lib_dir, specs, env_hint
     override_lines = []
     for s_lib, cell_views in by_lib.items():
         orig_lib_dir = lib_dirs[s_lib]
+        cds_tok = lib_cds_names.get(s_lib) or oa_encode_cds_name(s_lib)
         target_cells = set([c for c, _ in cell_views])
-        sh_lib = os.path.join(shadow_root, s_lib)
+        sh_lib = os.path.join(shadow_root, cds_tok)
         if os.path.isdir(sh_lib):
             shutil.rmtree(sh_lib)
         os.makedirs(sh_lib)
         for item in os.listdir(orig_lib_dir):
             src = os.path.join(orig_lib_dir, item)
             dst = os.path.join(sh_lib, item)
-            if item in target_cells and os.path.isdir(src):
+            if (item in target_cells or oa_decode_name(item) in target_cells) and os.path.isdir(src):
                 shutil.copytree(src, dst, symlinks=True)
                 # Strip stale .cdslck lock files ONLY inside our isolated temp copy
                 for r_dir, _, r_files in os.walk(dst):
@@ -1319,8 +1359,8 @@ def _shadow_check_and_save(work_dir, cds_lib, lib_name, lib_dir, specs, env_hint
                     os.symlink(src, dst)
                 except OSError:
                     pass
-        override_lines.append('UNDEFINE %s' % s_lib)
-        override_lines.append('DEFINE %s %s' % (s_lib, sh_lib))
+        override_lines.append('UNDEFINE %s' % cds_tok)
+        override_lines.append('DEFINE %s %s' % (cds_tok, sh_lib))
 
     cds_lines = []
     if cds_lib and os.path.isfile(cds_lib):
@@ -1458,8 +1498,8 @@ def do_export_schematic():
 
     cell_dir = os.path.dirname(sch_dir)
     lib_dir = os.path.dirname(cell_dir)
-    view_name = os.path.basename(sch_dir)
-    cell_name = os.path.basename(cell_dir)
+    view_name = oa_decode_name(os.path.basename(sch_dir))
+    cell_name = oa_decode_name(os.path.basename(cell_dir))
     override_cds = PAYLOAD.get('cds_lib') or None
     cds_lib, lib_name, lib_defined = find_cds_lib_for_library(lib_dir, override_cds)
     _, mviews, _ = scan_cell_views(cell_dir)
@@ -1489,7 +1529,7 @@ def do_export_schematic():
         if cds_lib and os.path.isfile(cds_lib):
             cds_lines.append('SOFTINCLUDE %s' % cds_lib)
         if not lib_defined:
-            cds_lines.append('DEFINE %s %s' % (lib_name, lib_dir))
+            cds_lines.append('DEFINE %s %s' % (oa_encode_cds_name(lib_name), lib_dir))
         with io.open(os.path.join(work_dir, 'cds.lib'), 'w', encoding='utf-8') as fh:
             fh.write('\n'.join(cds_lines) + '\n')
 
@@ -1763,8 +1803,8 @@ def do_find():
         if is_schematic_dir(real_cur):
             cell_dir = os.path.dirname(real_cur)
             lib_dir = os.path.dirname(cell_dir)
-            cell_name = os.path.basename(cell_dir)
-            view_name = os.path.basename(real_cur)
+            cell_name = oa_decode_name(os.path.basename(cell_dir))
+            view_name = oa_decode_name(os.path.basename(real_cur))
             cds_found, lib_name, _ = find_cds_lib_for_library(lib_dir, cur_cds)
             _, mviews, _ = scan_cell_views(cell_dir)
             record_match('schematic', real_cur, cell_name, {
@@ -1780,12 +1820,12 @@ def do_find():
         sch_sub, mviews, other_views = scan_cell_views(real_cur)
         if sch_sub:
             lib_dir = os.path.dirname(real_cur)
-            cell_name = os.path.basename(real_cur)
+            cell_name = oa_decode_name(os.path.basename(real_cur))
             cds_found, lib_name, _ = find_cds_lib_for_library(lib_dir, cur_cds)
             record_match('schematic', sch_sub, cell_name, {
                 'lib_name': lib_name,
                 'cell_name': cell_name,
-                'view_name': os.path.basename(sch_sub),
+                'view_name': oa_decode_name(os.path.basename(sch_sub)),
                 'cds_lib': cds_found,
                 'maestro_views': [m['name'] for m in mviews],
             })
@@ -1793,7 +1833,7 @@ def do_find():
 
         # Record matching non-view directories
         if real_cur != root:
-            base = os.path.basename(real_cur)
+            base = oa_decode_name(os.path.basename(real_cur))
             if os.path.isfile(os.path.join(real_cur, 'cdsinfo.tag')):
                 record_match('library', real_cur, base, {'lib_name': base, 'cds_lib': cur_cds})
             else:
