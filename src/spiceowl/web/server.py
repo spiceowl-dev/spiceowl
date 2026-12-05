@@ -12,6 +12,12 @@ from urllib.parse import parse_qs, urlsplit
 from spiceowl import __version__
 from spiceowl._platform import IS_WINDOWS
 from spiceowl.domain.common import DomainError, require_id
+from spiceowl.local_library import (
+    EXECUTE_OPERATIONS as _LOCAL_LIBRARY_EXECUTES,
+    READ_OPERATIONS as _LOCAL_LIBRARY_READS,
+    LocalLibraryError,
+    LocalLibraryManager,
+)
 from spiceowl.web.payload_helpers import (
     prepare_kwargs_from_payload as _prepare_kwargs_from_payload,
     register_and_probe_diagnosed_host as _register_and_probe_diagnosed_host,
@@ -38,7 +44,8 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 circuitgit_sdk_path=None, enable_direct_exec=False, allowed_origins=None,
                 frame_ancestors=None, ssh_dir=None, bind_host="127.0.0.1",
                 auth_token=None, remote_server=False, remote_registry_path=None,
-                owner_user=None, owner_hostname=None, rate_limiter=None):
+                owner_user=None, owner_hostname=None, rate_limiter=None,
+                library_workspace=None):
     token = auth_token if (isinstance(auth_token, str) and auth_token) else secrets.token_urlsafe(32)
     is_remote_server = bool(remote_server)
     auth_verifier = None
@@ -79,6 +86,10 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
     )
     pairing_nonces: dict[str, tuple[str, float]] = {}
     ssh_setup_sessions: dict[str, tuple[str, str, float]] = {}
+    local_library = LocalLibraryManager(
+        getattr(controller.store, "directory", None),
+        explicit_workspace=library_workspace,
+    )
     circuitgit_entry_box: dict[str, object] = {"entry": None}
     chipdock_status_box: dict[str, object] = {
         "status": None,
@@ -1353,6 +1364,35 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 if self.command == "DELETE":
                     circuitgit_entry_box["entry"] = None
                     return self.reply({"active": False, "entry": None})
+            if path == "/api/library/local/workspace":
+                if self.command == "GET":
+                    return self.reply(local_library.get_workspace_info())
+                if self.command == "POST":
+                    body = self.body()
+                    if set(body) - {"workspace_dir", "reset"}:
+                        raise DomainError("Local library workspace configuration accepts only workspace_dir or reset.")
+                    if body.get("reset") is True:
+                        return self.reply(local_library.set_workspace(reset=True))
+                    return self.reply(local_library.set_workspace(workspace_dir=body.get("workspace_dir")))
+            if path == "/api/library/read" and self.command == "POST":
+                body = self.body(max_bytes=65536)
+                if set(body) != {"operation", "args"} or not isinstance(body.get("operation"), str) or not isinstance(body.get("args"), dict):
+                    raise DomainError("Library read requires exact operation and args object.")
+                if body["operation"] not in _LOCAL_LIBRARY_READS:
+                    raise DomainError("Unsupported library read operation.")
+                return self.reply(local_library.read(body["operation"], body["args"]))
+            if path == "/api/library/execute" and self.command == "POST":
+                body = self.body(max_bytes=2 * 1024 * 1024 + 65536)
+                if (
+                    set(body) != {"operation", "args", "idempotency_key"}
+                    or not isinstance(body.get("operation"), str)
+                    or not isinstance(body.get("args"), dict)
+                    or not isinstance(body.get("idempotency_key"), str)
+                ):
+                    raise DomainError("Library write requires operation, args, and idempotency_key.")
+                if body["operation"] not in _LOCAL_LIBRARY_EXECUTES:
+                    raise DomainError("Unsupported library write operation.")
+                return self.reply(local_library.execute(body["operation"], body["args"], body["idempotency_key"]))
             if path in ("/api/chipdock/waveform-stage", "/api/codex/waveform-stage"):
                 if self.command == "GET":
                     return self.reply(waveform_stage_store.get())
@@ -2280,6 +2320,15 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
             self._last_retry_after = None
             try:
                 self.dispatch()
+            except LocalLibraryError as exc:
+                self.send_content(
+                    exc.status,
+                    json.dumps(
+                        {"error": {"code": exc.code, "message": str(exc), "details": exc.details}},
+                        ensure_ascii=False,
+                        allow_nan=False,
+                    ).encode(),
+                )
             except DomainError as exc:
                 status = {
                     "auth_required": 401,
@@ -2339,6 +2388,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
     server.waveform_stage_store = waveform_stage_store
     server.circuit_vcs_store = circuit_vcs_store
     server.workspace_source_box = workspace_source_box
+    server.local_library = local_library
     original_close = server.server_close
     def close_with_monitor():
         try:
