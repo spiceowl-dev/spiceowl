@@ -36,8 +36,10 @@ VIEW_SPECS = {
     "docs": {"kind": "markdown", "default_label": "Documentation", "subdir": "docs", "default_ext": ".md", "allowed_exts": {".md", ".txt"}},
 }
 
-READ_OPERATIONS = frozenset({"capability", "catalog", "describe", "read_file", "receipt", "branches"})
-EXECUTE_OPERATIONS = frozenset({"create_library", "create_cell", "clone_cell", "create_view"})
+READ_OPERATIONS = frozenset({"capability", "catalog", "describe", "read_file", "receipt", "branches", "delete_preview"})
+EXECUTE_OPERATIONS = frozenset(
+    {"create_library", "create_cell", "clone_cell", "create_view", "delete_library", "delete_cell", "delete_view"}
+)
 
 
 class LocalLibraryError(ValueError):

@@ -48,9 +48,9 @@ class LocalLibraryUnitTests(unittest.TestCase):
         cap = self.wf.read("capability", {})
         self.assertTrue(cap["available"])
         self.assertIn("create_view", cap["operations"])
-        for op in ("create_library", "create_cell", "clone_cell", "create_view"):
+        for op in ("create_library", "create_cell", "clone_cell", "create_view", "delete_library", "delete_cell", "delete_view"):
             self.assertIn(op, cap["execute_operations"])
-        for op in ("catalog", "read_file"):
+        for op in ("catalog", "read_file", "delete_preview"):
             self.assertIn(op, cap["read_operations"])
 
         # 1. Create library
@@ -158,6 +158,157 @@ class LocalLibraryUnitTests(unittest.TestCase):
         mgr2 = LocalLibraryManager(self.data_dir)
         self.assertEqual(Path(mgr2.get_workspace_info()["workspace_dir"]), self.repo_dir.resolve())
 
+    def test_delete_view_cell_library_and_virtuoso_dependency_warnings(self):
+        # Create two libraries: analog and top_lib
+        h = self.wf.execute("create_library", {"library_id": "analog", "name": "Analog", "base_commit": self.head}, "del-lib-analog")["commit"]
+        h = self.wf.execute("create_library", {"library_id": "top_lib", "name": "Top Lib", "base_commit": h}, "del-lib-top")["commit"]
+
+        # Create sub_ota with schematic, veriloga, and netlist sharing the schematic .scs file
+        h = self.wf.execute("create_cell", {"library_id": "analog", "cell_id": "sub_ota", "base_commit": h}, "del-cell-sub")["commit"]
+        h = self.wf.execute(
+            "create_view",
+            {"library_id": "analog", "cell_id": "sub_ota", "view_id": "veriloga", "base_commit": h},
+            "del-view-sub-va",
+        )["commit"]
+
+        # Inject a netlist view on sub_ota that shares schematic/sub_ota.scs (like cmos-inverter)
+        manifest_path = self.repo_dir / "lib" / "analog" / "library.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        sub_cell = next(c for c in manifest["cells"] if c["id"] == "sub_ota")
+        shared_scs = "lib/analog/sub_ota/schematic/sub_ota.scs"
+        sub_cell["views"].append({"id": "netlist", "label": "Netlist", "kind": "spectre", "entry": shared_scs, "files": [shared_scs]})
+        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.repo_dir), "add", "--", "lib/analog/library.json"], check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-C", str(self.repo_dir), "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "Add shared netlist view"],
+            check=True, capture_output=True,
+        )
+        h = subprocess.check_output(["git", "-C", str(self.repo_dir), "rev-parse", "HEAD"], text=True).strip()
+
+        # Create analog/amp_top referencing sub_ota via include + subckt instance
+        amp_scs = (
+            "simulator lang=spectre\n"
+            'include "../sub_ota/schematic/sub_ota.scs"\n'
+            "subckt amp_top IN OUT VDD VSS\n"
+            "    X0 (IN OUT VDD VSS) sub_ota\n"
+            "ends amp_top\n"
+        )
+        h = self.wf.execute(
+            "create_cell",
+            {"library_id": "analog", "cell_id": "amp_top", "content": amp_scs, "base_commit": h},
+            "del-cell-amp",
+        )["commit"]
+
+        # Create top_lib/chip_tb referencing lib/analog/sub_ota/schematic/sub_ota.scs in its manifest
+        h = self.wf.execute("create_cell", {"library_id": "top_lib", "cell_id": "chip_tb", "base_commit": h}, "del-cell-tb")["commit"]
+        top_manifest_path = self.repo_dir / "lib" / "top_lib" / "library.json"
+        top_manifest = json.loads(top_manifest_path.read_text(encoding="utf-8"))
+        top_manifest["cells"][0]["views"][0]["files"].append(shared_scs)
+        top_manifest_path.write_text(json.dumps(top_manifest, indent=2) + "\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.repo_dir), "add", "--", "lib/top_lib/library.json"], check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-C", str(self.repo_dir), "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "Add cross-lib manifest ref"],
+            check=True, capture_output=True,
+        )
+        h = subprocess.check_output(["git", "-C", str(self.repo_dir), "rev-parse", "HEAD"], text=True).strip()
+
+        # Preview delete on cell sub_ota -> detects amp_top (include + subckt) and chip_tb (manifest_file)
+        prev_cell = self.wf.read("delete_preview", {"scope": "cell", "library_id": "analog", "cell_id": "sub_ota"})
+        self.assertGreaterEqual(prev_cell["total_dependents"], 2)
+        dep_by_id = {(d["library_id"], d["cell_id"]): d for d in prev_cell["dependents"]}
+        self.assertIn(("analog", "amp_top"), dep_by_id)
+        self.assertIn("netlist_include", dep_by_id[("analog", "amp_top")]["reasons"])
+        self.assertIn("subckt_instance", dep_by_id[("analog", "amp_top")]["reasons"])
+        self.assertIn(("top_lib", "chip_tb"), dep_by_id)
+        self.assertIn("manifest_file", dep_by_id[("top_lib", "chip_tb")]["reasons"])
+        self.assertIn("Virtuoso", prev_cell["warning"])
+
+        # Preview delete on analog library -> detects top_lib/chip_tb
+        prev_lib = self.wf.read("delete_preview", {"scope": "library", "library_id": "analog"})
+        self.assertEqual(prev_lib["affected_cells_count"], 2)
+        self.assertEqual(prev_lib["total_dependents"], 1)
+        self.assertEqual(prev_lib["dependents"][0]["library_id"], "top_lib")
+
+        # Preview and delete shared view netlist -> preserves schematic/sub_ota.scs!
+        prev_shared = self.wf.read("delete_preview", {"scope": "view", "library_id": "analog", "cell_id": "sub_ota", "view_id": "netlist"})
+        self.assertEqual(prev_shared["files_to_delete"], [])
+        self.assertEqual(prev_shared["preserved_shared_files"], [shared_scs])
+        res_del_shared = self.wf.execute(
+            "delete_view",
+            {"library_id": "analog", "cell_id": "sub_ota", "view_id": "netlist", "base_commit": h},
+            "del-exec-shared",
+        )
+        self.assertEqual(res_del_shared["preserved_shared_files"], [shared_scs])
+        self.assertTrue((self.repo_dir / shared_scs).is_file())
+        h = res_del_shared["commit"]
+
+        # Delete unshared view veriloga -> removes .va file and allows recreating it
+        va_file = "lib/analog/sub_ota/veriloga/sub_ota.va"
+        self.assertTrue((self.repo_dir / va_file).is_file())
+        res_del_va = self.wf.execute(
+            "delete_view",
+            {"library_id": "analog", "cell_id": "sub_ota", "view_id": "veriloga", "base_commit": h},
+            "del-exec-va",
+        )
+        self.assertEqual(res_del_va["deleted_files"], [va_file])
+        self.assertFalse((self.repo_dir / va_file).is_file())
+        h = self.wf.execute(
+            "create_view",
+            {"library_id": "analog", "cell_id": "sub_ota", "view_id": "veriloga", "base_commit": res_del_va["commit"]},
+            "del-recreate-va",
+        )["commit"]
+        self.assertTrue((self.repo_dir / va_file).is_file())
+
+        # Keep an unrelated dirty file and an untracked file inside sub_ota to verify isolation
+        unrelated_notes = self.repo_dir / "notes.txt"
+        unrelated_notes.write_text("unrelated user edit\n", encoding="utf-8")
+        untracked_in_cell = self.repo_dir / "lib" / "analog" / "sub_ota" / "local_scratch.txt"
+        untracked_in_cell.write_text("keep untracked\n", encoding="utf-8")
+
+        # Delete sub_ota DESPITE dependents (Virtuoso warn-only policy); referencing cells stay untouched
+        amp_before = (self.repo_dir / "lib" / "analog" / "amp_top" / "schematic" / "amp_top.scs").read_text(encoding="utf-8")
+        res_del_cell = self.wf.execute(
+            "delete_cell",
+            {"library_id": "analog", "cell_id": "sub_ota", "base_commit": h},
+            "del-exec-cell",
+        )
+        self.assertEqual(res_del_cell["state"], "complete")
+        self.assertGreaterEqual(res_del_cell["total_dependents"], 2)
+        self.assertFalse((self.repo_dir / shared_scs).exists())
+        self.assertTrue(unrelated_notes.is_file())
+        self.assertTrue(untracked_in_cell.is_file())
+        self.assertEqual((self.repo_dir / "lib" / "analog" / "amp_top" / "schematic" / "amp_top.scs").read_text(encoding="utf-8"), amp_before)
+        # Idempotent replay returns saved receipt instead of 404
+        self.assertEqual(
+            self.wf.execute("delete_cell", {"library_id": "analog", "cell_id": "sub_ota", "base_commit": h}, "del-exec-cell"),
+            res_del_cell,
+        )
+        # Stale base_commit -> 409, missing cell -> 404
+        with self.assertRaises(LocalLibraryError) as stale_ctx:
+            self.wf.execute("delete_cell", {"library_id": "analog", "cell_id": "amp_top", "base_commit": h}, "del-stale-key")
+        self.assertEqual(stale_ctx.exception.status, 409)
+        h = res_del_cell["commit"]
+        with self.assertRaises(LocalLibraryError) as missing_ctx:
+            self.wf.execute("delete_cell", {"library_id": "analog", "cell_id": "sub_ota", "base_commit": h}, "del-miss-key")
+        self.assertEqual(missing_ctx.exception.status, 404)
+
+        # Clean untracked scratch inside analog before deleting library, then delete & recreate analog
+        untracked_in_cell.unlink()
+        res_del_lib = self.wf.execute(
+            "delete_library",
+            {"library_id": "analog", "base_commit": h},
+            "del-exec-lib",
+        )
+        self.assertEqual(res_del_lib["state"], "complete")
+        self.assertFalse((self.repo_dir / "lib" / "analog").exists())
+        self.assertTrue(unrelated_notes.is_file())
+        recreate_lib = self.wf.execute(
+            "create_library",
+            {"library_id": "analog", "name": "Analog Reborn", "base_commit": res_del_lib["commit"]},
+            "del-recreate-lib",
+        )
+        self.assertEqual(recreate_lib["library_id"], "analog")
+
 
 class LocalLibraryHttpTests(unittest.TestCase):
     def setUp(self):
@@ -237,6 +388,38 @@ class LocalLibraryHttpTests(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertIn("resistor r=2k", file_res["text"])
 
+        # Delete preview & delete lifecycle over HTTP with CORS
+        st, prev_res, _ = self.request("POST", "/api/library/read", {
+            "operation": "delete_preview",
+            "args": {"scope": "view", "library_id": "userlib", "cell_id": "amp1", "view_id": "veriloga"},
+        }, headers={"Origin": web_origin})
+        self.assertEqual(st, 200)
+        self.assertEqual(prev_res["scope"], "view")
+
+        st, dv_res, _ = self.request("POST", "/api/library/execute", {
+            "operation": "delete_view",
+            "args": {"library_id": "userlib", "cell_id": "amp1", "view_id": "veriloga", "base_commit": res3["commit"]},
+            "idempotency_key": "http-del-view-0001",
+        }, headers={"Origin": web_origin})
+        self.assertEqual(st, 200)
+        self.assertEqual(dv_res["operation"], "delete_view")
+
+        st, dc_res, _ = self.request("POST", "/api/library/execute", {
+            "operation": "delete_cell",
+            "args": {"library_id": "userlib", "cell_id": "amp1", "base_commit": dv_res["commit"]},
+            "idempotency_key": "http-del-cell-0001",
+        }, headers={"Origin": web_origin})
+        self.assertEqual(st, 200)
+        self.assertEqual(dc_res["operation"], "delete_cell")
+
+        st, dl_res, _ = self.request("POST", "/api/library/execute", {
+            "operation": "delete_library",
+            "args": {"library_id": "userlib", "base_commit": dc_res["commit"]},
+            "idempotency_key": "http-del-lib-0001",
+        }, headers={"Origin": web_origin})
+        self.assertEqual(st, 200)
+        self.assertEqual(dl_res["operation"], "delete_library")
+
         # Unauthorized web origin request must fail with 403
         st_unauth, _, _ = self.request("POST", "/api/library/read", {"operation": "catalog", "args": {}}, headers={"Origin": web_origin, "X-SpiceOwl-Token": "wrong-token"})
         self.assertEqual(st_unauth, 403)
@@ -271,6 +454,12 @@ class LocalLibraryHttpTests(unittest.TestCase):
                 "lazy-exec-key-0001",
             )
             self.assertTrue((lazy_state_dir / "local-library-receipts").is_dir())
+            # Verify delete_preview on an isolated state dir does not create dirs on disk
+            lazy_read_state = base / "lazy-read-state"
+            wf_read = LocalLibraryWorkflow(repo_dir, lazy_read_state)
+            prev = wf_read.read("delete_preview", {"scope": "library", "library_id": "lazy_lib"})
+            self.assertEqual(prev["total_dependents"], 0)
+            self.assertFalse(lazy_read_state.exists())
             self.assertFalse(mgr._config_path.exists())
             mgr.set_workspace(workspace_dir=str(repo_dir))
             self.assertTrue(lazy_data_dir.is_dir())
