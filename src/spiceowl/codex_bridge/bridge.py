@@ -378,6 +378,7 @@ class CodexBridge:
                 'thread_permission_mode': self.data.get('thread_permission_mode'),
                 'thread_id': self.data['thread_id'], 'turn_id': self.data['turn_id'],
                 'request_key': self.data['request_key'], 'cursor': self.data['cursor'],
+                'last_error': copy.deepcopy((self.data['requests'].get(self.data['request_key']) or {}).get('error')),
                 'model': self.data['model'], 'connection_profile': copy.deepcopy(self.data['connection_profile']),
                 'recovery_required': self.data['recovery_required'],
                 'recovery_history_count': len(self.data.get('recovery_history') or ()),
@@ -927,7 +928,7 @@ class CodexBridge:
         if model is not None:
             _id(model, 'model name')
         if reasoning_effort is not None:
-            _check(isinstance(reasoning_effort, str) and reasoning_effort in ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'),
+            _check(isinstance(reasoning_effort, str) and reasoning_effort in ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'),
                    'Unsupported reasoning effort.')
         fingerprint = _digest([thread_id, text, model, reasoning_effort] if (model or reasoning_effort) else [thread_id, text])
         with self.operation_lock:
@@ -1058,6 +1059,14 @@ class CodexBridge:
                 self._refresh_active_state()
             elif incoming != self.data['turn_id'] or incoming is None:
                 return
+            error = params.get('error') if method == 'error' else (params.get('turn') or {}).get('error')
+            if isinstance(error, dict):
+                code = error.get('codexErrorInfo') or error.get('code')
+                row['error'] = _safe({
+                    'code': code if isinstance(code, str) else 'codex_turn_failed',
+                    'message': str(error.get('message') or 'Codex turn failed.')[:2000],
+                    'will_retry': params.get('willRetry') is True,
+                })
             if method == 'turn/completed':
                 status = params.get('turn', {}).get('status')
                 if status not in TERMINAL:
@@ -1072,6 +1081,8 @@ class CodexBridge:
                        for c in self.data['calls'].values()):
                     self._unknown('terminal_with_pending_tool')
                     return
+                if status == 'completed':
+                    row.pop('error', None)
                 row.update(state=status, terminal_evidence={'origin': 'app-server/turn/completed',
                     'thread_id': self.data['thread_id'], 'turn_id': incoming}, completed_at=utcnow())
                 self.data['state'] = 'complete' if status == 'completed' else 'failed'
