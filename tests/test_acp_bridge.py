@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import os
@@ -367,6 +368,23 @@ class AcpPresetTests(unittest.TestCase):
             argv, meta = resolve_acp_command("claude")
         self.assertEqual(argv, [sys.executable, "-X", "utf8", "-m", "spiceowl.acp_bridge.claude_acp"])
         self.assertEqual(meta["id"], "claude")
+
+    def test_resolve_zcode_falls_back_to_builtin_acp_wrapper(self):
+        from spiceowl.acp_bridge import presets as acp_presets
+        from spiceowl.acp_bridge.zcode_runtime import ZcodeRuntime
+
+        runtime = ZcodeRuntime(["/mock/ZCode/ZCode.exe", "/mock/ZCode/resources/glm/zcode.cjs"], kind="electron")
+        with patch.object(acp_presets, "_zcode_runtime", return_value=runtime):
+            argv, meta = resolve_acp_command("zcode")
+            row = next(b for b in discover_agent_backends() if b["id"] == "zcode")
+        self.assertEqual(argv, [sys.executable, "-X", "utf8", "-m", "spiceowl.acp_bridge.zcode_acp"])
+        self.assertEqual((meta["id"], meta["protocol"]), ("zcode", "acp"))
+        self.assertTrue(row["installed"])
+        self.assertEqual(row["command_preview"], "ZCode.exe zcode.cjs app-server (内置 ACP)")
+        with patch.object(acp_presets, "_zcode_runtime", return_value=None):
+            missing = next(b for b in discover_agent_backends() if b["id"] == "zcode")
+        self.assertFalse(missing["installed"])
+        self.assertEqual(missing["command_preview"], "zcode app-server")
 
     def test_resolve_custom_and_reject_unknown_backend(self):
         argv, meta = resolve_acp_command("acp_custom", custom_command=f"{shlex.quote(sys.executable)} -c pass")
@@ -850,6 +868,427 @@ class BuiltinClaudeAcpWrapperTests(unittest.TestCase):
                     self.assertIn("CLAUDE_PERM=allow", txt2)
                 finally:
                     bridge.close()
+
+
+class ZcodeRuntimeDiscoveryTests(unittest.TestCase):
+    """Pure-filesystem discovery of the runtime bundled with the ZCode desktop app."""
+
+    def _install_dir(self, root: Path) -> Path:
+        install = root / "ZCode"
+        (install / "resources" / "glm").mkdir(parents=True)
+        (install / "resources" / "config" / "provider").mkdir(parents=True)
+        (install / ("ZCode.exe" if os.name == "nt" else "ZCode")).write_bytes(b"")
+        (install / "resources" / "glm" / "zcode.cjs").write_text("// bundle", encoding="utf-8")
+        (install / "resources" / "config" / "provider" / "zcode-builtin.json").write_text("{}", encoding="utf-8")
+        return install
+
+    def test_describes_bundled_electron_runtime_without_spawning(self):
+        from spiceowl.acp_bridge.zcode_runtime import find_zcode_runtime, runtime_from_install_dir
+
+        with tempfile.TemporaryDirectory() as td:
+            install = self._install_dir(Path(td))
+            electron = install / ("ZCode.exe" if os.name == "nt" else "ZCode")
+            with patch("subprocess.Popen", side_effect=AssertionError("discovery must be pure filesystem")):
+                runtime = runtime_from_install_dir(install)
+                with patch.dict("os.environ", {"SPICEOWL_ZCODE_INSTALL_DIR": str(install), "SPICEOWL_ZCODE_EXECUTABLE": ""}):
+                    self.assertEqual(find_zcode_runtime().argv, runtime.argv)
+            self.assertEqual(runtime.kind, "electron")
+            self.assertEqual(runtime.argv, [str(electron), str(install / "resources" / "glm" / "zcode.cjs")])
+            self.assertEqual(runtime.catalog, install / "resources" / "config" / "provider" / "zcode-builtin.json")
+            self.assertEqual(runtime.command_preview, f"{electron.name} zcode.cjs app-server")
+
+    def test_child_env_forwards_configuration_but_not_a_parent_session(self):
+        from spiceowl.acp_bridge.zcode_runtime import ZcodeRuntime
+
+        catalog = Path(tempfile.gettempdir()) / "zcode-builtin.json"
+        electron = ZcodeRuntime(["/mock/ZCode.exe", "/mock/zcode.cjs"], kind="electron", catalog=catalog)
+        env = electron.build_env({
+            "PATH": "/bin",
+            "ZCODE_OFFICIAL_ENDPOINT_TOKEN": "parent-secret",
+            "ZCODE_OFFICIAL_ENDPOINT": "parent-pipe",
+            "ZCODE_SESSION_ID": "sess_parent",
+            "ZCODE_CUA_PERMISSION_BROKER_SOCKET": "parent-socket",
+            "ZAI_OAUTH_CLIENT_ID": "parent-client",
+            "ZCODE_DATA_BASE_DIR": "/data",
+            "ZCODE_BASE_URL": "https://zcode.example",
+        })
+        for parent_only in ("ZCODE_OFFICIAL_ENDPOINT_TOKEN", "ZCODE_OFFICIAL_ENDPOINT", "ZCODE_SESSION_ID",
+                            "ZCODE_CUA_PERMISSION_BROKER_SOCKET", "ZAI_OAUTH_CLIENT_ID"):
+            self.assertNotIn(parent_only, env)
+        self.assertEqual(env["ZCODE_DATA_BASE_DIR"], "/data")
+        self.assertEqual(env["ZCODE_BUILTIN_PROVIDER_CONFIG_FILE"], str(catalog))
+        self.assertEqual(env["ZCODE_BASE_URL"], "https://zcode.example")
+        self.assertEqual(env["ELECTRON_RUN_AS_NODE"], "1")
+        native_env = ZcodeRuntime(["/mock/zcode-agent"], kind="native").build_env({"PATH": "/bin"})
+        self.assertEqual(native_env["ZCODE_BASE_URL"], "https://zcode.z.ai")
+        self.assertNotIn("ELECTRON_RUN_AS_NODE", native_env)
+        self.assertNotIn("ZCODE_BUILTIN_PROVIDER_CONFIG_FILE", native_env)
+
+
+FAKE_ZCODE_RUNTIME_SCRIPT = r'''#!__PYTHON__
+import json, os, sys, threading
+
+write_lock = threading.Lock()
+state_lock = threading.Lock()
+reply_waiters = {}
+sessions = {}
+stop_events = {}
+counter = [0]
+MODES = ("plan", "build", "edit", "yolo", "guarded", "auto")
+
+
+def send(obj):
+    with write_lock:
+        sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+
+
+def capture(extra):
+    path = os.environ.get("FAKE_ZCODE_CAPTURE")
+    if path:
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(extra, handle)
+
+
+def event(sid, payload, event_type):
+    with state_lock:
+        counter[0] += 1
+        seq = counter[0]
+    send({"method": "session/event", "params": {"deliveryKind": "desktop-continuous", "eventId": f"ev-{seq}", "payload": payload, "seq": seq, "sessionId": sid, "turnId": f"turn-{sid}", "type": event_type}})
+
+
+def snapshot(sid):
+    state = sessions[sid]
+    models = [] if os.environ.get("FAKE_ZCODE_NO_MODELS") else [
+        {"ref": {"providerId": "vendor", "modelId": "alpha"}, "label": "Alpha"},
+        {"ref": {"providerId": "vendor", "modelId": "beta"}, "label": "Beta"},
+    ]
+    return {
+        "messages": [],
+        "protocol": {"name": os.environ.get("FAKE_ZCODE_PROTOCOL") or "ZCode Protocol", "version": 1},
+        "session": {"sessionId": sid, "mode": state["mode"]},
+        "settings": {
+            "mode": {"current": state["mode"]},
+            "model": {"available": models, "current": state["model"]},
+            "permission": {"mode": state["mode"]},
+            "thoughtLevel": {"available": [{"label": "disabled", "value": "disabled"}, {"label": "low", "value": "low"}, {"label": "max", "value": "max"}], "current": state["thought"], "enabled": True},
+        },
+    }
+
+
+def ask(method, params):
+    """Server -> client request; like the real runtime this blocks until the client answers."""
+    rid = f"server-{method}"
+    done = threading.Event()
+    box = {}
+    with state_lock:
+        reply_waiters[rid] = (done, box)
+    send({"id": rid, "method": method, "params": params})
+    if not done.wait(20):
+        raise RuntimeError(f"client never answered {method}")
+    return box.get("msg") or {}
+
+
+def preferences_ok(reply):
+    return isinstance((reply.get("result") or {}).get("nativeSearchEnhancementsEnabled"), bool)
+
+
+def run_turn(sid, content):
+    state = sessions[sid]
+    if not preferences_ok(ask("session/requestRuntimePreferences", {"sessionId": sid, "scope": "user-execution"})):
+        return
+    tag = f"MODEL={state['model']['providerId']}/{state['model']['modelId']} THOUGHT={state['thought']} MODE={state['mode']} MCP={','.join(state['mcp'])}"
+    event(sid, {"input": content}, "turn.started")
+    if "ASK_BASH" in content:
+        event(sid, {"kind": "tool_call", "toolCallId": "tc-1", "toolName": "Bash", "input": {"command": "echo hi"}}, "model.streaming")
+        reply = ask("interaction/requestPermission", {
+            "input": {"command": "echo hi"}, "reason": "Tool has side effects and requires approval", "requestId": "perm-1",
+            "riskLevel": "medium", "sessionId": sid, "toolCallId": "tc-1", "toolName": "Bash", "turnId": f"turn-{sid}",
+            "options": [
+                {"kind": "allow_once", "name": "Allow once", "optionId": "allow_once", "response": {"decision": "allow", "reason": "Approved once"}},
+                {"description": "Do not ask again for matching requests in this project", "kind": "allow_always", "name": "Always allow in this project", "optionId": "allow_project", "response": {"decision": "allow", "permissionUpdates": [{"behavior": "allow", "rules": [{"toolName": "Bash", "ruleContent": "echo hi"}], "type": "addRules"}], "reason": "Approved for this project"}},
+                {"kind": "deny", "name": "Deny", "optionId": "deny", "response": {"decision": "deny", "reason": "The user doesn't want to proceed with this tool use."}},
+            ],
+        })
+        result = reply.get("result") or {}
+        decision = str(result.get("decision") or "deny") + ("+rules" if result.get("permissionUpdates") else "")
+        if decision == "allow":
+            event(sid, {"toolCallId": "tc-1", "toolName": "Bash", "result": {"success": True, "content": "hi"}, "duration": 1, "kind": "result"}, "tool.updated")
+        else:
+            event(sid, {"toolCallId": "tc-1", "toolName": "Bash", "error": {"type": "tool_rejected", "message": "rejected"}, "kind": "error"}, "tool.updated")
+        text = f"ZCODE_PERM={decision} {tag}"
+    elif "SLOW" in content:
+        event(sid, {"kind": "text_delta", "delta": "ZCODE_PART ", "done": False}, "model.streaming")
+        stop_events[sid].wait(30)
+        event(sid, {"toolCallId": "tc-slow", "toolName": "Bash", "error": {"type": "tool_cancelled", "message": "Bash was cancelled", "code": "TOOL_CANCELLED"}, "kind": "error"}, "tool.updated")
+        event(sid, {"response": "", "resultType": "cancelled", "toolCallCount": 1}, "turn.completed")
+        return
+    else:
+        event(sid, {"kind": "reasoning_delta", "delta": "Thinking ", "done": False}, "model.streaming")
+        event(sid, {"kind": "text_delta", "delta": "ZCODE_OK ", "done": False}, "model.streaming")
+        event(sid, {"kind": "text_delta", "delta": tag, "done": True}, "model.streaming")
+        text = f"ZCODE_OK {tag}"
+    event(sid, {"response": text, "resultType": "success", "toolCallCount": 0}, "turn.completed")
+
+
+def handle(msg):
+    rid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if "jsonrpc" in msg:
+        # The real runtime rejects the JSON-RPC 2.0 envelope field outright.
+        send({"error": {"code": -32600, "message": "Invalid ZCode Protocol message"}, "id": "invalid-message"})
+        return
+    if method is None:
+        return
+    if method == "session/create":
+        workspace = params.get("workspace") or {}
+        if not isinstance(workspace.get("workspacePath"), str) or not isinstance(workspace.get("workspaceKey"), str):
+            send({"error": {"code": -32602, "message": "Invalid params — workspace.workspacePath: expected string"}, "id": rid})
+            return
+        sid = "sess_fake_1"
+        sessions[sid] = {
+            "mode": params.get("mode") or "build",
+            "model": params.get("model") or {"providerId": "vendor", "modelId": "alpha"},
+            "thought": "max",
+            "mcp": [m.get("name") for m in params.get("mcpServers") or []],
+        }
+        stop_events[sid] = threading.Event()
+        send({"method": "session/lifecycle/changed", "params": {"sessionId": sid, "state": "starting", "generation": 1, "revision": 1, "lastError": None}})
+        if not preferences_ok(ask("session/requestRuntimePreferences", {"sessionId": sid, "scope": "runtime-materialization"})):
+            send({"error": {"code": -32603, "data": {"name": "ZodError", "message": "nativeSearchEnhancementsEnabled: expected boolean"}, "message": "Invalid runtime preferences"}, "id": rid})
+            return
+        send({"method": "session/lifecycle/changed", "params": {"sessionId": sid, "state": "ready", "generation": 1, "revision": 2, "lastError": None}})
+        capture({
+            "argv": sys.argv[1:],
+            "workspace": workspace,
+            "titleGenerationEnabled": params.get("titleGenerationEnabled"),
+            "mcp": params.get("mcpServers") or [],
+            "env": {key: os.environ.get(key) for key in ("ELECTRON_RUN_AS_NODE", "ZCODE_BASE_URL", "ZCODE_OFFICIAL_ENDPOINT_TOKEN", "ZCODE_SESSION_ID")},
+        })
+        send({"id": rid, "result": snapshot(sid)})
+    elif method == "session/resume":
+        sid = params.get("sessionId")
+        if sid != "sess_resume_me":
+            send({"error": {"code": -32004, "message": f"Session not found: {sid}"}, "id": rid})
+            return
+        sessions[sid] = {
+            "mode": "build",
+            "model": {"providerId": "vendor", "modelId": "beta"},
+            "thought": "low",
+            "mcp": [m.get("name") for m in params.get("mcpServers") or []],
+        }
+        stop_events[sid] = threading.Event()
+        if not preferences_ok(ask("session/requestRuntimePreferences", {"sessionId": sid, "scope": "runtime-materialization"})):
+            send({"error": {"code": -32603, "message": "Invalid runtime preferences"}, "id": rid})
+            return
+        resumed = snapshot(sid)
+        resumed["messages"] = [{"role": "user", "text": "earlier"}]
+        send({"id": rid, "result": resumed})
+    elif method == "session/subscribe":
+        if params.get("deliveryKind") not in ("desktop-continuous", "web-remote-replayable"):
+            send({"error": {"code": -32602, "message": "Invalid params — deliveryKind"}, "id": rid})
+            return
+        send({"id": rid, "result": {"eventSeq": 0, "events": [], "sessionId": params.get("sessionId")}})
+    elif method == "session/setModel":
+        if not isinstance(params.get("model"), dict):
+            send({"error": {"code": -32602, "message": "Invalid params — model: expected object"}, "id": rid})
+            return
+        sessions[params["sessionId"]]["model"] = {key: params["model"].get(key) for key in ("providerId", "modelId")}
+        send({"id": rid, "result": snapshot(params["sessionId"])})
+    elif method == "session/setMode":
+        if params.get("mode") not in MODES:
+            send({"error": {"code": -32602, "message": "Invalid params — mode"}, "id": rid})
+            return
+        sessions[params["sessionId"]]["mode"] = params["mode"]
+        send({"id": rid, "result": snapshot(params["sessionId"])})
+    elif method == "session/setThoughtLevel":
+        if not params.get("thoughtLevel"):
+            send({"error": {"code": -32602, "message": "thoughtLevel is required"}, "id": rid})
+            return
+        sessions[params["sessionId"]]["thought"] = params["thoughtLevel"]
+        send({"id": rid, "result": snapshot(params["sessionId"])})
+    elif method == "session/send":
+        sid = params.get("sessionId")
+        if not isinstance(params.get("content"), str):
+            send({"error": {"code": -32602, "message": "Invalid params — content: expected string"}, "id": rid})
+            return
+        threading.Thread(target=run_turn, args=(sid, params["content"]), daemon=True).start()
+        send({"id": rid, "result": {"accepted": True, "sessionId": sid, "stateRevision": 2}})
+    elif method == "session/stop":
+        stop_events[params.get("sessionId")].set()
+        send({"id": rid, "result": {}})
+    elif method == "session/close":
+        send({"id": rid, "result": {"closed": True}})
+    else:
+        send({"error": {"code": -32601, "message": f"Method not found: {method}"}, "id": rid})
+
+
+def main():
+    if sys.argv[1:] != ["app-server", "--stdio"]:
+        sys.stderr.write("usage: zcode app-server --stdio\n")
+        return 2
+    send({"method": "startup/storageState", "params": {"phase": "ready", "sequence": 1}})
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        msg = json.loads(line)
+        if msg.get("method") is None and "id" in msg:
+            with state_lock:
+                waiter = reply_waiters.pop(msg["id"], None)
+            if waiter:
+                waiter[1]["msg"] = msg
+                waiter[0].set()
+            continue
+        threading.Thread(target=handle, args=(msg,), daemon=True).start()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+
+def _fake_zcode_bin(root: Path) -> Path:
+    """Write the fake ZCode runtime and return a launcher CreateProcess can execute."""
+    script = root / "fake_zcode.py"
+    script.write_text(FAKE_ZCODE_RUNTIME_SCRIPT.replace("__PYTHON__", sys.executable), encoding="utf-8")
+    script.chmod(0o755)
+    if os.name != "nt":
+        return script
+    # Mirrors a community `zcode.cmd` shim and exercises windows_batch_argv.
+    shim = root / "fake_zcode.cmd"
+    shim.write_text(f'@echo off\r\n"{sys.executable}" -X utf8 "%~dp0fake_zcode.py" %*\r\n', encoding="utf-8")
+    return shim
+
+
+def _collect_turn_text(bridge, cursor):
+    events = bridge.events(after=cursor)["events"]
+    return "".join(e["params"].get("delta", "") for e in events if e["method"] == "item/agentMessage/delta"), events
+
+
+class BuiltinZcodeAcpWrapperTests(unittest.TestCase):
+    @contextlib.contextmanager
+    def _connected(self, root: Path, fake_env: dict, permission_mode: str | None = None):
+        """Connect through the builtin wrapper; the bridge closes before the caller's temp dir goes away."""
+        fake_bin = _fake_zcode_bin(root)
+        wrapper_cmd = f"{shlex.quote(sys.executable)} -X utf8 -m spiceowl.acp_bridge.zcode_acp"
+        env = {"SPICEOWL_ZCODE_EXECUTABLE": str(fake_bin), "ZCODE_OFFICIAL_ENDPOINT_TOKEN": "parent-secret", **fake_env}
+        bridge = AcpBridge(
+            root / "state",
+            mode="standalone",
+            dispatch_tool=lambda name, args, context=None: {"ok": True},
+            tool_policy=lambda name, args: "read",
+            tool_definitions=[{"name": "spiceowl_status", "description": "Status", "inputSchema": {"type": "object"}}],
+            custom_command=wrapper_cmd,
+            workspace_dir=root,
+        )
+        with patch.dict("os.environ", env):
+            profile = {"backend": "acp_custom"}
+            if permission_mode:
+                profile["permission_mode"] = permission_mode
+                profile["confirmed_full_access"] = permission_mode == "full_access"
+            try:
+                yield bridge, bridge.connect(profile)
+            finally:
+                bridge.close()
+
+    def test_builtin_zcode_acp_streaming_mcp_tools_permission_and_cancel(self):
+        from spiceowl.codex_bridge.transport import BridgeError
+
+        with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+            root = Path(td)
+            capture = root / "capture.json"
+            bridge, status = stack.enter_context(self._connected(root, {"FAKE_ZCODE_CAPTURE": str(capture)}))
+            self.assertTrue(status["connected"])
+            self.assertIn("ZCode", status["agent_info"]["name"])
+
+            sid = bridge.create_thread()["thread_id"]
+            self.assertEqual(sid, "sess_fake_1")
+            self.assertEqual([m["id"] for m in bridge.list_models()["models"]], ["vendor/alpha", "vendor/beta"])
+            seen = json.loads(capture.read_text(encoding="utf-8"))
+            self.assertEqual(seen["argv"], ["app-server", "--stdio"])
+            self.assertFalse(seen["titleGenerationEnabled"])
+            self.assertEqual(Path(seen["workspace"]["workspacePath"]), root)
+            self.assertEqual([m["name"] for m in seen["mcp"]], ["spiceowl"])
+            self.assertTrue(all(kv["value"] for kv in seen["mcp"][0]["env"]))
+            self.assertEqual(seen["env"]["ZCODE_BASE_URL"], "https://zcode.z.ai")
+            self.assertIsNone(seen["env"]["ZCODE_OFFICIAL_ENDPOINT_TOKEN"])
+            self.assertIsNone(seen["env"]["ZCODE_SESSION_ID"])
+
+            cursor = bridge.events()["latest_cursor"]
+            bridge.send_message(sid, "Hello ZCode", "zcode-req-1")
+            self.assertTrue(_wait_until(lambda: bridge.status()["state"] == "complete"))
+            text, events = _collect_turn_text(bridge, cursor)
+            self.assertIn("ZCODE_OK", text)
+            self.assertIn("MCP=spiceowl", text)
+            self.assertIn("MODE=build", text)
+            self.assertTrue(any(e["method"] == "item/started" and e["params"].get("item", {}).get("name") == "💭 模型思考过程" for e in events))
+
+            cursor = bridge.events()["latest_cursor"]
+            bridge.send_message(sid, "Model beta", "zcode-req-2", model="vendor/beta", reasoning_effort="none")
+            self.assertTrue(_wait_until(lambda: bridge.status()["state"] == "complete"))
+            text, _ = _collect_turn_text(bridge, cursor)
+            self.assertIn("MODEL=vendor/beta", text)
+            self.assertIn("THOUGHT=disabled", text)
+
+            for request_key, decision, expected in (("zcode-req-3", "approve", "ZCODE_PERM=allow "), ("zcode-req-4", "deny", "ZCODE_PERM=deny ")):
+                cursor = bridge.events()["latest_cursor"]
+                bridge.send_message(sid, "Trigger ASK_BASH", request_key)
+                pending = _wait_until(lambda: bridge.status()["pending_approvals"])
+                self.assertEqual(len(pending), 1)
+                self.assertEqual(pending[0]["params"]["tool"], "Bash")
+                bridge.decide(pending[0]["approval_id"], decision)
+                self.assertTrue(_wait_until(lambda: bridge.status()["state"] == "complete"))
+                text, _ = _collect_turn_text(bridge, cursor)
+                self.assertIn(expected, text)
+
+            cursor = bridge.events()["latest_cursor"]
+            bridge.send_message(sid, "SLOW turn", "zcode-req-5")
+            self.assertTrue(_wait_until(lambda: bridge.status()["state"] == "running"))
+            self.assertTrue(bridge.interrupt()["interrupted"])
+            self.assertEqual(bridge.status()["state"], "interrupted")
+
+            self.assertTrue(bridge.select_thread("sess_resume_me")["resumed"])
+            cursor = bridge.events()["latest_cursor"]
+            bridge.send_message("sess_resume_me", "After resume", "zcode-req-6")
+            self.assertTrue(_wait_until(lambda: bridge.status()["state"] == "complete"))
+            text, _ = _collect_turn_text(bridge, cursor)
+            self.assertIn("MODEL=vendor/beta", text)
+            self.assertIn("MCP=spiceowl", text)
+
+            # A session the runtime never persisted is reported as unavailable, not resumed.
+            with self.assertRaises(BridgeError):
+                bridge.select_thread("sess_missing")
+
+    def test_builtin_zcode_acp_full_access_maps_to_yolo(self):
+        with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+            root = Path(td)
+            bridge, _ = stack.enter_context(self._connected(root, {}, permission_mode="full_access"))
+            sid = bridge.create_thread()["thread_id"]
+            cursor = bridge.events()["latest_cursor"]
+            bridge.send_message(sid, "Hello ZCode", "zcode-req-yolo")
+            self.assertTrue(_wait_until(lambda: bridge.status()["state"] == "complete"))
+            text, _ = _collect_turn_text(bridge, cursor)
+            self.assertIn("MODE=yolo", text)
+
+    def test_builtin_zcode_acp_reports_missing_models_and_protocol_mismatch(self):
+        from spiceowl.codex_bridge.transport import BridgeError
+
+        with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+            root = Path(td)
+            bridge, _ = stack.enter_context(self._connected(root, {"FAKE_ZCODE_NO_MODELS": "1"}))
+            with self.assertRaises(BridgeError) as ctx:
+                bridge.create_thread()
+            self.assertIn("没有报告任何可用模型", str(ctx.exception))
+            self.assertIn("ZCODE_DATA_BASE_DIR", str(ctx.exception))
+        with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+            root = Path(td)
+            bridge, _ = stack.enter_context(self._connected(root, {"FAKE_ZCODE_PROTOCOL": "Another Protocol"}))
+            with self.assertRaises(BridgeError) as ctx:
+                bridge.create_thread()
+            self.assertIn("zcode_protocol_mismatch", str(ctx.exception))
 
 
 if __name__ == "__main__":

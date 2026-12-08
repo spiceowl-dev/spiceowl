@@ -1639,7 +1639,7 @@ function directAgentSetupPanel(hostsList) {
               <select id="sim-ai-effort" ${codexPanelState.busy || codexActiveTurn() ? 'disabled' : ''}>${effLabels.map(([v, l]) => `<option value="${v}" ${codexPanelState.reasoningEffort === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
             </label>
           </div>
-          <small class="subtle-note">支持原生 Codex 与通用 ACP 协议（Gemini、Claude Code、DeepSeek、Cursor、OpenCode、Kimi），已内置 SpiceOwl 5 大加速 Skill；日常查库/改参推荐选 Low/Medium 或 Flash 档响应更快。</small>
+          <small class="subtle-note">支持原生 Codex 与通用 ACP 协议（Gemini、Claude Code、DeepSeek、Cursor、OpenCode、Kimi、ZCode），已内置 SpiceOwl 5 大加速 Skill；日常查库/改参推荐选 Low/Medium 或 Flash 档响应更快。</small>
         </div>` : ''}
       <div id="sim-agent-guide" class="sim-agent-guide" ${hasChatMessages ? 'hidden' : ''}>
         <p class="subtle-note">直接用自然语言描述你想跑的仿真，或点下方快捷指令；对话开始后引导会自动收起。</p>
