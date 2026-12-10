@@ -527,6 +527,18 @@ class AcpBridgeProtocolTests(unittest.TestCase):
         self.assertIn("spiceowl-sim-report-fast", guidance)
         self.assertIn("1-Shot Library Open Fast Path", guidance)
 
+    def test_acp_guidance_tells_namespaced_agents_the_real_tool_names(self):
+        from spiceowl.acp_bridge.bridge import _acp_system_guidance
+
+        # ZCode exposes the SpiceOwl MCP server as mcp__spiceowl__<tool>. A model that called the bare
+        # `chipdock_workbench` once got Tool not found and told the user the session had no ChipDock.
+        for mode in ("safe", "supervised", "full_access"):
+            with self.subTest(mode=mode):
+                guidance = _acp_system_guidance(mode)
+                self.assertIn("`mcp__spiceowl__chipdock_workbench`", guidance)
+                self.assertIn("retry with the `mcp__spiceowl__` prefix", guidance)
+                self.assertIn("NEVER tell the user to switch to another session", guidance)
+
     def test_grouped_config_options_account_preference_and_streamable_http_mcp(self):
         from spiceowl.acp_bridge.bridge import _LocalToolGateway
 
