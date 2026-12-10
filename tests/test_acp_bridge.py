@@ -1174,7 +1174,10 @@ class BuiltinZcodeAcpWrapperTests(unittest.TestCase):
         """Connect through the builtin wrapper; the bridge closes before the caller's temp dir goes away."""
         fake_bin = _fake_zcode_bin(root)
         wrapper_cmd = f"{shlex.quote(sys.executable)} -X utf8 -m spiceowl.acp_bridge.zcode_acp"
-        env = {"SPICEOWL_ZCODE_EXECUTABLE": str(fake_bin), "ZCODE_OFFICIAL_ENDPOINT_TOKEN": "parent-secret", **fake_env}
+        # Point the ZCode data directory at an empty folder unless a test provides one, so no
+        # test ever registers its fake session in a developer's real desktop task index.
+        env = {"SPICEOWL_ZCODE_EXECUTABLE": str(fake_bin), "ZCODE_OFFICIAL_ENDPOINT_TOKEN": "parent-secret",
+               "ZCODE_DATA_BASE_DIR": str(root / "zcode-data"), **fake_env}
         bridge = AcpBridge(
             root / "state",
             mode="standalone",
@@ -1272,6 +1275,24 @@ class BuiltinZcodeAcpWrapperTests(unittest.TestCase):
             self.assertTrue(_wait_until(lambda: bridge.status()["state"] == "complete"))
             text, _ = _collect_turn_text(bridge, cursor)
             self.assertIn("MODE=yolo", text)
+
+    def test_builtin_zcode_acp_registers_the_session_in_the_desktop_task_index(self):
+        from tests.test_zcode_desktop_index import desktop_listed_task_ids, task_row, write_fake_desktop_index
+
+        with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+            root = Path(td)
+            index = write_fake_desktop_index(root / "zcode-data" / ".zcode" / "v2" / "tasks-index.sqlite", {str(root): "proj_root"})
+            bridge, _ = stack.enter_context(self._connected(root, {}, permission_mode="full_access"))
+            sid = bridge.create_thread()["thread_id"]
+            bridge.send_message(sid, "[SpiceOwl System Guidance]ignored[/SpiceOwl System Guidance]\nHello ZCode", "zcode-req-index")
+            self.assertTrue(_wait_until(lambda: bridge.status()["state"] == "complete"))
+
+            # The desktop sidebar would list the session, titled the way SpiceOwl names its threads.
+            self.assertEqual(desktop_listed_task_ids(index, str(root)), [sid])
+            row = task_row(index, sid)
+            self.assertEqual((row["title"], row["provider"], row["project_id"]), ("Hello ZCode", "glm", "proj_root"))
+            self.assertEqual((row["mode"], row["task_status"], row["cli_last_outcome"]), ("yolo", "completed", "completed"))
+            self.assertEqual(row["workspace_path"], str(root))
 
     def test_builtin_zcode_acp_reports_missing_models_and_protocol_mismatch(self):
         from spiceowl.codex_bridge.transport import BridgeError
