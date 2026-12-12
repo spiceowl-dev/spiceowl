@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import threading
 from typing import Any
+from uuid import uuid4
 
 from spiceowl.domain.common import DomainError
 
@@ -1147,20 +1148,24 @@ class CircuitVcsStore:
             submitted_sim_run = None
 
             # Optional real SpiceOwl simulation submission when requested
-            if submit_sim and direct_manager is not None:
+            if submit_sim:
+                if direct_manager is None or eff_metrics or eff_run_id:
+                    raise DomainError("New CI simulation requires direct execution and no prior metrics/run_id.", "invalid_state")
                 tb_text = str(ci_suite.get("tb_netlist") or "").strip()
                 if not tb_text:
                     raise DomainError("Testbench CI has no saved TB netlist to submit.", "invalid_state")
                 target_host = str(host_id or ci_suite.get("host_id") or "").strip() or None
+                if not target_host:
+                    raise DomainError("Select a host_id for CI submission.", "invalid_tool_arguments")
                 try:
                     submitted_sim_run = direct_manager.submit(
+                        run_key="ci-" + uuid4().hex,
                         host_id=target_host,
                         simulator=str(ci_suite.get("simulator") or "spectre"),
                         netlist_text=tb_text,
-                        file_name=str(ci_suite.get("tb_file") or f"{data['cell_key']}_tb.scs"),
-                        title=f"TB CI · {ci_suite.get('name') or data['cell_label']} ({corner})",
-                        project=data.get("lib_label") or data["lib_key"],
-                        testbench=str(ci_suite.get("tb_cell") or data["cell_label"]),
+                        submission_label=f"TB CI · {ci_suite.get('name') or data['cell_label']} ({corner})",
+                        project_name=data.get("lib_label") or data["lib_key"],
+                        cell_name=str(ci_suite.get("tb_cell") or data["cell_label"]),
                     )
                     eff_run_id = submitted_sim_run.get("run_id") or eff_run_id
                 except Exception as exc:
@@ -1177,7 +1182,7 @@ class CircuitVcsStore:
                     pass
 
             # Fallback to latest PR / revision metrics if user clicked quick-run without overriding metrics
-            if not eff_metrics and not submitted_sim_run:
+            if not eff_metrics and not submitted_sim_run and not eff_run_id:
                 for pr in reversed(data.get("pull_requests") or []):
                     if isinstance(pr.get("metrics"), dict) and pr["metrics"]:
                         eff_metrics = dict(pr["metrics"])

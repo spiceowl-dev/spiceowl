@@ -207,7 +207,9 @@ def build_agent_handoff_prompt(event: dict, policy: dict) -> str:
         "1. 调用 `spiceowl_scan_resources` / `spiceowl_recommend_hosts` 检查已注册主机的实时 CPU、内存与负载余量；",
         "2. 调用 `spiceowl_direct_read`（`inspect` / `report` / `log_tail`）核实故障证据与当前参数；",
         "3. 若在授权边界内（如排队超时换空闲节点/队列、OOM 扩内存或换大内存主机、调整运行选项），使用 `spiceowl_direct_control` 取消卡死任务并通过 `operation='submit'` 一键提交可追溯的新尝试；若涉及修改网表或超出边界，请不要强行提交，留待早起人工审阅；",
-        f"4. 最后调用 `spiceowl_direct_control(operation='watch_record_decision', arguments={{'event_id': '{event['event_id']}', ...}})`，把查到的资源情况、决策理由与新 `run_id` 写入网页值守记录。",
+        f"4. 调用 `spiceowl_direct_control` 的 `watch_record_decision`，arguments 必填 `event_id={event['event_id']}`、"
+        "`outcome`（agent_investigating、resolved_resubmitted、awaiting_morning_review 或 dismissed）和 `rationale`。"
+        "有资源评估或新运行时附上 `resource_assessment`、`new_run_id`。",
     ])
     return "\n".join(lines)
 

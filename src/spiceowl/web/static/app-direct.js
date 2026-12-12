@@ -884,24 +884,22 @@ function stripSimAgentContextEnvelope(text) {
 function stripRnlCommentsForAgent(netlistText) {
   const lines = String(netlistText || '').split(/\r?\n/);
   const kept = [];
-  let inRnl = false;
-  let rnlDepth = 0;
-  for (const ln of lines) {
-    const t = ln.trim();
-    if (!inRnl && t.startsWith('//') && t.includes('@RNL')) {
-      const opens = (t.match(/\{/g) || []).length;
-      const closes = (t.match(/\}/g) || []).length;
-      if (opens > closes) { inRnl = true; rnlDepth = opens - closes; }
-      continue;
+  let block = [], depth = 0;
+  for (const line of lines) {
+    if (depth && !/^\s*(?:\/\/|\*)/.test(line)) {
+      block = [];
+      depth = 0;
     }
-    if (inRnl) {
-      const opens = (t.match(/\{/g) || []).length;
-      const closes = (t.match(/\}/g) || []).length;
-      rnlDepth += opens - closes;
-      if (rnlDepth <= 0) inRnl = false;
-      continue;
-    }
-    kept.push(ln);
+    if (depth || /^\s*(?:\/\/|\*)\s*@RNL\b/.test(line)) {
+      block.push(line);
+      const body = line.replace(/"(?:\\.|[^"\\])*"/g, '');
+      depth = Math.max(0, depth + (body.match(/\{/g) || []).length - (body.match(/\}/g) || []).length);
+      if (!depth) {
+        const record = block.join('\n');
+        if (/@(?:AS|TEXT)\b/.test(record) && !/@(?:PLACE|WIRE)\b/.test(record)) kept.push(record);
+        block = [];
+      }
+    } else kept.push(line);
   }
   return kept.join('\n').trim();
 }
@@ -909,13 +907,12 @@ function stripRnlCommentsForAgent(netlistText) {
 function buildSimAgentWorkspaceContext() {
   const lines = [buildSimAgentContextSummary()];
   lines.push(`当前选中主机：${directDraft.host_id || '未选择'}；仿真器：${directDraft.simulator || 'spectre'}；执行后端：${directDraft.backend || 'ssh_direct'}；资源预算：${directDraft.cpus} 核 / ${directDraft.memory_gib} GiB / ${directDraft.wall_seconds}s。`);
-  lines.push('提交流程提示：新建并启动仿真优先单次调用 spiceowl_direct_control(operation="submit")（自动复用当前网表与 Project/TB 元数据，支持用 netlist_edits 做精准局部修改，1 次调用完成准备、上传与启动）；对已处于 prepared 状态的任务可直接调用 spiceowl_direct_control(operation="stage_and_launch") 一次上传并启动。');
   if (directState.agentLinkedRunId) {
     const linked = (directState.runs || []).find(r => r.run_id === directState.agentLinkedRunId) || (directState.detail?.run_id === directState.agentLinkedRunId ? directState.detail : null);
     if (linked) {
       const org = resolveRunOrganization(linked);
       const st = classifyDirectRunState(linked);
-      lines.push(`当前对接的历史/待处理任务：run_id=${linked.run_id}，状态=${linked.state}（${st.label}），主机=${linked.host_id}，仿真器=${linked.simulator}，项目/TB=${org.project}/${org.testbench}；可直接用 spiceowl_direct_read(inspect/inputs/report) 或 spiceowl_direct_control(stage_and_launch/status/collect/cancel/delete) 操作此任务，或用 operation="submit" 一步新提。`);
+      lines.push(`当前对接的历史/待处理任务：run_id=${linked.run_id}，状态=${linked.state}（${st.label}），主机=${linked.host_id}，仿真器=${linked.simulator}，项目/TB=${org.project}/${org.testbench}。`);
     }
   }
   const recentRuns = (directState.runs || []).slice(0, 6);
@@ -935,7 +932,7 @@ function buildSimAgentWorkspaceContext() {
   const cleanNet = stripRnlCommentsForAgent(directDraft.netlist_text || '');
   if (cleanNet) {
     const maxChars = 9000;
-    const excerpt = cleanNet.length > maxChars ? cleanNet.slice(0, maxChars) + '\n... (网表已截断，保留前 9000 字符)' : cleanNet;
+    const excerpt = cleanNet.length > maxChars ? cleanNet.slice(0, maxChars) + '\n... (网表已截断，保留前 9000 字符，已同步的源码可用 read_source 分页读取)' : cleanNet;
     lines.push(`当前编辑网表（${simSourceState.fileName || 'input.scs'}，已省略 RNL 图形注释）：\n\`\`\`spectre\n${excerpt}\n\`\`\``);
   } else {
     lines.push('当前网表内容为空（用户尚未在右侧 Library Manager 选入网表）。');
@@ -1444,10 +1441,11 @@ async function sendPromptToSimAgent(promptText) {
       await refreshCodexStatus();
     }
     openCodexEvents();
-    const fullText = `${buildSimAgentWorkspaceContext()}\n\n${userText}`;
+    const context = buildSimAgentWorkspaceContext();
+    const fullText = context.length + userText.length + 2 <= 24000 ? `${context}\n\n${userText}` : userText;
     request = {
       thread_id: codexPanelState.status.thread_id,
-      text: fullText.slice(0, 23800),
+      text: fullText,
       request_key: `codex-${crypto.randomUUID()}`,
       ...(codexPanelState.model.trim() ? {model: codexPanelState.model.trim()} : {}),
       ...(codexPanelState.reasoningEffort ? {reasoning_effort: codexPanelState.reasoningEffort} : {}),

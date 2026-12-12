@@ -49,7 +49,7 @@ SpiceOwl 原生支持 **macOS、Linux 与 Windows**，采用 **Web 优先** 架�
 - **双模式交互式 HTML 报告引擎（快速报告 & 自由创作）、TB 综合横评与 102 KB 离线导出**：仿真结束后 4 秒自动巡检收尾并自动推送给 AI 出报（`src/spiceowl/report_builder.py`、`spiceowl-sim-report-fast`、`spiceowl-sim-report`）。**快速模式**秒出带矢量波形、KPI 卡片与五维诊断的交互网页，并自动归档至多工况「TB 综合报告」，支持一键导出仅约 **102 KB 的单文件独立离线 HTML**（同事和导师双击即可悬停读数与开关曲线）；**自由创作模式**允许用大白话要求现算原始 PSF 并定制任意工程趋势曲线（如增益、建立时间、上升时间、VDD 功耗随温度变化）并自动回写报告库。
 - **双路径零 Virtuoso 打开远端电路（AI 模糊搜库 + 网页只读 Library Manager）**：无需启动卡顿的 Virtuoso GUI，也**零占用昂贵的 ADE 交互许可**。既可一句话让 AI 跨目录模糊检索远端 `cds.lib` 并隔离导出网表与 Maestro 配置，也可直接在网页**只读远程 Library Manager** 中点选浏览远端目录（自动标注 `schematic` / `maestro`，隔离调用 `Cadence si` + 只读 SKILL 导出，绝不修改原始设计库），同时兼容本地 `.scs / .sp / .cir` 网表导入。
 - **可视化 SSH 集群向导与实时 FlexLM SPICE License 监控**：告别手写 `~/.ssh/config` 与反复输密码，1 分钟完成多机接入与管理——自动复用 `ProxyJump` 跳板机与账号、自动识别旧版 OpenSSH 并启用 `ssh-rsa` 兼容、仅本机托管免密密钥（密码绝不落盘）并完成 5 项全绿连通校验（`onboarding_wizard.py`）。服务器资源页并行探测多台计算节点的 CPU、内存、磁盘、活跃 EDA 进程及多台 **FlexLM 许可服务**（`Spectre` / `Spectre X` / `ADE Assembler` / `ADE Explorer` / `Spectre GXL`），自动向 AI 推荐最空闲主机（`host_activity.py`）。
-- **精简 4 页统一工作台、三级 Codex 权限模式与 5 大内置 Skill**：将未连接预览与已连接工作台统一为 4 个核心页面（`首页与连接` / `服务器资源` / `仿真工作台` / `历史任务与报告`），提供 **安全托管 / 满血受控 / 满血全权** 三级权限与实时终端流式输出，内置 5 大 Skill（`spiceowl-quick-ops`、`spiceowl-sim-submit`、`spiceowl-sim-report-fast`、`spiceowl-sim-report`、`spiceowl-night-watch`），原生兼容远端 `csh / tcsh`、Python 2.7 与自动发现 Spectre。
+- **精简 4 页统一工作台、三级 Codex 权限模式与内置技能**：将未连接预览与已连接工作台统一为 4 个核心页面（`首页与连接` / `服务器资源` / `仿真工作台` / `历史任务与报告`），提供 **安全托管 / 满血受控 / 满血全权** 三级权限与实时终端流式输出，可按需读取技能（例如 `spiceowl-quick-ops`、`spiceowl-sim-submit`、`spiceowl-sim-report-fast`、`spiceowl-sim-report`、`spiceowl-night-watch`），原生兼容远端 `csh / tcsh`、Python 2.7 与自动发现 Spectre。
 - **二进制大波形原位解析（PSF Binary / PSFXL）、无损模拟量测（M3）与 PVT / Monte Carlo 批量管理**（[直连执行指南](docs/direct-execution.md)）：无需下载数 GB 原始波形，支持远端 Linux 原位 `seek()` 流式读取，全局 Min-Max 包络绝不丢毛刺、拖拽缩放自动切 100% 原始无损点并内置 **Cycle Slicer** 异常周期钻取；内置通用无损模拟量测配方库与保守良率 / `Cpk` 统计。
 - **原生跨平台（macOS / Linux / Windows）与 17 项全功能 CI 矩阵**（[跨平台与测试指南](docs/cross-platform.md)）：通过 [`src/spiceowl/_platform.py`](src/spiceowl/_platform.py) 原生支持三端（Windows 无需 WSL），每次提交自动运行 Ubuntu / macOS / Windows 单元测试及 Chromium Playwright 桌面端与 390px 移动端 E2E 回归（[`.github/workflows/tests.yml`](.github/workflows/tests.yml)）。
 
@@ -107,6 +107,12 @@ SpiceOwl 把这条脆弱的手工链路变成**可审计、会自己盯盘的工
 
 测量有效但性能不达标，是有价值的实验证据。自动恢复绝不能通过擅自放宽条件或修改网表，把失败“修”成绿色通过。
 
+## Agent 电路工作流
+
+MCP 与 ACP 共用按操作查询的帮助。用 `chipdock_workbench(operation="help", arguments={"name":"read_source"})` 查询原文、依赖与配置的读取方式。对语法不熟时用 `spiceowl_direct_read(operation="skill", arguments={"name":"rnl-syntax"})` 读取一次 [RNL 0.3 参考](skills/rnl-syntax/SKILL.md)，后续直接复用上下文。确需核对版本时，附上 `if_sha256` 即可跳过未变化的正文。
+
+新设计用可仿真的无布局网表迭代，按需写语义注释。保留已有人工布局。交付前保存布局和走线，执行 `chipdock_workbench(operation="check_delivery", arguments={})`，再逐层检查。`ui_queued` 仅表示动作已排队，`render_ok` 要求同一版本的画布编译成功。预检无法证明每个端点都已连通或文字清晰。
+
 ## 设计原则
 
 - **运行独立于界面。** 任务由远端调度器与求解进程管理，关闭浏览器绝不会中断仿真。
@@ -121,7 +127,7 @@ SpiceOwl 把这条脆弱的手工链路变成**可审计、会自己盯盘的工
 spiceowl/
 ├── README.md                  # 英文项目介绍与视频目录
 ├── README.zh-CN.md            # 中文项目介绍与视频目录
-├── skills/                    # 5 大内置 Agent Skill（quick-ops / sim-submit / report-fast / report / night-watch）
+├── skills/                    # 内置 Agent 技能，含 rnl-syntax
 ├── docs/                      # 架构、直连执行、实验约定、路线和设计决策
 ├── assets/brand/              # 可编辑图标与头像导出文件
 ├── examples/                  # 原创反相器与配置草案示例

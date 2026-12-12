@@ -9,6 +9,8 @@ import sys
 import time
 
 from spiceowl.domain.common import DomainError, utcnow
+from spiceowl.agent_source import bounded_read, delivery, read_source, render_outcome, sha
+from spiceowl.agent_reference import mcp_tools, operation_help
 from spiceowl.simulation_tools import SimulationToolDispatcher, _validate
 
 OWNER_OPERATIONS = frozenset('''projects read sim_plan sim_preflight sim_submit sim_status
@@ -92,22 +94,22 @@ def _resolve_library_host(controller, host_id=None):
 
 
 def _strip_rnl_preview(text, limit=12000):
-    lines = []
-    skip = False
+    # Keep semantic-only blocks visible while omitting bulky layout records.
+    lines, block = [], []
     depth = 0
     for line in str(text or '').splitlines():
-        if not skip and line.lstrip().startswith('//') and '@RNL' in line:
-            skip = True
-            depth = line.count('{') - line.count('}')
-            if depth <= 0:
-                skip = False
-            continue
-        if skip:
-            depth += line.count('{') - line.count('}')
-            if depth <= 0:
-                skip = False
-            continue
-        lines.append(line)
+        if depth and not re.match(r'^\s*(?://|\*)', line):
+            depth, block = 0, []
+        if depth or re.match(r'^\s*(?://|\*)\s*@RNL\b', line):
+            block.append(line)
+            depth = max(0, depth + _count_rnl_braces(line))
+            if not depth:
+                record = '\n'.join(block)
+                if re.search(r'@(?:AS|TEXT)\b', record) and not _PLACE_OR_WIRE_RE.search(record):
+                    lines.extend(block)
+                block = []
+        else:
+            lines.append(line)
     clean = '\n'.join(lines).strip()
     return clean[:limit] + ('\n... (truncated)' if len(clean) > limit else '')
 
@@ -169,13 +171,13 @@ def _apply_netlist_edits(netlist_text: str, edits: list) -> str:
         hint = (' ' + ' ; '.join(hints)) if hints else ''
         raise DomainError(
             f'netlist_edits target was not found in the active netlist.{hint} '
-            'Call chipdock_workbench(operation="read_state", arguments={}) to inspect the latest active netlist.',
+            'Use chipdock_workbench read_source with offset or find to inspect exact active text.',
             'invalid_tool_arguments',
         )
     return updated
 
 
-def _apply_design_var_edits_to_text(netlist_text: str, norm_edits: list[dict]) -> str:
+def _apply_design_var_edits_to_text(netlist_text: str, norm_edits: list[dict], matches=None) -> str:
     """Mirror frontend edit_design_vars in-place on backend cached netlist text so subsequent netlist_edits stay in sync."""
     if not isinstance(netlist_text, str) or not netlist_text:
         return netlist_text
@@ -196,6 +198,8 @@ def _apply_design_var_edits_to_text(netlist_text: str, norm_edits: list[dict]) -
                 continue
             if re.match(r'^(?:\.param|parameters)\b', stripped, re.IGNORECASE) and param_pat.search(line):
                 lines[idx] = param_pat.sub(lambda m: f'{m.group(1)}{value}', line, count=1)
+                if matches is not None:
+                    matches.append({'name': name, 'old': param_pat.search(line)[2], 'new': value})
                 applied = True
                 break
         if applied:
@@ -210,6 +214,8 @@ def _apply_design_var_edits_to_text(netlist_text: str, norm_edits: list[dict]) -
                     continue
                 first_tok = stripped.split()[0]
                 if first_tok.lower() == inst_name.lower() and dev_pat.search(line):
+                    if matches is not None:
+                        matches.append({'name': name, 'old': dev_pat.search(line)[2], 'new': value})
                     lines[idx] = dev_pat.sub(lambda m: f'{m.group(1)}{value}', line, count=1)
                     break
     return eol.join(lines)
@@ -443,7 +449,7 @@ def validate_chipdock_schematic_status(payload: object) -> dict:
         sha = ''
 
     layout_mode = _str_opt(payload.get('layout_mode') or 'unknown', 40).lower()
-    if layout_mode not in ('virtuoso', 'authored', 'autolayout', 'autolayout_failed', 'reference', 'library', 'unknown'):
+    if layout_mode not in ('virtuoso', 'authored', 'draft', 'autolayout', 'autolayout_failed', 'reference', 'library', 'unknown'):
         layout_mode = 'unknown'
 
     raw_stats = payload.get('stats') if isinstance(payload.get('stats'), dict) else {}
@@ -462,6 +468,7 @@ def validate_chipdock_schematic_status(payload: object) -> dict:
         'unplaced_instances': _nonneg_int(raw_stats.get('unplaced_instances')),
         'empty_levels': _nonneg_int(raw_stats.get('empty_levels')),
         'unrouted': _nonneg_int(raw_stats.get('unrouted')),
+        'wire_segments': _nonneg_int(raw_stats.get('wire_segments')),
         'duration_ms': _nonneg_int(raw_stats.get('duration_ms')),
     }
 
@@ -506,6 +513,7 @@ def validate_chipdock_schematic_status(payload: object) -> dict:
         if vn and vv:
             design_variables.append({'name': vn, 'value': vv})
 
+    stats['design_variable_count'] = max(len(design_variables), _nonneg_int(raw_stats.get('design_variable_count')))
     valid_dock_panels = {'schematic', 'simulation', 'waveforms', 'ai', 'veriloga', 'versions'}
     panels = None
     raw_panels = payload.get('panels')
@@ -756,13 +764,12 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             browser_opener=browser_opener,
         )
 
-    def chipdock_workbench(args, **_):
+    def chipdock_workbench(args, *, context=None):
         op = args['operation']
         params = args.get('arguments') if isinstance(args.get('arguments'), dict) else {}
         builtin_projects = [
             {'project': '5t-ota', 'library_id': 'basics', 'cell_id': 'five-t-ota', 'label': '5T-OTA · 五管跨导运放'},
             {'project': '1g-adc', 'library_id': 'pipetisar-real', 'cell_id': 'TB_PIPE_RS9_N06', 'label': '1G 12-bit Pipeline-SAR ADC'},
-            {'project': 'rc-smoke', 'library_id': 'basics', 'cell_id': 'rc-smoke', 'label': 'RC 低通滤波示例'},
         ]
 
         def _read_schematic_status():
@@ -888,6 +895,17 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                     entry_obj['simulator'] = simulator
                 circuitgit_entry_box['entry'] = entry_obj
 
+        if op == 'help':
+            definitions = dispatcher.definitions()
+            if not (context or {}).get('tool_call_id'):
+                definitions = mcp_tools(definitions)
+            return operation_help(params, definitions)
+        if op == 'read_source':
+            return read_source(_active_cached_payload(), params)
+        if op == 'check_delivery':
+            if params:
+                raise DomainError('check_delivery takes empty arguments.', 'invalid_tool_arguments')
+            return delivery(_active_cached_payload(), _read_schematic_status())
         if op == 'read_state':
             if params:
                 raise DomainError('read_state takes empty arguments.', 'invalid_tool_arguments')
@@ -909,6 +927,8 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                     'maestro_applied': cached['maestro_applied'],
                     'bytes': len(cached['text'].encode('utf-8')),
                     'support_files': sorted(cached['support_files'].keys())[:32],
+                    'source_sha256': sha(cached['text']),
+                    'preview_format': 'electrical and semantic excerpt; read_source for raw RNL or dependencies',
                     'netlist_preview': _strip_rnl_preview(cached['text'], limit=4000),
                 } if cached else None,
                 'schematic_status': sch_status,
@@ -921,7 +941,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             allowed = {
                 'project_name', 'cell_name', 'file_name', 'library_name', 'view_name',
                 'netlist_text', 'template', 'support_files', 'simulator', 'rnl_applied',
-                'wait_for_render', 'wait_seconds',
+                'auto_layout', 'wait_for_render', 'wait_seconds',
             }
             unknown = set(params) - allowed
             if unknown:
@@ -969,6 +989,9 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 'warnings': [],
                 'clean': True,
             }
+            if not isinstance(params.get('auto_layout', False), bool):
+                raise DomainError('auto_layout must be a boolean.', 'invalid_tool_arguments')
+            payload['iteration_draft'] = not rnl_applied and not params.get('auto_layout', False)
             _commit_active_project(payload, simulator=simulator, clear_first=True)
             before_seq, client_seen = _snapshot_status_seq()
             revision = ui_patch_sink('chipdock_action', {
@@ -984,7 +1007,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             )
             result = {
                 'applied': True,
-                'synced_to_ui': revision is not None,
+                'ui_queued': revision is not None,
                 'revision': revision,
                 'operation': 'new_project',
                 'project_name': project_name,
@@ -992,9 +1015,10 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 'file_name': file_name,
                 'simulator': simulator,
                 'rnl_applied': rnl_applied,
-                'auto_layout_expected': not rnl_applied,
+                'iteration_draft': payload['iteration_draft'],
+                'auto_layout_expected': not rnl_applied and not payload['iteration_draft'],
                 'bytes': len(text.encode('utf-8')),
-                'render_verified': receipt is not None,
+                **render_outcome(payload['text'], receipt),
             }
             if receipt is not None:
                 result['render_receipt'] = receipt
@@ -1049,7 +1073,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 'netlist_text', 'netlist_edits', 'append_netlist', 'file_name',
                 'project_name', 'library_name', 'cell_name', 'view_name',
                 'support_files', 'ssh_target', 'remote_path', 'rnl_applied', 'from_schematic',
-                'clean', 'wait_for_render', 'wait_seconds',
+                'clean', 'auto_layout', 'wait_for_render', 'wait_seconds',
             }
             unknown = set(params) - allowed
             if unknown:
@@ -1120,6 +1144,9 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 'warnings': list(base_cache.get('warnings') or []),
                 'clean': fresh_target,
             }
+            if not isinstance(params.get('auto_layout', False), bool):
+                raise DomainError('auto_layout must be a boolean.', 'invalid_tool_arguments')
+            payload['iteration_draft'] = not rnl_applied and not params.get('auto_layout', False)
             _commit_active_project(payload, clear_first=fresh_target)
             before_seq, client_seen = _snapshot_status_seq()
             revision = ui_patch_sink('chipdock_action', {
@@ -1135,7 +1162,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             )
             result = {
                 'applied': True,
-                'synced_to_ui': revision is not None,
+                'ui_queued': revision is not None,
                 'revision': revision,
                 'operation': 'load_rnl',
                 'project_name': project_name,
@@ -1143,9 +1170,10 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 'file_name': file_name,
                 'rnl_applied': rnl_applied,
                 'fresh_project': fresh_target,
-                'auto_layout_expected': not rnl_applied,
+                'iteration_draft': payload['iteration_draft'],
+                'auto_layout_expected': not rnl_applied and not payload['iteration_draft'],
                 'bytes': len(text.encode('utf-8')),
-                'render_verified': receipt is not None,
+                **render_outcome(payload['text'], receipt),
             }
             if receipt is not None:
                 result['render_receipt'] = receipt
@@ -1166,21 +1194,29 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 if not name or not value or any(ch.isspace() for ch in value):
                     raise DomainError('Each edit_design_vars item requires a non-empty name and whitespace-free value.', 'invalid_tool_arguments')
                 norm_edits.append({'name': name[:128], 'value': value[:128]})
-            # Keep backend active_source_box & circuitgit_entry_box netlists in sync so follow-up netlist_edits match.
-            if isinstance(source_box.get('netlist_text'), str) and source_box['netlist_text']:
-                source_box['netlist_text'] = _apply_design_var_edits_to_text(source_box['netlist_text'], norm_edits)
+            active = _active_cached_payload()
+            original = active['text'] if active else ''
+            matches = []
+            updated = _apply_design_var_edits_to_text(original, norm_edits, matches)
+            if len(matches) != len(norm_edits):
+                return {'applied': False, 'synced_to_ui': False, 'operation': op, 'edits': norm_edits,
+                        'missing': [e['name'] for e in norm_edits if not any(m['name'] == e['name'] for m in matches)],
+                        'message': 'No changes applied. Check variable names with read_source.'}
+            source_box['netlist_text'] = updated
             if isinstance(circuitgit_entry_box, dict) and isinstance(circuitgit_entry_box.get('entry'), dict):
-                entry_txt = circuitgit_entry_box['entry'].get('netlist_text')
-                if isinstance(entry_txt, str) and entry_txt:
-                    circuitgit_entry_box['entry']['netlist_text'] = _apply_design_var_edits_to_text(entry_txt, norm_edits)
+                entry = circuitgit_entry_box['entry']
+                if entry.get('netlist_text') == original:
+                    entry['netlist_text'] = updated
             revision = ui_patch_sink('chipdock_action', {
                 'operation': 'edit_design_vars',
                 'edits': norm_edits,
             }) if callable(ui_patch_sink) else None
             return {
                 'applied': True,
-                'synced_to_ui': revision is not None,
+                'ui_queued': revision is not None,
+                'synced_to_ui': False,
                 'revision': revision,
+                'changes': matches, 'source_sha256': sha(updated), 'changed': updated != original,
                 'operation': 'edit_design_vars',
                 'edits': norm_edits,
             }
@@ -1628,6 +1664,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 'maestro_applied': bool(cached.get('maestro_applied')),
                 'maestro_config': cached.get('maestro_config'),
                 'rnl_applied': bool(restored['rnl_applied']),
+                'iteration_draft': not restored['rnl_applied'],
                 'rnl_stats': None,
                 'warnings': [],
                 'clean': False,
@@ -1653,7 +1690,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             )
             res = {
                 'applied': True,
-                'synced_to_ui': revision is not None,
+                'ui_queued': revision is not None,
                 'revision': revision,
                 'operation': 'rollback_version',
                 'lib_key': lib_key,
@@ -1661,7 +1698,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 'restored_version': restored['version'],
                 'restored_rev_id': restored['rev_id'],
                 'rollback_revision': rb['rollback_revision'],
-                'render_verified': receipt is not None,
+                **render_outcome(payload['text'], receipt),
             }
             if receipt is not None:
                 res['render_receipt'] = receipt
@@ -1722,6 +1759,9 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             if unknown:
                 raise DomainError(f'Unsupported run_tb_ci arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')
             lib_key, cell_key, _, _, _ = _resolve_vcs_identity(params)
+            if params.get('submit_sim', False) is not False:
+                raise DomainError('Submit separately with spiceowl_direct_control, then evaluate the collected run_id.',
+                                  'invalid_tool_arguments')
             out = circuit_vcs.run_tb_ci(
                 lib_key,
                 cell_key,
@@ -1731,7 +1771,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 corner=str(params.get('corner') or 'TT').strip(),
                 trigger='agent',
                 direct_manager=direct_manager,
-                submit_sim=bool(params.get('submit_sim', False)),
+                submit_sim=False,
                 host_id=str(params.get('host_id') or '').strip() or None,
             )
             revision = ui_patch_sink('chipdock_action', {
@@ -1771,7 +1811,22 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             norm_req['memory_bytes'] = int(round(float(raw_mem) * (2 ** 30)))
         return controller.hosts.recommend(norm_req, args['host_ids'])
 
+    def guide_read(args, **_):
+        from spiceowl.skills import list_skills, get_skill
+        op, params = args['operation'], args['arguments']
+        if op == 'skills' and not params:
+            return list_skills()
+        if op == 'skill' and 'name' in params and not set(params) - {'name', 'if_sha256'}:
+            data = get_skill(params['name'])
+            digest = sha(data['content'])
+            if params.get('if_sha256') == digest:
+                return {'name': data['name'], 'sha256': digest, 'unchanged': True}
+            return {**data, 'sha256': digest}
+        raise DomainError('skills takes {}, skill takes {name, if_sha256?}.', 'invalid_tool_arguments')
+
+    guide_read.operation_names = ['skills', 'skill']
     handlers = {
+        'spiceowl_direct_read': guide_read,
         'spiceowl_probe_host': lambda args, **_: controller.hosts.probe(args['host_id']),
         'spiceowl_scan_resources': lambda args, **_: controller.hosts.scan(args['host_ids']),
         'spiceowl_recommend_hosts': _recommend_hosts_handler,
@@ -1822,6 +1877,17 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
         policy_override = _overnight_policy_override
 
         def direct_read(args, **_):
+            # Never replay an action or advance a log cursor to fetch another page.
+            op = args['operation']
+            if op not in ('inputs', 'inspect', 'report', 'ai_report', 'scope_report', 'waveform_index',
+                          'waveform_query', 'waveform_cycles', 'batch_report', 'batch_inspect'):
+                return _direct_read(args)
+            params = dict(args['arguments'])
+            page = params.pop('page', None)
+            result = _direct_read({'operation': op, 'arguments': params})
+            return bounded_read(result, page, op, params)
+
+        def _direct_read(args):
             op, params = args['operation'], args['arguments']
             try:
                 if op == 'list':
@@ -1943,16 +2009,8 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                     return batch_manager.build_summary(params['batch_id'])
                 if op == 'batch_report':
                     return batch_manager.report(params['batch_id'])
-                if op == 'skills':
-                    if params:
-                        raise DomainError('skills takes empty arguments.', 'invalid_tool_arguments')
-                    from spiceowl.skills import list_skills
-                    return list_skills()
-                if op == 'skill':
-                    if set(params) != {'name'}:
-                        raise DomainError('skill requires only name.', 'invalid_tool_arguments')
-                    from spiceowl.skills import get_skill
-                    return get_skill(params['name'])
+                if op in ('skills', 'skill'):
+                    return guide_read(args)
                 raise DomainError('Unknown direct read operation.', 'invalid_tool_arguments')
             except (KeyError, TypeError, ValueError) as exc:
                 raise DomainError(f'Invalid arguments for direct_read {op}: {exc}', 'invalid_tool_arguments') from None
@@ -2402,9 +2460,10 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                     key = 'codex-' + hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
             return live_client.execute(operation, args['arguments'], idempotency_key=key)
         handlers['spiceowl_live_control'] = live
-    return SimulationToolDispatcher(
+    dispatcher = SimulationToolDispatcher(
         mode='standalone',
         read_views=open_read_views(controller.store.directory),
         owner_handlers=handlers,
         policy_override=policy_override,
     )
+    return dispatcher

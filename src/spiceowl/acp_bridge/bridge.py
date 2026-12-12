@@ -20,6 +20,7 @@ import time
 from uuid import uuid4
 
 from spiceowl import __version__
+from spiceowl.agent_reference import ACP_INIT, mcp_tools
 from spiceowl._platform import IS_WINDOWS, console_python_executable
 from spiceowl.codex_bridge.bridge import (
     ACTIVE,
@@ -53,20 +54,8 @@ _APPROVAL_WAIT_SECONDS = 300.0
 _MAX_FS_READ_BYTES = 2 * 1024 * 1024
 
 _ACP_FAST_PATH_ADDENDUM = (
-    "\nACP MCP & Speed Rules:\n"
-    "- All SpiceOwl & ChipDock tools listed above (`chipdock_workbench`, `spiceowl_library_browse`, "
-    "`spiceowl_library_open`, `spiceowl_ui_configure`, `spiceowl_direct_read`, `spiceowl_direct_control`, "
-    "`spiceowl_list_hosts`, `spiceowl_recommend_hosts`, `spiceowl_adctools`, etc.) are attached via the `spiceowl` MCP server.\n"
-    "- 1-Shot AInalog/ChipDock Workbench Fast Path (`chipdock-workbench-ops` / `chipdock-window-orchestration`): To create a clean brand-new circuit project (`new_project`), switch projects (`switch_project`), push/edit an RNL/Spectre schematic (`load_rnl`, checking returned `render_receipt` diagnostics for 0 errors), edit design variables (`VDD`/`W1`/etc.), load waveforms, toggle DC back-annotation, dynamically open/close/preset-switch Dockview windows across workflow stages (`manage_panels`), log structured circuit-iteration major milestones (`log_milestone` with `version`, `title`, `status`, `reason_unmet`, `circuit_changes`, `metrics`, `run_id`, `steps`), or focus panels, call `chipdock_workbench` ONCE (zero approval). NEVER run shell `commandExecution` to search or modify browser state!\n"
-    "- Live Debug Waveforms & Agent-Curated Final Views (`chipdock-live-waveform-story`): During debugging, ALWAYS push the exact waveform currently being diagnosed via 1-call `chipdock_workbench(operation=\"open_waveforms\", arguments={\"mode\": \"debug\", \"title\": \"...\", \"focus_reason\": \"...\", ...})` (low PM -> STB Bode with PM/UGBW markers; noise -> log-log Noise PSD; settling -> zoomed TRAN; PVT -> multi-corner `runs=[...]` overlay). At signoff, YOU freely decide which final waveforms matter (never hardcoded; typically 3–5 for small circuits, strict max <=10) via `open_waveforms(mode=\"gallery\", views=[...], specs=[...])` AND matching `render_fast_report(plots=[...])`.\n"
-    "- Circuit VCS, Testbench-as-CI, Milestone PRs & Instant Rollback (`spiceowl-circuit-vcs-ci`): Persist every testbench + spec sheet as executable Testbench CI via 1-call `chipdock_workbench(operation=\"save_tb_ci\", ...)`; submit a diffable Pull Request reusing major milestone descriptions/labels on every circuit revision (`submit_pr` or `log_milestone(..., submit_pr=true)`); evaluate CI gates via `run_tb_ci`; and inspect `list_versions` or execute non-destructive `rollback_version` whenever a revision regresses specs or the user asks to restore a previous version.\n"
-    "- Web-Clickable High-Craft HTML Reports & <=45s Delivery (`spiceowl-analog-design-loop` + `spiceowl-pdk-profile-cache` + `spiceowl-analog-measure-templates` + `spiceowl-pvt-mc-signoff` + `spiceowl-sim-report-fast`): Reuse local `~/.local/state/spiceowl/pdk_profiles/` cards (never in git), pack `dcOp`+`dcOpInfo`+`stb`/`ac`+`noise`+`tran` in one netlist (prefer `psfbin`; PSF ASCII also natively supports `stb`/`noise`), run multi-corner PVT in parallel via `batch_prepare`+`batch_dispatch`, and once verified deliver in 3 steps (<=45s): final curated `open_waveforms(mode=\"gallery\")` & DC annotation -> 1-call `render_fast_report`/`render_fast_scope_report` (populating `spec_table`, `iterations`, `tables`, honest `dimensions`, and Agent-curated `plots` <=10) -> final `log_milestone` + returned `markdown_link`. NEVER grep SpiceOwl source, hand-draw static schematic SVGs, run redundant binary-vs-ASCII cross-checks, or do unasked `scp`/zip/`README.md` rituals.\n"
-    "- 1-Shot Library Open Fast Path: When `spiceowl_library_browse(operation=\"find\", query=...)` returns a clear "
-    "top `schematic` or `netlist` match (`matches[0]` with `path` and `cds_lib`), IMMEDIATELY call "
-    "`spiceowl_library_open` on that match (it automatically syncs the schematic to ChipDock's canvas too)—NEVER run a second `find` or full directory scan just to double-check "
-    "abbreviated or fuzzy cell names (e.g., `tb_opamp` -> `tb_opamp_ac`).\n"
-    "- Keep chain-of-thought concise for routine operations (ChipDock project/var/waveform ops, library lookup/open, UI tweaks, watch toggle, status checks): "
-    "execute the minimal 1-2 tool calls right away and reply briefly with concrete facts.\n"
+    "\nUse the attached spiceowl MCP tools. 1-Shot Library Open Fast Path: "
+    "open a clear exact library match directly. Clarify ambiguous targets.\n"
 )
 
 
@@ -270,6 +259,7 @@ class _LocalToolGateway:
                             "protocolVersion": proto,
                             "capabilities": {"tools": {"listChanged": False}},
                             "serverInfo": {"name": "spiceowl", "version": __version__},
+                            "instructions": ACP_INIT,
                         },
                     })
                 if method == "ping":
@@ -517,7 +507,7 @@ class AcpBridge:
                 "description": str(item.get("description") or ""),
                 "inputSchema": copy.deepcopy(item.get("inputSchema") or {"type": "object", "properties": {}}),
             })
-        return out
+        return mcp_tools(out)
 
     def _mcp_server_spec(self) -> list[dict]:
         if self.gateway is None or not self.definitions:

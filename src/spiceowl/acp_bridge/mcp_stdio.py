@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 
 from spiceowl import __version__
+from spiceowl.agent_reference import ACP_INIT
 
 
 SUPPORTED_MCP_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
@@ -93,12 +94,7 @@ def _handle_request(msg: dict) -> None:
             "protocolVersion": chosen,
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": {"name": "spiceowl", "version": __version__},
-            "instructions": (
-                "SpiceOwl + ChipDock EDA design, simulation, host resource, library import, waveform analysis, "
-                "and overnight watch tools. Call `spiceowl_direct_read(operation='skills')` to discover built-in "
-                "workflow skills, and use `chipdock_workbench` to keep the live ChipDock schematic, panels, "
-                "waveforms, and DC annotations synchronized with every design step."
-            ),
+            "instructions": ACP_INIT,
         })
         return
 

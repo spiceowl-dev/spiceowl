@@ -21,6 +21,7 @@ import sys
 import webbrowser
 
 from spiceowl import __version__
+from spiceowl.agent_reference import MCP_GUIDANCE, mcp_tools
 from spiceowl._platform import IS_WINDOWS, atomic_replace, chmod_private, popen_isolation_kwargs
 from spiceowl.codex_bridge.bridge import MAX_RESULT_BYTES
 from spiceowl.domain.common import DomainError
@@ -189,17 +190,7 @@ def dispatch_streamable_mcp_request(
                 "protocolVersion": proto,
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": "spiceowl", "version": __version__},
-                "instructions": (
-                    "SpiceOwl + ChipDock local EDA design and simulation MCP server. "
-                    "Call `spiceowl_direct_read(operation='skills')` to discover built-in workflow skills "
-                    "(`chipdock-window-orchestration`, `chipdock-workbench-ops`, `chipdock-rnl-design`, "
-                    "`spiceowl-sim-submit`, `spiceowl-sim-report-fast`). "
-                    "Use `chipdock_workbench` to orchestrate browser panels, create/edit RNL schematics, "
-                    "sync design variables, open waveforms, and toggle DC annotations in real time; "
-                    "use `spiceowl_open_ui` when the user asks to view the SpiceOwl browser workbench or reports. "
-                    "Read-only & UI sync tools execute immediately; remote simulation submits require "
-                    "SpiceOwl permission mode `supervised` or `full_access`."
-                ),
+                "instructions": MCP_GUIDANCE,
             },
         }
 
@@ -215,7 +206,7 @@ def dispatch_streamable_mcp_request(
             }
             for row in definitions
         ]
-        return 200, {"jsonrpc": "2.0", "id": rid, "result": {"tools": tools_payload}}
+        return 200, {"jsonrpc": "2.0", "id": rid, "result": {"tools": mcp_tools(tools_payload)}}
 
     if method == "resources/list":
         return 200, {"jsonrpc": "2.0", "id": rid, "result": {"resources": []}}

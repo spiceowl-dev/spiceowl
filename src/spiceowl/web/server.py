@@ -135,6 +135,11 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
         workspace_source_box.clear()
         workspace_source_box.update({
             "host_id": resolved_host,
+            "file_name": res.get("file_name") or run_rec.get("file_name"),
+            "maestro_config": res.get("maestro_config"),
+            "maestro_applied": bool(res.get("maestro_applied")),
+            "rnl_applied": bool(res.get("rnl_applied")),
+            "from_schematic": bool(res.get("from_schematic")),
             "netlist_text": text,
             "support_files": support,
             "project_name": project_name,
@@ -1363,6 +1368,8 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     return self.reply({"active": True, "entry": entry})
                 if self.command == "DELETE":
                     circuitgit_entry_box["entry"] = None
+                    if workspace_source_box.get("source_origin") == "circuitgit":
+                        workspace_source_box.clear()
                     return self.reply({"active": False, "entry": None})
             if path == "/api/library/local/workspace":
                 if self.command == "GET":
@@ -1498,6 +1505,8 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 return self.reply(out)
             if path == "/api/chipdock/vcs/ci/run" and self.command == "POST":
                 req = self.body()
+                if not isinstance(req.get("submit_sim", False), bool):
+                    raise DomainError("submit_sim must be a boolean.", "invalid_tool_arguments")
                 out = circuit_vcs_store.run_tb_ci(
                     str(req.get("lib_key") or "workspace"),
                     str(req.get("cell_key") or "top"),
