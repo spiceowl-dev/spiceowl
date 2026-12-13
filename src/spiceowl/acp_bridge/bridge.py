@@ -55,7 +55,7 @@ _MAX_FS_READ_BYTES = 2 * 1024 * 1024
 
 _ACP_FAST_PATH_ADDENDUM = (
     "\nUse the attached spiceowl MCP tools. 1-Shot Library Open Fast Path: "
-    "open a clear exact library match directly. Clarify ambiguous targets.\n"
+    "for remote OA or netlists open a clear exact match directly. For managed local Cells use read_design. Clarify ambiguous targets.\n"
 )
 
 

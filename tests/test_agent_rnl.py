@@ -45,6 +45,39 @@ class AgentRnlTests(unittest.TestCase):
     def op(self, operation, **arguments):
         return self.dispatcher.dispatch('chipdock_workbench', dict(operation=operation, arguments=arguments))
 
+    def test_library_guidance_reaches_mcp_acp_and_operation_help(self):
+        from spiceowl.acp_bridge.bridge import _acp_system_guidance
+        from spiceowl.agent_reference import ACP_INIT, MCP_GUIDANCE
+        from spiceowl.skills import list_skills
+
+        for guide in (MCP_GUIDANCE, ACP_INIT, *(_acp_system_guidance(mode)
+                      for mode in ('safe', 'supervised', 'full_access'))):
+            for term in ('workspace_status', 'workspace_ref', 'read_design', 'apply_changes', 'impact'):
+                self.assertIn(term, guide)
+        requirements = {
+            'read_source': ['library_id', 'canonical', 'raw', 'instance_path'],
+            'read_design': ['working', 'commit', 'run_id', 'design_sha256'],
+            'apply_changes': ['workspace_revision', 'design_sha256', 'changes', 'hashes', 'file_edit'],
+            'commit_preview': ['paths', 'versions', 'preview_id'],
+            'commit': ['paths', 'versions', 'preview_id', 'message'],
+            'restore': ['target', 'scope', 'preview_id'],
+            'submit_pr': ['base_commit_for_review', 'publish:true', 'base_branch'],
+            'run_tb_ci': ['run_id', 'measurement', 'submit_sim:true', 'run_key'],
+            'save_tb_ci': ['Standalone only', 'apply_changes'],
+            'rollback_version': ['Standalone only', 'restore_preview'],
+        }
+        for op, terms in requirements.items():
+            description = self.op('help', name=op)['arguments']
+            for term in terms:
+                self.assertIn(term, description, op)
+        for row in list_skills()['skills']:
+            self.assertNotIn('PR on every circuit revision', row['summary'])
+        loop = self.dispatcher.dispatch('spiceowl_direct_read', dict(
+            operation='skill', arguments={'name': 'spiceowl-analog-design-loop'}))['content']
+        self.assertIn('commit_preview', loop)
+        self.assertNotIn('submit_pr=true', loop)
+        self.assertNotIn('自动提 PR', loop)
+
     def test_guides_without_execution_and_reuse(self):
         def read(op, **params):
             return self.dispatcher.dispatch('spiceowl_direct_read', dict(operation=op, arguments=params))

@@ -5,6 +5,8 @@ description: Night-watch recovery playbooks for known and unknown EDA simulation
 
 # SpiceOwl 夜间值守剧本与 `night_watch.py` 编程定制 SOP
 
+重试与恢复以原 `run_id` 的冻结输入为准。核对全部引用文件、仿真配置、模型绑定和量测定义。入口 SHA 相同仍可能有子 Cell 改动。无法确认一致时挂起，不得用最新工作树或活动画布替换。
+
 本技能定义 SpiceOwl Agent 处理已知与未知 EDA 仿真故障的夜间值守恢复剧本（Playbooks），以及阅读、修改并隔离试运行用户可编程值守脚本 `<state_dir>/night_watch.py` 的标准化作业流程。
 
 ## 0. ⚡ 极速通道：开关值守与修改 `CONFIG` 参数（1 次调用，3 秒完成）

@@ -217,7 +217,13 @@ class WorkingDesign(unittest.TestCase):
             return dispatcher.dispatch("chipdock_workbench", dict(operation=op, arguments=params))
 
         self.assertEqual(call("workspace_status")["workspace_id"], d["workspace_id"])
+        state = call("read_state")["active_circuit"]
+        self.assertEqual(state["workspace_ref"], reference(d))
+        canonical = call("read_source", **d["root"], file=self.c)
+        self.assertEqual(canonical["design_sha256"], d["design_sha256"])
         src = call("read_source", file=self.c)
+        self.assertEqual(src["design_sha256"], state["design_sha256"])
+        self.assertNotEqual(src["design_sha256"], canonical["design_sha256"])
         call(
             "load_rnl",
             file=self.c,

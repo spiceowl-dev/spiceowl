@@ -5,14 +5,26 @@ import inspect
 
 from spiceowl.domain.common import DomainError
 
+LIBRARY_GUIDANCE = (
+    "Check read_state.active_circuit.workspace_ref. For managed libraries use workspace_status and "
+    "read_design on the target root. Disk includes uncommitted additions, changes and deletions. "
+    "Keep one Cell per source and relative includes for direct children. Edit the shared definition once. "
+    "Use active read_source raw hashes for canvas edits, canonical library hashes for apply_changes. "
+    "Applied managed edits write disk. Check impact. Git commit, publication and simulation each need authorization. "
+    "For Git use commit_preview then commit. For recovery use restore_preview then restore. "
+    "Standalone snapshots stay separate. Only matching frozen runs count for managed CI. "
+    "Verify actual instance masters and host bindings before claiming PDK use."
+)
+
 WORKFLOW = (
     "Use chipdock_workbench read_state for the current circuit and read_source for exact text. "
-    "Always supply arguments ({} for no inputs). For operation details call chipdock_workbench"
-    "(operation='help', arguments={'name':'waveform_query'}). "
-    "For managed libraries start with workspace_status. Edits write disk, commit and validation are explicit. "
-    "Keep one Cell per file with direct includes. Use read_source view=summary to descend by instance_path. "
-    "For edits pass the target and both sha256 and design_sha256 returned by read_source. "
-    "For new iterations use simulator-ready SPICE/Spectre without placement or wiring. "
+    "Always supply arguments ({} for no inputs). Use help with arguments={\"name\":\"read_source\"} for details. "
+    + LIBRARY_GUIDANCE +
+    " Locate by full instance_path using view=summary, then read raw and pass the same target, sha256 "
+    "and design_sha256 to load_rnl or edit_design_vars. Re-read on conflict. "
+    "For managed simulations verify the active TB workspace_ref before submit, omit source overrides "
+    "and supply workspace_ref explicitly to batch_prepare. "
+    "New simulator-ready SPICE/Spectre drafts may omit placement and wiring. "
     "Optionally mark intent in RNL comments (@AS roles, @TEXT labels). Preserve existing authored geometry. "
     "Before handing off a circuit, expand plain or semantic drafts into saved RNL with placement AND wires, "
     "preserve electrical lines, run check_delivery and inspect readability. Report any unverified checks. "
@@ -34,47 +46,80 @@ COMMON = (
     "Distinguish execution, measurement validity, specs, operating qualification and dependency provenance.\n"
     + WORKFLOW +
     "\nUse the available workbench or [SPICEOWL_CTX] snapshot first. Avoid repeated probes. "
-    "Use chipdock_workbench for UI actions, not shell. Change variables with edit_design_vars, "
+    "Use chipdock_workbench for UI actions. Change variables with edit_design_vars, "
     "topology with load_rnl netlist_edits. Respect the user's panel layout. "
-    "For authorized simulations prefer spiceowl_direct_control submit with host_id and the synced source. "
-    "Use only tools actually listed. Read the relevant skill on demand: spiceowl-quick-ops for controls, "
-    "spiceowl-sim-submit for launches, spiceowl-sim-report-fast for reports. "
+    "Use only listed tools. Read skills as needed. Use spiceowl-quick-ops for controls, "
+    "spiceowl-sim-submit for launches, spiceowl-circuit-vcs-ci for Git and CI, spiceowl-sim-report-fast for reports. "
     "Record design milestones and link measured results by run_id. For requested reports provide "
     "self-contained HTML and the returned markdown_link. Use spectre/spice fences only for concrete netlists."
 )
 
 # These signatures are deliberately returned one operation at a time. Brackets denote optional inputs.
-SOURCE = ("[file: exact path | cell: definition | instance_path: X1.X2], [view: raw|summary|manifest|maestro], "
-          "[offset: character index=0], [limit: 1..16384], [find: literal], [sha256: expected file hash] "
-          "→ text, sha256, design_sha256, next_offset. Pass sha256 on subsequent pages.")
-SUBMIT = ("host_id or host_ids[], [netlist_text, support_files: {name:text}, simulator, backend, run_key, "
-          "cpus, memory_gib, wall_seconds, output_format, project_name, library_name, cell_name, "
-          "netlist_edits: [{find,replace}], append_netlist]. Omit netlist_text to reuse active text and "
-          "dependencies. Explicit netlist requires its dependencies. → run_id, state")
+BASE = "workspace_id, branch, base_commit, workspace_revision from fresh workspace_status"
+ROOT = "library_id, cell_id, view_id (schematic by default)"
+MODE = "source_mode=working (disk default) or read-only commit + commit (full SHA) or run + run_id"
+REF = BASE + ", " + ROOT + ", design_sha256 from working read_design (all fields flat in arguments)"
+SELECT = "[file: exact path | cell: definition | instance_path: X1.X2]"
+SOURCE = (
+    "Active: " + SELECT + ", [view: raw|summary|manifest|maestro], [offset: character index=0], "
+    "[limit: 1..16384], [find: literal], [sha256, design_sha256] → text, next_offset, workspace_ref. "
+    "Pin both hashes across pages. Only raw returns edit hashes for the active projection. "
+    "Library: " + ROOT + ", " + SELECT + ", [" + MODE + "] → canonical file, text, sha256 and "
+    "design_sha256 for apply_changes. Library reads do not switch the canvas."
+)
+EDIT = (
+    "Managed or referenced: use " + SELECT + " and both sha256 and design_sha256 from the same "
+    "active raw read_source without library_id. Managed edits write the shared file to disk. "
+    "Check written_to_disk, re-read and check impact. "
+)
+SUBMIT = (
+    "host_id or host_ids[], [run_key, simulator, backend, cpus, memory_gib, wall_seconds, output_format, "
+    "project_name, library_name, cell_name, measurement]. Managed: refresh read_state, verify the active TB "
+    "workspace_ref and pass active_circuit.design_sha256 (projection). Omit text, dependencies and inline edits "
+    "so Connector rechecks disk and freezes that root. Standalone: reuse active text or supply netlist_text "
+    "with support_files, [netlist_edits: [{find,replace}], append_netlist]. → run_id, state"
+)
+PATHS = "paths: array of exact lib/... paths including required manifests and parents, [versions: {path: index|working} for staged differences]"
+RESTORE = BASE + ", " + ROOT + ", target: full commit SHA, scope: cell|design"
 SCOPE = "scope: project|testbench, project, testbench if scoped to TB"
 REPORT = "[title, summary, kpis[], spec_table[], plots[], tables[], dimensions, notes] → markdown_link"
 PANELS = "schematic|simulation|waveforms|ai|veriloga|versions"
 HELP = {
     "help": "name: operation, [tool: full tool name to disambiguate]. [] after a field means array.",
-    "read_state": "{} → active circuit, preview, schematic diagnostics, panels and builtins",
+    "read_state": "{} → active_circuit (workspace_ref when managed, projection design_sha256), schematic_status, panels and builtins. Preview omits dependencies.",
     "read_source": SOURCE,
-    "check_delivery": "{} → source_sha256, checks, issues. Verify saved source, not just solver preview.",
-    "new_project": "[project_name, cell_name, file_name, simulator: spectre|ngspice, netlist_text or template: blank|rc|inverter|diffpair, support_files, auto_layout=false, wait_for_render] → replaces active draft",
-    "load_rnl": "For referenced designs pass file|cell|instance_path + sha256 + design_sha256 from read_source. [netlist_text or netlist_edits: [{find,replace,replace_all?}], append_netlist, support_files, clean, auto_layout=false, wait_for_render, wait_seconds] → ui_queued indicates dispatch only. render_ok requires matching compiled source. Inspect stats.",
-    "switch_project": "project (see read_state.builtin_projects), library_id + cell_id, or use_cached_remote:true",
-    "edit_design_vars": "For referenced designs pass file|cell|instance_path + sha256 + design_sha256 from read_source. edits: [{name,value}] (1..32 strings; name can be INST.param) → matched changes. Check source_sha256 before simulation.",
+    "check_delivery": "{} → workspace_ref, written_to_disk, model_bindings, checks, issues, preflight_passed. Also verify disk readback, canvas and actual run evidence separately.",
+    "new_project": "Standalone only: [project_name, cell_name, file_name, simulator: spectre|ngspice, netlist_text or template: blank|rc|inverter|diffpair, support_files, auto_layout=false, wait_for_render] → replaces active draft without registering a Cell",
+    "load_rnl": EDIT + "netlist_text or netlist_edits: [{find,replace,replace_all?}], [append_netlist, auto_layout=false, wait_for_render, wait_seconds]. Standalone only: [clean, support_files]. ui_queued is dispatch only. Check render_ok and stats.",
+    "switch_project": "UI: project (see read_state.builtin_projects), library_id + cell_id or use_cached_remote:true. Verify the resulting workspace_ref before managed edits.",
+    "edit_design_vars": EDIT + "edits: [{name,value}] (1..32 strings, name can be INST.param). Recheck matches and file_sha256.",
     "sync_to_sim": "{} → queues active schematic for simulation UI. Does not run.",
     "open_waveforms": "run_id or view_id for raw. For debug: mode=debug, run_id or runs[], dataset, signals[] or strips[], [title, markers, x_min, x_max]. Gallery: mode=gallery, views[]. See chipdock-live-waveform-story.",
     "set_dc_annotation": "enabled: bool or preset: off|nodes|compact|full, [run_id]",
     "focus_panel": "panel: " + PANELS + "|library_manager|import_local|import_ssh, [spiceowl_page]",
     "manage_panels": "Choose at least one: open[], close[], focus, maximize, restore:true, reset_layout:true, preset: chat_only|schematic|simulate|analyze|waveforms|full. Panels: " + PANELS,
-    "log_milestone": "title, [version, status: in_progress|iterating|pass|fail|done, steps[], metrics, run_id, reason_unmet, circuit_changes, submit_pr: bool]",
-    "submit_pr": "Managed: title, base_commit_for_review, [publish:true,base_branch only when authorized]. Standalone: title, [version, labels[], metrics, run_id, netlist_text, support_files] → local revision and PR record, not remote publication",
-    "list_versions": "[library_id, cell_id] → local revisions and PRs",
-    "rollback_version": "target: version or rev_id or pr_number, [reason] → restores working source, check receipt",
-    "save_tb_ci": "specs[], [name, tb_netlist, analyses[], corners[], simulator, host_id] → saved local test suite and workflow",
-    **{name:'Library operation. Read workspace_status first. Supply workspace_id, branch, base_commit, workspace_revision for writes. Select paths, then submit preview_id for commit or restore. No implicit commit or simulation.' for name in ['workspace_status', 'read_design', 'apply_changes', 'impact', 'diff', 'commit_preview', 'commit', 'restore_preview', 'restore', 'create_branch', 'switch_branch', 'history', 'register_cell', 'rename_cell', 'restore_checkpoint', 'preview_unregistered']},
-    "run_tb_ci": "Managed: workspace_ref fields, run_id, [measurement]. Standalone: run_id or explicit metrics, [corner, pr_number]. Evaluate measured data. Use spiceowl_direct_control for new simulations.",
+    "workspace_status": "{} or [paths[]] → workspace_id, branch, base_commit, workspace_revision, changes, pending_registration, dependents, testbenches, reviews and ci_runs. No automatic validation run.",
+    "read_design": ROOT + ", [" + MODE + "] → root, sources, manifest, model_status and canonical design_sha256. No HEAD fallback. Declarations alone do not verify host bindings.",
+    "apply_changes": REF + ", changes: {canonical_path: full new text}, hashes: {canonical_path: old sha256} including newly referenced dependencies. [file_edit:true for registered config/raw files, allow_invalid:true only for an explicit incomplete draft]. Re-read disk and resolve issues before commit or run.",
+    "impact": "[paths: array of exact lib/... paths, default all working changes] → dependents and affected testbenches across old and new graphs. Pending does not launch runs.",
+    "diff": "[paths: array of exact lib/... paths, default all working changes] → classified files and text diff against HEAD.",
+    "commit_preview": BASE + ", " + PATHS + " → checked candidate tree and preview_id. Inspect related_paths on conflict.",
+    "commit": BASE + ", " + PATHS + ", preview_id from identical commit_preview, message → authorized local Git commit. Refresh workspace_status.",
+    "history": "{} → up to 100 real library Git commits (commit, timestamp, title)",
+    "restore_preview": RESTORE + " → preview_id, changed files and impact. Review shared dependents before restore.",
+    "restore": RESTORE + ", preview_id from identical restore_preview → uncommitted disk changes and checkpoint. Refresh affected views.",
+    "restore_checkpoint": BASE + ", checkpoint: token from prior write → undo that transaction on disk only if still applicable",
+    "create_branch": BASE + ", name → create and switch Git branch carrying current edits. Re-read workspace_status.",
+    "switch_branch": BASE + ", name, [stash:true only if expressly authorized, includes untracked files]. Otherwise use a clean tree. Refresh all identities.",
+    "preview_unregistered": "directory: exact path from workspace_status.pending_registration, [path: file within directory] → file hashes and optional text",
+    "register_cell": BASE + ", library_id, cell_id, cell: complete library.json record with matching id, directory, views and existing files. Explicit registration only.",
+    "rename_cell": BASE + ", library_id, cell_id, new_cell_id → rename on disk. Inspect affected references and diff before committing.",
+    "log_milestone": "title, [version, status: in_progress|iterating|pass|fail|done, steps[], metrics, run_id, reason_unmet, circuit_changes]. Progress note only. submit_pr:true is standalone only.",
+    "submit_pr": "Managed: " + BASE + ", title, base_commit_for_review: distinct full SHA → local review targeting current HEAD. Only with explicit remote authorization add publish:true, base_branch, [body] to push and create GitHub PR. Standalone: title, [version, labels[], metrics, run_id, netlist_text, support_files] → local snapshot and review.",
+    "list_versions": "Managed: {} on bound project or workspace_id → Git history. Standalone: [library_id, cell_id] → local revisions and PRs.",
+    "rollback_version": "Standalone only: target: explicit rev_id, version, pr_number or full design_sha256, [reason]. Resolve ambiguous source hashes. Managed: use restore_preview then restore.",
+    "save_tb_ci": "Standalone only: specs[], [name, tb_netlist, analyses[], corners[], simulator, host_id]. Managed: edit registered simulation config with apply_changes and file_edit:true.",
+    "run_tb_ci": "Managed: " + REF + ", run_id of collected run, [measurement, simulator, output_format]. No manual metrics. To request a new authorized run use submit_sim:true, host_id, unique run_key instead of run_id, then associate after collection. Standalone: run_id or explicit metrics, [corner, pr_number].",
     "list": "[limit: 1..500, project_name, cell_name, host_id, state] → saved direct runs",
     "inspect": "run_id → stored direct record, not a remote poll",
     "inputs": "run_id → frozen netlist and simulation config (not current source)",
@@ -114,7 +159,7 @@ HELP = {
     "save_watch_script": "code or edits[] or reset:true, [note]. Persist script.",
     "test_watch_script": "[code, scenario, run_id, log_excerpt] → dry run",
     "watch_record_decision": "event_id, outcome: agent_investigating|resolved_resubmitted|awaiting_morning_review|dismissed, rationale, [resource_assessment, config_changes, new_run_id, needs_human_review]",
-    "batch_prepare": "batch_id, netlist_template, host_id or host_ids[], [kind, process_corners[], voltages[], temperatures[], mc_samples, max_concurrency, specs, simulator, output_format]",
+    "batch_prepare": "batch_id, host_id or host_ids[], [kind, process_corners[], voltages[], temperatures[], mc_samples, max_concurrency, specs, simulator, output_format]. Managed: pass current TB workspace_ref explicitly, omit netlist_template and support_files. Standalone: netlist_template with dependencies. Check frozen cases before dispatch.",
     "batch_dispatch": "batch_id, [limit, recheck_resources] → launch pending cases",
     "batch_refresh": "batch_id, [auto_collect=true, dispatch_more=false, recheck_resources]",
     "batch_cancel": "batch_id → cancel cases",
@@ -153,7 +198,7 @@ def operation_help(params, definitions):
     raise DomainError('No such operation in this session.', 'tool_unavailable')
 
 
-ACP_INIT = 'SpiceOwl workbench tools. Pass arguments={} for empty operations. Use chipdock_workbench help for inputs.'
+ACP_INIT = 'SpiceOwl workbench tools. Pass arguments={} for empty operations. Use chipdock_workbench help for inputs. ' + LIBRARY_GUIDANCE
 
 
 def mcp_tools(tools):

@@ -1,11 +1,13 @@
 ---
 name: spiceowl-pdk-profile-cache
-description: Fast local PDK profile card lookup & caching SOP (outside git repos) so new analog IC designs skip 40-60s repetitive PDK path/corner/binning exploration while preserving strict provenance and privacy.
+description: Reuse private PDK discovery profiles, distinguishing versioned model declarations from verified host bindings.
 ---
 
 # SpiceOwl 本地 PDK 画像卡缓存 SOP（PDK Profile Cache）
 
 在多轮或跨电路的模拟 IC 设计任务中，重复通过 SSH `find` / `ls` / `grep` 翻找同一台服务器上的 PDK 模型库、Corner 名称与 MOS 尺寸 bin 边界，往往会消耗 40～60 秒甚至触发报错。本技能定义一套**零提交、纯本机状态目录**的 PDK 画像卡复用流程。
+
+受管库的 `library.json` 可版本化 `model_bindings` 逻辑声明，按实际 master 核对类型、库、section、端口数及指纹。检查 `read_design` 的 `model_status` 和目标主机私有绑定回执。画像卡用于查找候选。声明未验证、缺失或歧义时不得声称已绑定或自行改用理想器件。主机路径、受许可文件和私有回执只留本机私密环境。
 
 ## 1. 隐私与仓外存储铁律
 
@@ -18,11 +20,11 @@ description: Fast local PDK profile card lookup & caching SOP (outside git repos
 
 仅在具备相应文件和主机权限时执行下述步骤。safe 模式只使用已提供的 PDK 查询和库工具，缺少来源则标记未知。
 
-在启动新电路前（若上下文 `[SPICEOWL_CTX]` 未直接给出网表模型行）：
+在启动新电路前，先读取目标设计的实际网表与依赖。`[SPICEOWL_CTX]` 中的入口片段可能省略子层模型。
 
 1. **先查本机画像卡**（若有本机读文件权限，只需 1 秒）：
    - 检查 `~/.local/state/spiceowl/pdk_profiles/` 下是否存在当前 `host_id` + 目标工艺关键字（如 `t28`、`n40`、`gf22`、`sky130`）对应的 `.json`；
-   - 若命中且 `verified_at` 较新，直接核对其中记录的 `include_path`、`sections`、`devices`、`finger_width_bounds` 与 `nominal_vdd`，**立刻开始搭网表**，省去反复 SSH 翻目录。
+   - 若命中且 `verified_at` 较新，可复用其候选模型与参数范围。按目标主机及工况核对声明和私有验证回执，不能用缓存替代绑定验证。
 2. **未命中时：1 条简洁命令探清全部信息并落盘**：
    - 使用 `spiceowl_library_browse` 或 **1 条无多层嵌套转义的 SSH 探测命令**，一次性收集：
      - `include` 模型入口路径与常用 `section=`（如 `tt` / `ss` / `ff` / `sf` / `fs`）；
@@ -55,5 +57,5 @@ description: Fast local PDK profile card lookup & caching SOP (outside git repos
 ## 4. 失效与纠错规则
 
 - 若仿真报 `Cannot open include file`、`Unknown section` 或 `model bin out of range`：
-  - 立刻依据真实 Spectre 报错修正网表，并同步更新对应的本地画像卡（不要把错误路径留给下一次任务）。
-- 同一电路已开启 `spiceowl_library_open` 并带有 Maestro 配置时，始终以当前 Maestro / 网表实测 `include` 为第一优先级。
+  - 先核实运行冻结输入和目标主机，按授权修复绑定或源码，重新核验后才更新私有画像卡。
+- 独立远端导入可核对 Maestro 与网表 include。受管库以当前工作树、目标主机验证和实际冻结输入为准。

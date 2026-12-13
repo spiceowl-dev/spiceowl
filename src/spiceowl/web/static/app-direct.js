@@ -580,7 +580,7 @@ function directRecoveryReportsPanel() {
           <button type="submit" class="button primary small" ${watchScriptState.aiBusy ? 'disabled' : ''}>${watchScriptState.aiBusy ? '推送中…' : '✨ 让 AI 修改脚本'}</button>
         </form>
         <div class="watch-quick-chips">
-          <button type="button" class="watch-quick-chip" data-action="watch-script-quick-prompt" data-prompt="新增一条自定义报错恢复规则：匹配日志中的特定报错关键字后执行安全的退避重试或迁移主机，严禁改动原始网表，改完后试运行验证。" ${watchScriptState.aiBusy ? 'disabled' : ''}>＋ 添加自定义报错规则</button>
+          <button type="button" class="watch-quick-chip" data-action="watch-script-quick-prompt" data-prompt="新增一条自定义报错恢复规则：匹配日志中的特定报错关键字后执行安全的退避重试或迁移主机，沿用原运行冻结的网表、引用依赖、模型、配置和验收标准，无法核对时挂起。改完后试运行验证。" ${watchScriptState.aiBusy ? 'disabled' : ''}>＋ 添加自定义报错规则</button>
           <button type="button" class="watch-quick-chip" data-action="watch-script-quick-prompt" data-prompt="调整 night_watch.py 中 CONFIG 的夜间内存上限、排队超时阈值与优先主机列表，并试运行验证。" ${watchScriptState.aiBusy ? 'disabled' : ''}>⚙ 调整内存上限与优先主机</button>
           <button type="button" class="watch-quick-chip" data-action="watch-script-quick-prompt" data-prompt="定制 night_watch.py 的 on_run_completed 钩子：仿真完成后按任务特征自动生成深度或快速仿真报告，并试运行验证。" ${watchScriptState.aiBusy ? 'disabled' : ''}>📊 完成后自动生成深度/快速报告</button>
         </div>
@@ -929,13 +929,18 @@ function buildSimAgentWorkspaceContext() {
       : (simSourceState.fileName || simSourceState.projectName || '当前网表');
     lines.push(`当前电路来源：${label}（${simSourceState.origin}${simSourceState.sshTarget ? ' · ' + simSourceState.sshTarget : ''}）。`);
   }
+  if (simSourceState.origin === 'circuitgit' && simSourceState.workspaceRef) {
+    const {library_id, cell_id, view_id, branch, base_commit, workspace_revision, design_sha256} = simSourceState.workspaceRef;
+    lines.push('受管 TB 快照 ' + JSON.stringify({library_id, cell_id, view_id, branch, base_commit, workspace_revision, design_sha256}));
+    lines.push('先核对 read_state 的 workspace_ref 与 read_design 的磁盘版本。下方仅为编辑器入口预览，未应用输入不参与受管仿真。禁止用预览覆盖依赖。');
+  }
   const cleanNet = stripRnlCommentsForAgent(directDraft.netlist_text || '');
   if (cleanNet) {
     const maxChars = 9000;
     const excerpt = cleanNet.length > maxChars ? cleanNet.slice(0, maxChars) + '\n... (网表已截断，保留前 9000 字符，已同步的源码可用 read_source 分页读取)' : cleanNet;
     lines.push(`当前编辑网表（${simSourceState.fileName || 'input.scs'}，已省略 RNL 图形注释）：\n\`\`\`spectre\n${excerpt}\n\`\`\``);
   } else {
-    lines.push('当前网表内容为空（用户尚未在右侧 Library Manager 选入网表）。');
+    lines.push('当前编辑器没有网表预览。请核对绑定的根设计与工作树状态。');
   }
   return `${SIM_CTX_OPEN}\n${lines.join('\n')}\n${SIM_CTX_CLOSE}`;
 }
@@ -1691,8 +1696,8 @@ function directAgentSetupPanel(hostsList) {
       <p class="subtle-note">当前已由 ChipDock 统一托管项目与 AI 助手（Codex / ACP）对话，不再重复启动第二个 Agent。点击下方可携带当前仿真上下文直接回到 ChipDock AI 面板。</p>
       <div class="direct-actions" style="flex-wrap:wrap">
         ${isCircuitGitEmbedded()
-          ? `<button type="button" class="button primary small" data-action="circuitgit-ask-agent" data-prompt="请结合当前 SpiceOwl 仿真上下文，帮我检查配置并准备提交仿真。">✧ 在 ChipDock AI 中继续</button>
-             <button type="button" class="button secondary small" data-action="circuitgit-ask-agent" data-prompt="请读取 SpiceOwl 最新服务器池状态与最近仿真结果，帮我分析瓶颈或异常。">分析服务器与结果</button>
+          ? `<button type="button" class="button primary small" data-action="circuitgit-ask-agent" data-prompt="请结合当前 SpiceOwl 仿真上下文，检查配置并准备提交仿真。受管 TB 先核对磁盘工作树、依赖和模型绑定。">✧ 在 ChipDock AI 中继续</button>
+             <button type="button" class="button secondary small" data-action="circuitgit-ask-agent" data-prompt="请读取 SpiceOwl 最新服务器池状态与最近仿真结果，按各 run_id 的冻结输入分析瓶颈或异常，区分当前草稿与历史版本。">分析服务器与结果</button>
              <button type="button" class="button secondary small" data-action="circuitgit-ask-agent" data-prompt="请帮我检查并优化 SpiceOwl 的 night_watch.py 夜间值守规则。">调整夜间值守</button>`
           : `<a class="button primary small" href="${escape(simSourceState.returnUrl || circuitGitEntry)}" target="_blank" rel="noopener noreferrer">回到 ChipDock 对话 ↗</a>`}
       </div>
