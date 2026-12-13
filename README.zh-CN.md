@@ -51,6 +51,7 @@ SpiceOwl 原生支持 **macOS、Linux 与 Windows**，采用 **Web 优先** 架�
 - **可视化 SSH 集群向导与实时 FlexLM SPICE License 监控**：告别手写 `~/.ssh/config` 与反复输密码，1 分钟完成多机接入与管理——自动复用 `ProxyJump` 跳板机与账号、自动识别旧版 OpenSSH 并启用 `ssh-rsa` 兼容、仅本机托管免密密钥（密码绝不落盘）并完成 5 项全绿连通校验（`onboarding_wizard.py`）。服务器资源页并行探测多台计算节点的 CPU、内存、磁盘、活跃 EDA 进程及多台 **FlexLM 许可服务**（`Spectre` / `Spectre X` / `ADE Assembler` / `ADE Explorer` / `Spectre GXL`），自动向 AI 推荐最空闲主机（`host_activity.py`）。
 - **精简 4 页统一工作台、三级 Codex 权限模式与 5 大内置 Skill**：将未连接预览与已连接工作台统一为 4 个核心页面（`首页与连接` / `服务器资源` / `仿真工作台` / `历史任务与报告`），提供 **安全托管 / 满血受控 / 满血全权** 三级权限与实时终端流式输出，内置 5 大 Skill（`spiceowl-quick-ops`、`spiceowl-sim-submit`、`spiceowl-sim-report-fast`、`spiceowl-sim-report`、`spiceowl-night-watch`），原生兼容远端 `csh / tcsh`、Python 2.7 与自动发现 Spectre。
 - **二进制大波形原位解析（PSF Binary / PSFXL）、无损模拟量测（M3）与 PVT / Monte Carlo 批量管理**（[直连执行指南](docs/direct-execution.md)）：无需下载数 GB 原始波形，支持远端 Linux 原位 `seek()` 流式读取，全局 Min-Max 包络绝不丢毛刺、拖拽缩放自动切 100% 原始无损点并内置 **Cycle Slicer** 异常周期钻取；内置通用无损模拟量测配方库与保守良率 / `Cpk` 统计。
+- **ngspice RAW** 支持在本地或远端原位查询第一个 plot 的实数或复数波形（ASCII 或本机字节序二进制）。分析时请使用精确窗口。读到波形本身不能证明测量有效。
 - **原生跨平台（macOS / Linux / Windows）与 17 项全功能 CI 矩阵**（[跨平台与测试指南](docs/cross-platform.md)）：通过 [`src/spiceowl/_platform.py`](src/spiceowl/_platform.py) 原生支持三端（Windows 无需 WSL），每次提交自动运行 Ubuntu / macOS / Windows 单元测试及 Chromium Playwright 桌面端与 390px 移动端 E2E 回归（[`.github/workflows/tests.yml`](.github/workflows/tests.yml)）。
 
 ## 产品展示

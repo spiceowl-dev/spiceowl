@@ -1986,6 +1986,16 @@ _DATASET_REL = re.compile(r"(?:[A-Za-z0-9_+-][A-Za-z0-9_.+-]{0,127}/){0,3}[A-Za-
 _REMOTE_WAVEFORM_DRIVER = r'''
 import base64, json, os, pwd, socket, stat, sys
 
+def _load_readers(req):
+    psf = {"__name__": "spiceowl_remote_psf", "__package__": None}
+    exec(compile(base64.b64decode(req["psf_module_b64"]), "<psf_binary>", "exec"), psf)
+    raw = {"__name__": "spiceowl_remote_raw", "__package__": None,
+           "PsfError": psf["PsfError"], "_file_fingerprint": psf["_file_fingerprint"]}
+    exec(compile(base64.b64decode(req["ngspice_module_b64"]), "<ngspice_raw>", "exec"), raw)
+    for name in ("NgspiceRawReader", "looks_like_ngspice_raw"):
+        psf[name] = raw[name]
+    return psf
+
 def _fail(code, msg):
     return {"ok": False, "error": code, "message": msg}
 
@@ -2007,9 +2017,7 @@ def _run():
         if not os.path.isdir(raw_dir) or os.path.islink(raw_dir):
             out = _fail("raw_dir_missing", "Remote results.raw directory was not found.")
         else:
-            mod_ns = {"__name__": "spiceowl_remote_psf"}
-            psf_src = base64.b64decode(req["psf_module_b64"].encode("ascii")).decode("utf-8")
-            exec(compile(psf_src, "<psf_binary>", "exec"), mod_ns)
+            mod_ns = _load_readers(req)
             op = req["operation"]
             try:
                 if op == "waveform_index":
@@ -2075,6 +2083,7 @@ def _waveform_exchange(plan, operation, payload=None):
         "manifest": manifest,
         "manifest_sha256": plan["manifest_sha256"],
         "psf_module_b64": psf_b64,
+        "ngspice_module_b64": base64.b64encode(psf_path.with_name("ngspice_raw.py").read_bytes()).decode("ascii"),
     }
     if payload:
         request.update(payload)

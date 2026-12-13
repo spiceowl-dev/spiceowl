@@ -142,8 +142,13 @@ def _file_fingerprint(path: Path) -> tuple[int, str, str]:
     return size, h.hexdigest(), "head_tail_size_sha256"
 
 
+# The standalone remote driver supplies the same two names without a package.
+if __package__:
+    from .ngspice_raw import NgspiceRawReader, looks_like_ngspice_raw
+
+
 def detect_waveform_format(path: str | Path) -> str:
-    """Detect waveform format: 'psfbin', 'psfxl', 'psfascii', or 'unknown'."""
+    """Detect waveform format: 'psfbin', 'psfxl', 'psfascii', 'ngspiceraw', or 'unknown'."""
     p = Path(path)
     if not p.is_file():
         return "unknown"
@@ -173,6 +178,8 @@ def detect_waveform_format(path: str | Path) -> str:
                 return "psfbin"
         f.seek(0)
         head = f.read(4096)
+    if head.lstrip().startswith(b"Title:") and looks_like_ngspice_raw(p):
+        return "ngspiceraw"
     if b"\x00" not in head:
         text = head.decode("utf-8", errors="ignore")
         if "HEADER" in text and "Log Generator" not in text and ("TYPE" in text or "SWEEP" in text or "VALUE" in text):
@@ -1253,7 +1260,7 @@ class _PsfAsciiReader:
 
 
 def open_waveform_reader(path: str | Path):
-    """Open a streaming waveform reader for PSF Binary, PSFXL, or PSF ASCII."""
+    """Open a streaming waveform reader for PSF Binary, PSFXL, PSF ASCII or an ngspice rawfile."""
     p = Path(path)
     if p.is_symlink() or not p.is_file():
         raise PsfError("Waveform path must be an existing regular file.", "psf_missing")
@@ -1264,6 +1271,8 @@ def open_waveform_reader(path: str | Path):
         return _PsfxlReader(p)
     if fmt == "psfascii":
         return _PsfAsciiReader(p)
+    if fmt == "ngspiceraw":
+        return NgspiceRawReader(p)
     raise PsfError(f"Unsupported or unrecognized waveform format for '{p.name}'.", "psf_unsupported")
 
 
@@ -1389,8 +1398,8 @@ def query_waveform(
                 "unit": meta["sweep"]["unit"],
                 "total_count": meta["sweep"]["count"],
                 "window_count": len(xs_out),
-                "min": xs_out[0] if xs_out else x_min,
-                "max": xs_out[-1] if xs_out else x_max,
+                "min": min(xs_out) if xs_out else x_min,
+                "max": max(xs_out) if xs_out else x_max,
                 "full_min": meta["sweep"]["min"],
                 "full_max": meta["sweep"]["max"],
             },
