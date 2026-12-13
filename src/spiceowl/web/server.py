@@ -90,9 +90,39 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
         getattr(controller.store, "directory", None),
         explicit_workspace=library_workspace,
     )
+
+    def _mirror_vcs_revision(record: dict) -> dict:
+        """Mirror a committed circuit VCS revision into the matching local-library cell file."""
+        text = record.get("netlist_text")
+        if not isinstance(text, str) or not text.strip():
+            return {"status": "skipped", "reason": "Empty netlist"}
+        try:
+            workflow = local_library._resolve_workflow()
+            return workflow.mirror_circuit_text(
+                str(record.get("lib_key") or ""),
+                str(record.get("cell_key") or ""),
+                text,
+                lib_label=str(record.get("lib_label") or ""),
+                cell_label=str(record.get("cell_label") or ""),
+                message=f"Sync {record.get('rev_id') or ''} from circuit VCS",
+            )
+        except Exception as exc:
+            return {"status": "error", "error": f"{type(exc).__name__}: {exc}"[:400]}
+
     circuitgit_entry_box: dict[str, object] = {"entry": None}
     chipdock_status_box: dict[str, object] = {
         "status": None,
+        "seq": 0,
+        "client_seen": False,
+        "cond": threading.Condition(),
+    }
+    chipdock_plugin_catalog_box: dict[str, object] = {
+        "catalog": None,
+        "revision": 0,
+        "cond": threading.Condition(),
+    }
+    chipdock_plugin_result_box: dict[str, object] = {
+        "result": None,
         "seq": 0,
         "client_seen": False,
         "cond": threading.Condition(),
@@ -110,7 +140,10 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
     batch_manager = DirectBatchManager(controller.store.directory, direct_manager)
     handoff_manager = WatchHandoffManager(controller.store.directory)
     waveform_stage_store = WaveformStageStore(controller.store.directory / "waveform_stage.json")
-    circuit_vcs_store = CircuitVcsStore(controller.store.directory / "circuit_vcs")
+    circuit_vcs_store = CircuitVcsStore(
+        controller.store.directory / "circuit_vcs",
+        mirror=_mirror_vcs_revision,
+    )
     from spiceowl.acp_bridge import UnifiedAgentBridge
     agent_ui_lock = threading.Lock()
     agent_ui_state: dict[str, object] = {"revision": 0, "patches": []}
@@ -276,6 +309,8 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
             active_source_box=workspace_source_box,
             circuitgit_entry_box=circuitgit_entry_box,
             chipdock_status_box=chipdock_status_box,
+            chipdock_plugin_catalog_box=chipdock_plugin_catalog_box,
+            chipdock_plugin_result_box=chipdock_plugin_result_box,
             waveform_stage_store=waveform_stage_store,
             vcs_store=circuit_vcs_store,
             on_run_launched=on_run_launched,
@@ -1529,6 +1564,39 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                         chipdock_status_box["status"] = rec
                         cond.notify_all()
                     return self.reply({"ok": True, "status": rec})
+            if path == "/api/chipdock/plugin-catalog":
+                cond = chipdock_plugin_catalog_box["cond"]
+                if self.command == "GET":
+                    with cond:
+                        catalog = chipdock_plugin_catalog_box.get("catalog")
+                    return self.reply({"active": catalog is not None, "catalog": catalog})
+                if self.command == "POST":
+                    from spiceowl.standalone_agent import validate_chipdock_plugin_catalog
+                    rec = validate_chipdock_plugin_catalog(self.body(max_bytes=512 * 1024))
+                    with cond:
+                        chipdock_plugin_catalog_box["catalog"] = rec
+                        chipdock_plugin_catalog_box["revision"] = rec["revision"]
+                        cond.notify_all()
+                    with chipdock_plugin_result_box["cond"]:
+                        chipdock_plugin_result_box["client_seen"] = True
+                    return self.reply({"ok": True, "catalog": rec})
+            if path == "/api/chipdock/plugin-result":
+                cond = chipdock_plugin_result_box["cond"]
+                if self.command == "GET":
+                    with cond:
+                        result = chipdock_plugin_result_box.get("result")
+                    return self.reply({"active": result is not None, "result": result})
+                if self.command == "POST":
+                    from spiceowl.standalone_agent import validate_chipdock_plugin_result
+                    rec = validate_chipdock_plugin_result(self.body(max_bytes=512 * 1024))
+                    with cond:
+                        seq = int(chipdock_plugin_result_box.get("seq") or 0) + 1
+                        rec["reported_seq"] = seq
+                        chipdock_plugin_result_box["seq"] = seq
+                        chipdock_plugin_result_box["client_seen"] = True
+                        chipdock_plugin_result_box["result"] = rec
+                        cond.notify_all()
+                    return self.reply({"ok": True, "result": rec})
             if path == "/api/wizard/status" and self.command == "GET":
                 from pathlib import Path as _Path
                 from spiceowl.onboarding_wizard import diagnose_local_environment
@@ -2385,6 +2453,8 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
     server.direct_supervisor = direct_supervisor
     server.circuitgit_entry_box = circuitgit_entry_box
     server.chipdock_status_box = chipdock_status_box
+    server.chipdock_plugin_catalog_box = chipdock_plugin_catalog_box
+    server.chipdock_plugin_result_box = chipdock_plugin_result_box
     server.waveform_stage_store = waveform_stage_store
     server.circuit_vcs_store = circuit_vcs_store
     server.workspace_source_box = workspace_source_box

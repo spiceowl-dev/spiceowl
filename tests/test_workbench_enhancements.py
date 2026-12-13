@@ -2,6 +2,7 @@
 
 import json
 import os
+from copy import deepcopy
 from pathlib import Path
 import tempfile
 import threading
@@ -327,6 +328,193 @@ class WorkbenchEnhancementsTest(unittest.TestCase):
             finally:
                 server.shutdown()
                 server.server_close()
+                ctrl.close()
+
+
+    def test_plugin_catalog_and_result_http_endpoints(self):
+        with tempfile.TemporaryDirectory() as td:
+            ctrl = Controller(Path(td), agent_mode="standalone")
+            server = make_server(
+                ctrl,
+                port=0,
+                enable_direct_exec=True,
+                allowed_origins={"https://ainalog-dev.github.io"},
+            )
+            port = server.server_address[1]
+            token = server.spiceowl_token
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base = f"http://127.0.0.1:{port}"
+                headers = {
+                    "Origin": "https://ainalog-dev.github.io",
+                    "Authorization": f"Bearer {token}",
+                }
+                catalog = {
+                    "schema": "chipdock.plugin-catalog.v1",
+                    "revision": 2,
+                    "plugins": [{
+                        "id": "com.example.bias",
+                        "name": "Bias",
+                        "version": "1.0.0",
+                        "actions": [{
+                            "id": "generate",
+                            "title": "Generate",
+                            "target": {"selection": "instance", "kinds": ["instance"]},
+                            "callable": True,
+                            "options": [],
+                        }],
+                    }],
+                }
+                code, posted = _http_json(
+                    f"{base}/api/chipdock/plugin-catalog",
+                    method="POST",
+                    body=catalog,
+                    headers=headers,
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(posted["catalog"]["revision"], 2)
+                code_get, got = _http_json(
+                    f"{base}/api/chipdock/plugin-catalog",
+                    headers=headers,
+                )
+                self.assertEqual(code_get, 200)
+                self.assertTrue(got["active"])
+                self.assertEqual(got["catalog"]["plugins"][0]["actions"][0]["id"], "generate")
+                self.assertTrue(server.chipdock_plugin_result_box["client_seen"])
+
+                result = {
+                    "schema": "chipdock.plugin-result.v1",
+                    "invocation_id": "inv-1",
+                    "plugin_id": "com.example.bias",
+                    "action_id": "generate",
+                    "status": "applied",
+                    "applied": True,
+                    "summary": "ok",
+                }
+                code_post_result, posted_result = _http_json(
+                    f"{base}/api/chipdock/plugin-result",
+                    method="POST",
+                    body=result,
+                    headers=headers,
+                )
+                self.assertEqual(code_post_result, 200)
+                self.assertTrue(posted_result["result"]["applied"])
+
+                bad = dict(catalog)
+                bad["unexpected"] = True
+                code_bad, _ = _http_json(
+                    f"{base}/api/chipdock/plugin-catalog",
+                    method="POST",
+                    body=bad,
+                    headers=headers,
+                )
+                self.assertEqual(code_bad, 400)
+            finally:
+                server.shutdown()
+                server.server_close()
+                ctrl.close()
+
+
+    def test_plugin_catalog_and_agent_invocation_bridge(self):
+        with tempfile.TemporaryDirectory() as td:
+            ctrl = Controller(Path(td), agent_mode="standalone")
+            try:
+                dm = DirectExecutionManager(ctrl.store.directory, hosts=ctrl.hosts)
+                catalog = {
+                    "schema": "chipdock.plugin-catalog.v1",
+                    "revision": 7,
+                    "plugins": [{
+                        "id": "com.example.bias",
+                        "name": "Bias",
+                        "version": "1.0.0",
+                        "description": "",
+                        "author": "",
+                        "actions": [{
+                            "id": "generate",
+                            "title": "Generate",
+                            "description": "",
+                            "category": "generator",
+                            "target": {"selection": "required", "kinds": ["instance"]},
+                            "callable": True,
+                            "hint": "",
+                            "options": [],
+                            "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+                        }],
+                    }],
+                }
+                catalog_box = {
+                    "catalog": catalog,
+                    "revision": 7,
+                    "cond": threading.Condition(),
+                }
+                result_box = {
+                    "result": None,
+                    "seq": 0,
+                    "client_seen": True,
+                    "cond": threading.Condition(),
+                }
+
+                def sink(kind, payload):
+                    self.assertEqual(kind, "chipdock_action")
+                    self.assertEqual(payload["operation"], "plugin.run")
+                    with result_box["cond"]:
+                        result_box["seq"] = 1
+                        result_box["result"] = {
+                            "schema": "chipdock.plugin-result.v1",
+                            "invocation_id": payload["invocation_id"],
+                            "plugin_id": payload["plugin_id"],
+                            "action_id": payload["action_id"],
+                            "status": "applied",
+                            "applied": True,
+                            "summary": "added bias",
+                            "warnings": [],
+                            "target": {"kind": "instance", "name": "M5"},
+                            "revision": 3,
+                        }
+                        result_box["cond"].notify_all()
+                    return 1
+
+                disp = build_standalone_dispatcher(
+                    ctrl,
+                    direct_manager=dm,
+                    ui_patch_sink=sink,
+                    chipdock_plugin_catalog_box=catalog_box,
+                    chipdock_plugin_result_box=result_box,
+                )
+                listed = disp.dispatch("chipdock_workbench", {"operation": "list_plugins", "arguments": {}})
+                self.assertEqual(listed["revision"], 7)
+                self.assertEqual(listed["plugins"][0]["actions"][0]["id"], "generate")
+
+                out = disp.dispatch("chipdock_workbench", {
+                    "operation": "run_plugin",
+                    "arguments": {
+                        "plugin_id": "com.example.bias",
+                        "action_id": "generate",
+                        "target": "M5",
+                        "options": {},
+                    },
+                })
+                self.assertEqual(out["status"], "applied")
+                self.assertTrue(out["applied"])
+                self.assertEqual(out["operation"], "run_plugin")
+                self.assertEqual(out["target"]["name"], "M5")
+
+                # Without a connected browser the call is emitted but reported pending.
+                result_box["client_seen"] = False
+                pending = disp.dispatch("chipdock_workbench", {
+                    "operation": "run_plugin",
+                    "arguments": {"plugin_id": "com.example.bias", "action_id": "generate", "target": "M5"},
+                })
+                self.assertEqual(pending["status"], "pending")
+                self.assertEqual(pending["error"]["code"], "plugin_client_unavailable")
+
+                bad = deepcopy(catalog)
+                bad["plugins"][0]["unexpected"] = True
+                from spiceowl.standalone_agent import validate_chipdock_plugin_catalog
+                with self.assertRaises(DomainError):
+                    validate_chipdock_plugin_catalog(bad)
+            finally:
                 ctrl.close()
 
 
