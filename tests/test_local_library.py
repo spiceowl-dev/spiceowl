@@ -58,7 +58,7 @@ class LocalLibraryUnitTests(unittest.TestCase):
         res_lib = self.wf.execute("create_library", lib_args, "key-lib-0001")
         self.assertEqual(res_lib["state"], "complete")
         self.assertEqual(res_lib["library_id"], "analog")
-        head1 = res_lib["commit"]
+        head1 = res_lib["base_commit"]
 
         # Idempotent replay returns identical receipt without extra commit
         replay = self.wf.execute("create_library", lib_args, "key-lib-0001")
@@ -72,7 +72,7 @@ class LocalLibraryUnitTests(unittest.TestCase):
 
         # Stale base_commit -> 409 conflict
         with self.assertRaises(LocalLibraryError) as stale_ctx:
-            self.wf.execute("create_cell", {"library_id": "analog", "cell_id": "ota", "base_commit": self.head}, "key-stale-0001")
+            self.wf.execute("create_cell", {"library_id": "analog", "cell_id": "ota", "base_commit": "0"*40}, "key-stale-0001")
         self.assertEqual(stale_ctx.exception.status, 409)
 
         # 2. Create cell (starter schematic + docs)
@@ -82,7 +82,7 @@ class LocalLibraryUnitTests(unittest.TestCase):
             "key-cell-0001",
         )
         self.assertEqual(res_cell["state"], "complete")
-        head2 = res_cell["commit"]
+        head2 = res_cell["base_commit"]
 
         # Read back starter schematic
         cat = self.wf.read("catalog", {})
@@ -106,7 +106,7 @@ class LocalLibraryUnitTests(unittest.TestCase):
             )
             self.assertEqual(v_res["state"], "complete")
             self.assertEqual(v_res["view_id"], vid)
-            head_cur = v_res["commit"]
+            head_cur = v_res["base_commit"]
 
         # Duplicate view (docs & veriloga) -> 409 conflict
         for dup_id, key in (("docs", "key-dup-docs1"), ("veriloga", "key-dup-va1")):
@@ -135,7 +135,7 @@ class LocalLibraryUnitTests(unittest.TestCase):
         with self.assertRaises(LocalLibraryError) as sec_ctx:
             self.wf.execute(
                 "create_cell",
-                {"library_id": "analog", "cell_id": "bad_secret", "base_commit": clone_res["commit"], "content": "// sk-1234567890abcdef1234567890abcdef\n"},
+                {"library_id": "analog", "cell_id": "bad_secret", "base_commit": clone_res["base_commit"], "content": "// sk-1234567890abcdef1234567890abcdef\n"},
                 "key-secret-0001",
             )
         self.assertEqual(sec_ctx.exception.status, 400)
@@ -144,13 +144,13 @@ class LocalLibraryUnitTests(unittest.TestCase):
         self.assertEqual(path_ctx.exception.status, 400)
 
         # Imported parents share the same child Cell, even across separate saves.
-        head = clone_res["commit"]
+        head = clone_res["base_commit"]
         for parent in ("tb_a", "tb_b"):
             head = self.wf.execute("create_cell", {
                 "library_id": "analog", "cell_id": parent, "base_commit": head,
                 "content": 'include "cells/Amp.scs"\nX1 (a b) Amp\n',
                 "support_files": {"cells/Amp.scs": "subckt Amp p n\nR1 (p n) resistor r=1k\nends Amp\n"}
-            }, "import-cell-" + parent)["commit"]
+            }, "import-cell-" + parent)["base_commit"]
             tree = self.wf.read("read_design", {"library_id":"analog", "cell_id":parent})
             self.assertIn("lib/analog/Amp/schematic/Amp.scs", tree["sources"])
             self.assertEqual(len(tree["sources"]), 2)
@@ -172,16 +172,16 @@ class LocalLibraryUnitTests(unittest.TestCase):
 
     def test_delete_view_cell_library_and_virtuoso_dependency_warnings(self):
         # Create two libraries: analog and top_lib
-        h = self.wf.execute("create_library", {"library_id": "analog", "name": "Analog", "base_commit": self.head}, "del-lib-analog")["commit"]
-        h = self.wf.execute("create_library", {"library_id": "top_lib", "name": "Top Lib", "base_commit": h}, "del-lib-top")["commit"]
+        h = self.wf.execute("create_library", {"library_id": "analog", "name": "Analog", "base_commit": self.head}, "del-lib-analog")["base_commit"]
+        h = self.wf.execute("create_library", {"library_id": "top_lib", "name": "Top Lib", "base_commit": h}, "del-lib-top")["base_commit"]
 
         # Create sub_ota with schematic, veriloga, and netlist sharing the schematic .scs file
-        h = self.wf.execute("create_cell", {"library_id": "analog", "cell_id": "sub_ota", "base_commit": h}, "del-cell-sub")["commit"]
+        h = self.wf.execute("create_cell", {"library_id": "analog", "cell_id": "sub_ota", "base_commit": h}, "del-cell-sub")["base_commit"]
         h = self.wf.execute(
             "create_view",
             {"library_id": "analog", "cell_id": "sub_ota", "view_id": "veriloga", "base_commit": h},
             "del-view-sub-va",
-        )["commit"]
+        )["base_commit"]
 
         # Inject a netlist view on sub_ota that shares schematic/sub_ota.scs (like cmos-inverter)
         manifest_path = self.repo_dir / "lib" / "analog" / "library.json"
@@ -209,10 +209,10 @@ class LocalLibraryUnitTests(unittest.TestCase):
             "create_cell",
             {"library_id": "analog", "cell_id": "amp_top", "content": amp_scs, "base_commit": h},
             "del-cell-amp",
-        )["commit"]
+        )["base_commit"]
 
         # Create top_lib/chip_tb referencing lib/analog/sub_ota/schematic/sub_ota.scs in its manifest
-        h = self.wf.execute("create_cell", {"library_id": "top_lib", "cell_id": "chip_tb", "base_commit": h}, "del-cell-tb")["commit"]
+        h = self.wf.execute("create_cell", {"library_id": "top_lib", "cell_id": "chip_tb", "base_commit": h}, "del-cell-tb")["base_commit"]
         top_manifest_path = self.repo_dir / "lib" / "top_lib" / "library.json"
         top_manifest = json.loads(top_manifest_path.read_text(encoding="utf-8"))
         top_manifest["cells"][0]["views"][0]["files"].append(shared_scs)
@@ -266,7 +266,7 @@ class LocalLibraryUnitTests(unittest.TestCase):
         )
         self.assertEqual(res_del_shared["preserved_shared_files"], [shared_scs])
         self.assertTrue((self.repo_dir / shared_scs).is_file())
-        h = res_del_shared["commit"]
+        h = res_del_shared["base_commit"]
 
         # Delete unshared view veriloga -> removes .va file and allows recreating it
         va_file = "lib/analog/sub_ota/veriloga/sub_ota.va"
@@ -280,9 +280,9 @@ class LocalLibraryUnitTests(unittest.TestCase):
         self.assertFalse((self.repo_dir / va_file).is_file())
         h = self.wf.execute(
             "create_view",
-            {"library_id": "analog", "cell_id": "sub_ota", "view_id": "veriloga", "base_commit": res_del_va["commit"]},
+            {"library_id": "analog", "cell_id": "sub_ota", "view_id": "veriloga", "base_commit": res_del_va["base_commit"]},
             "del-recreate-va",
-        )["commit"]
+        )["base_commit"]
         self.assertTrue((self.repo_dir / va_file).is_file())
 
         # Keep an unrelated dirty file and an untracked file inside sub_ota to verify isolation
@@ -296,7 +296,7 @@ class LocalLibraryUnitTests(unittest.TestCase):
         self.assertEqual(blocked.exception.status, 409)
         self.assertTrue((self.repo_dir / shared_scs).exists())
         for lib, cell in (("analog","amp_top"), ("top_lib","chip_tb")):
-            h = self.wf.execute("delete_cell", {"library_id":lib,"cell_id":cell,"base_commit":h}, "unlink-"+cell)["commit"]
+            h = self.wf.execute("delete_cell", {"library_id":lib,"cell_id":cell,"base_commit":h}, "unlink-"+cell)["base_commit"]
         res_del_cell = self.wf.execute(
             "delete_cell",
             {"library_id": "analog", "cell_id": "sub_ota", "base_commit": h},
@@ -314,9 +314,9 @@ class LocalLibraryUnitTests(unittest.TestCase):
         )
         # Stale base_commit -> 409, missing cell -> 404
         with self.assertRaises(LocalLibraryError) as stale_ctx:
-            self.wf.execute("delete_cell", {"library_id": "analog", "cell_id": "amp_top", "base_commit": h}, "del-stale-key")
+            self.wf.execute("delete_cell", {"library_id": "analog", "cell_id": "amp_top", "base_commit": "0"*40}, "del-stale-key")
         self.assertEqual(stale_ctx.exception.status, 409)
-        h = res_del_cell["commit"]
+        h = res_del_cell["base_commit"]
         with self.assertRaises(LocalLibraryError) as missing_ctx:
             self.wf.execute("delete_cell", {"library_id": "analog", "cell_id": "sub_ota", "base_commit": h}, "del-miss-key")
         self.assertEqual(missing_ctx.exception.status, 404)
@@ -333,7 +333,7 @@ class LocalLibraryUnitTests(unittest.TestCase):
         self.assertTrue(unrelated_notes.is_file())
         recreate_lib = self.wf.execute(
             "create_library",
-            {"library_id": "analog", "name": "Analog Reborn", "base_commit": res_del_lib["commit"]},
+            {"library_id": "analog", "name": "Analog Reborn", "base_commit": res_del_lib["base_commit"]},
             "del-recreate-lib",
         )
         self.assertEqual(recreate_lib["library_id"], "analog")
@@ -397,14 +397,14 @@ class LocalLibraryHttpTests(unittest.TestCase):
 
         st, res2, _ = self.request("POST", "/api/library/execute", {
             "operation": "create_cell",
-            "args": {"library_id": "userlib", "cell_id": "amp1", "name": "Amp 1", "content": "simulator lang=spectre\nR0 (in out) resistor r=2k\n", "base_commit": res1["commit"]},
+            "args": {"library_id": "userlib", "cell_id": "amp1", "name": "Amp 1", "content": "simulator lang=spectre\nR0 (in out) resistor r=2k\n", "base_commit": res1["base_commit"]},
             "idempotency_key": "http-cell-0001",
         }, headers={"Origin": web_origin})
         self.assertEqual(st, 200)
 
         st, res3, _ = self.request("POST", "/api/library/execute", {
             "operation": "create_view",
-            "args": {"library_id": "userlib", "cell_id": "amp1", "view_id": "veriloga", "base_commit": res2["commit"]},
+            "args": {"library_id": "userlib", "cell_id": "amp1", "view_id": "veriloga", "base_commit": res2["base_commit"]},
             "idempotency_key": "http-view-0001",
         }, headers={"Origin": web_origin})
         self.assertEqual(st, 200)
@@ -427,7 +427,7 @@ class LocalLibraryHttpTests(unittest.TestCase):
 
         st, dv_res, _ = self.request("POST", "/api/library/execute", {
             "operation": "delete_view",
-            "args": {"library_id": "userlib", "cell_id": "amp1", "view_id": "veriloga", "base_commit": res3["commit"]},
+            "args": {"library_id": "userlib", "cell_id": "amp1", "view_id": "veriloga", "base_commit": res3["base_commit"]},
             "idempotency_key": "http-del-view-0001",
         }, headers={"Origin": web_origin})
         self.assertEqual(st, 200)
@@ -435,7 +435,7 @@ class LocalLibraryHttpTests(unittest.TestCase):
 
         st, dc_res, _ = self.request("POST", "/api/library/execute", {
             "operation": "delete_cell",
-            "args": {"library_id": "userlib", "cell_id": "amp1", "base_commit": dv_res["commit"]},
+            "args": {"library_id": "userlib", "cell_id": "amp1", "base_commit": dv_res["base_commit"]},
             "idempotency_key": "http-del-cell-0001",
         }, headers={"Origin": web_origin})
         self.assertEqual(st, 200)
@@ -443,7 +443,7 @@ class LocalLibraryHttpTests(unittest.TestCase):
 
         st, dl_res, _ = self.request("POST", "/api/library/execute", {
             "operation": "delete_library",
-            "args": {"library_id": "userlib", "base_commit": dc_res["commit"]},
+            "args": {"library_id": "userlib", "base_commit": dc_res["base_commit"]},
             "idempotency_key": "http-del-lib-0001",
         }, headers={"Origin": web_origin})
         self.assertEqual(st, 200)

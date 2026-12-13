@@ -691,6 +691,7 @@ document.addEventListener('submit', async event => {
     const payload = {
       batch_id: batchDraft.batch_id.trim(),
       kind: batchDraft.kind,
+      ...(simSourceState.origin==='circuitgit'&&simSourceState.workspaceRef?{workspace_ref:simSourceState.workspaceRef}:{}),
       netlist_template: tpl,
       support_files: {...simSourceState.supportFiles},
       process_corners: parseStrs(batchDraft.corners),

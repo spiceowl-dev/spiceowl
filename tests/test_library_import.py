@@ -484,7 +484,7 @@ class TestVirtuosoRnlInjection(unittest.TestCase):
         root, children = split_export(annotated, {})
         self.assertNotIn('subckt InvBlock', root)
         self.assertIn('# @SET-SYMBOL %block_symbol', children['cells/InvBlock.scs'])
-        self.assertEqual(Design(root, children).target(instance_path='I0'), 'cells/InvBlock.scs')
+        self.assertEqual(Design(root, children, external=['nch']).target(instance_path='I0'), 'cells/InvBlock.scs')
         from spiceowl.domain.common import DomainError
         with self.assertRaisesRegex(DomainError, "terminals"):
             Design(root, {"cells/InvBlock.scs": children["cells/InvBlock.scs"].replace('terminal="VDD"', 'terminal="bad"')})

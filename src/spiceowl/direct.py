@@ -608,7 +608,7 @@ class DirectExecutionManager:
                     or record["manifest_sha256"] != plan["manifest_sha256"]):
                 raise DomainError("Frozen design differs from execution plan.", "direct_state_invalid")
             if support_files:
-                graph = Design(netlist_text, support_files, strict=False)
+                graph = Design(netlist_text, support_files, strict=False,external=_read_json(self.path(run_id) / "design.json")["manifest"].get("model_bindings",{}))
                 for path, unit in graph.units.items():
                     bindings[path] = {
                         "cell": unit.name,
@@ -702,7 +702,11 @@ class DirectExecutionManager:
         self,
         *,
         run_key: str,
-        netlist_text: str,
+        netlist_text: str | None = None,
+        workspace_ref: dict | None = None,
+        external_models: dict | None = None,
+        measurement: dict | None = None,
+        _snapshot: dict | None = None,
         host_id: str | None = None,
         host_ids: list[str] | None = None,
         scan_hosts: bool = False,
@@ -738,9 +742,21 @@ class DirectExecutionManager:
         """Freeze a direct execution plan locally; never launches a remote job."""
         from spiceowl.rnl_design import Design
         run_id = _validate_run_id(run_key)
+        from .workspace_sim import freeze, proof, identity
+        if workspace_ref is not None:
+            _snapshot, data = freeze(getattr(self,'local_library',None),workspace_ref,netlist_text,support_files)
+            netlist_text, support_files = data['netlist_text'], data['support_files']
+        if _snapshot:
+            external_models = _snapshot['models']
+            if measurement is None:
+                r=_snapshot['ref']
+                measurement=next((v['measurement'] for p,v in _snapshot['configs'].items()
+                    if 'measurement' in v and p.startswith('lib/'+r['library_id']+'/'+r['cell_id']+'/')), {})
+            source_commit = None if _snapshot['changes'] or _snapshot['ref']['base_commit']=='0'*40 else _snapshot['ref']['base_commit']
+            source_origin = 'working'
         if not isinstance(netlist_text, str) or (support_files is not None and not isinstance(support_files, dict)):
             raise DomainError("Expected netlist and support mapping.", "invalid_direct_plan")
-        design = Design(netlist_text, support_files, allow_remote=bool(include_dirs))
+        design = Design(netlist_text, support_files, external=external_models or {}, allow_remote=bool(include_dirs))
         if simulator == "ngspice":
             design.rebase_spice_includes()
         resolved_root_id = _validate_run_id(root_run_id) if root_run_id is not None else run_id
@@ -793,6 +809,11 @@ class DirectExecutionManager:
                         resolved_version = tool["version"]
                         break
 
+        bindings = proof(self.data_dir,selected_host_id,external_models,getattr(self,'pdk_lut_path',None)) if _snapshot else {}
+        if bindings:
+            lines = sorted(set('include "' + b['path'] + '"' + (' section='+b['section'] if b.get('section') else '') for b in bindings.values()))
+            design.projected[design.entry] = 'simulator lang=spectre\n'+'\n'.join(lines)+'\n'+design.projected[design.entry]
+        provenance=identity(_snapshot,bindings,simulator,output_format,netlist_text,measurement or {})
         profile = profile_from_record(host_record)
         plan = transport.prepare(
             profile,
@@ -818,7 +839,7 @@ class DirectExecutionManager:
             index = self._load_submissions()
             existing = index["entries"].get(run_id)
             if existing is not None:
-                if existing["manifest_sha256"] != plan["manifest_sha256"]:
+                if existing["manifest_sha256"] != plan["manifest_sha256"] or (_snapshot and self.read(run_id).get("snapshot_sha256") != provenance["snapshot_sha256"]):
                     raise DomainError(
                         "Run key already exists with different frozen inputs. Use a new run key for a different experiment.",
                         "conflict",
@@ -831,6 +852,7 @@ class DirectExecutionManager:
             _atomic_write(run_dir / "plan.json", plan)
             _atomic_write(run_dir / "design.json", {
                 "manifest": design.manifest(),
+                "workspace": _snapshot, "measurement": measurement or {}, "bindings":bindings,
                 "originals": {p: t for p, t in design.sources.items() if design.projected.get(p, t) != t},
             })
             if placement is not None:
@@ -854,6 +876,7 @@ class DirectExecutionManager:
                 "host_id": selected_host_id,
                 "source_commit": source_commit,
                 "design_sha256": design.digest,
+                **provenance,
                 "execution_site_sha256": plan["manifest_sha256"],
                 "manifest_sha256": plan["manifest_sha256"],
                 "expected_version": resolved_version,
@@ -1960,7 +1983,18 @@ class DirectExecutionManager:
                 "evidence": decision["evidence"],
                 "triggered_at": decision["evaluated_at"],
             }
+            archive = _read_json(self.path(run_id) / "design.json")
+            if archive.get('workspace'):
+                from .local_library_templates import digest as archive_digest
+                from .workspace_sim import proof
+                frozen=archive['workspace']
+                if (archive_digest(frozen)!=inputs['run'].get('snapshot_sha256')
+                    or archive_digest(archive.get('measurement'))!=inputs['run'].get('measurement_sha256')
+                    or proof(self.data_dir,decision['next_host_id'],frozen['models'],getattr(self,'pdk_lut_path',None))!=archive['bindings']):
+                    raise DomainError('Frozen recovery inputs or host bindings changed.','source_changed')
             child_run = self.prepare(
+                _snapshot=archive.get('workspace'),measurement=archive.get('measurement'),
+                external_models=archive.get('manifest',{}).get('model_bindings'),
                 run_key=child_run_id,
                 netlist_text=netlist_text,
                 host_id=decision["next_host_id"],

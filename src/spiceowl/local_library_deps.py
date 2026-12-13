@@ -65,7 +65,7 @@ def collect_view_removable_paths(
 def format_dependency_warning(scope, total_dependents):
     if total_dependents:
         return f"检测到 {total_dependents} 处引用，请先移除或改绑引用再删除。"
-    return "未检测到引用，删除将提交至当前 Git 分支。"
+    return "未检测到引用，删除只更新本地工作树。"
 
 
 def inventory(manifests):
@@ -99,7 +99,8 @@ def resolve_design(workflow, args, changes=None):
             return None
         committed = workflow._blob(head, path)
         data = workflow._file(path)
-        require(committed is not None and data is not None, f"Missing library file {path}", "not_found", 404)
+        require(data is not None, f"Missing library file {path}", "deleted" if committed is not None else "not_found", 404)
+        require(data.strip(),f"Empty source: {path}","empty_file",409)
         if data != committed:
             modified.append(path)
         raw[path] = data
@@ -108,7 +109,13 @@ def resolve_design(workflow, args, changes=None):
     entry = relative_path(view["entry"])
     require(entry in files, f"Unregistered entry {entry}")
     try:
-        graph = Design(load(entry), entry=entry, loader=load, aliases=aliases, strict=True)
+        models = {}
+        for m in manifests.values():
+            for name, decl in m.get("model_bindings",{}).items():
+                if models.setdefault(name,decl) != decl:
+                    models[name] = {"ambiguous":True}
+        graph = Design(load(entry), entry=entry, loader=load, aliases=aliases, external=models, strict=True)
+        require(all(graph.sources[p].strip() for p in graph.units), "Empty source in "+entry, "invalid_design",409)
     except (DomainError, UnicodeError) as exc:
         raise LocalLibraryError("invalid_design", str(exc), 409) from exc
     require(workflow._head() == head and all(workflow._file(p) == t for p, t in raw.items()),
@@ -137,7 +144,7 @@ def clone_text(text, old, new, src_dir, dst_dir, src_id, dst_id):
 
 
 def find_dependents(catalog, manifests_by_lib, read_blob: Callable, *, scope, library_id,
-                    cell_id=None, view_id=None, cell_dir=None, files_to_delete=(), target_view_kind=None, limit=MAX_DEPENDENTS):
+                    cell_id=None, view_id=None, cell_dir=None, files_to_delete=(), target_view_kind=None, limit=MAX_DEPENDENTS, edge_cache=None):
     """Compute the whole reverse closure before limiting presentation."""
     _, aliases, _ = inventory(manifests_by_lib)
     impacted = set(files_to_delete)
@@ -154,13 +161,13 @@ def find_dependents(catalog, manifests_by_lib, read_blob: Callable, *, scope, li
                 edges = set()
                 if view["kind"] in ("rnl", "spectre", "veriloga"):
                     for path in refs:
-                        if not path.endswith((".scs", ".rnl", ".va", ".v", ".sv")):
+                        if not path.endswith((".scs", ".rnl", ".va", ".v", ".sv",".vams",".vh",".inc",".sp",".cir")):
                             continue
                         if path not in sources:
                             data = read_blob(path)
                             require(data is not None, f"Cannot verify references in {path}", "conflict", 409)
                             try:
-                                sources[path] = scan(path, data.decode("utf-8"))
+                                sources[path] = edge_cache(path,data) if edge_cache else scan(path,data.decode("utf-8"))
                             except DomainError as exc:
                                 raise LocalLibraryError("invalid_design", str(exc), 409) from exc
                         for ref in sources[path].references:
@@ -235,30 +242,18 @@ def save_design(workflow, args):
                     if before.name and (before.name, before.ports) != (after.name, after.ports):
                         require(not any(i["model"].casefold() == before.name.casefold() for i in unit.instances),
                                 f"Interface changed in {path}, update parent {entry} together", "conflict", 409)
-    written = []
-    try:
-        for path, value in changes.items():
-            require(workflow._file(path) == previous[path] and workflow._head() == base["base_commit"]
-                    and workflow._branch() == base["branch"], "Source changed during save", "conflict", 409)
-            written.append(path)
-            (workflow.root / path).write_bytes(value.encode("utf-8"))
-        saved = resolve_design(workflow, args)
-        require(saved["manifest"] == new["manifest"] and saved["branch"] == base["branch"],
-                "Dependencies changed during save", "conflict", 409)
-    except Exception:
-        for path in written:
-            if workflow._file(path) == changes[path].encode("utf-8"):
-                (workflow.root / path).write_bytes(previous[path])
-        raise
+    for path, value in changes.items():
+        workflow._write_repo_file(path,value)
+    saved = resolve_design(workflow,args)
     return {"state": "complete", "operation": "save_design", "base_commit": saved["base_commit"],
-            "files": written, "owners": saved["owners"], "manifest": saved["manifest"], "dependents": affected["dependents"]}
+            "files": list(changes), "owners": saved["owners"], "manifest": saved["manifest"], "dependents": affected["dependents"]}
 
 
 def plan_import(workflow, head, manifest, root_id, entry, text, support):
     """Relocate only reachable inputs. Resolve every destination before writing anything."""
     from spiceowl.local_library_templates import validate_text_content
     try:
-        graph = Design(text, support)
+        graph = Design(text, support, external=manifest.get("model_bindings",{}))
     except DomainError as exc:
         raise LocalLibraryError("invalid_design", str(exc), 409) from exc
     destinations = {graph.entry: entry}
@@ -301,16 +296,16 @@ def plan_import(workflow, head, manifest, root_id, entry, text, support):
         if dest == entry:
             text = body
         elif graph.units[path].name.casefold() in existing:
-            require(workflow._blob(head, dest) == workflow._file(dest) == body.replace("\r\n", "\n").encode(),
+            require(workflow._file(dest) == body.replace("\r\n", "\n").encode(),
                     f"Different definition already exists at {dest}", "conflict", 409)
         else:
             writes[dest] = body
     for dest, content in writes.items():
         validate_text_content(dest, content)
-        require(workflow._file(dest) is None and workflow._blob(head, dest) is None,
+        require(workflow._file(dest) is None,
                 f"Import would overwrite {dest}", "conflict", 409)
     try:
-        result = Design(relocated.pop(entry), relocated, entry=entry)
+        result = Design(relocated.pop(entry), relocated, entry=entry,external=manifest.get("model_bindings",{}))
         require(len(result.units) == len(destinations), "Imported design has disconnected files")
     except DomainError as exc:
         raise LocalLibraryError("invalid_design", str(exc), 409) from exc

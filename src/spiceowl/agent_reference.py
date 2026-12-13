@@ -9,6 +9,7 @@ WORKFLOW = (
     "Use chipdock_workbench read_state for the current circuit and read_source for exact text. "
     "Always supply arguments ({} for no inputs). For operation details call chipdock_workbench"
     "(operation='help', arguments={'name':'waveform_query'}). "
+    "For managed libraries start with workspace_status. Edits write disk, commit and validation are explicit. "
     "Keep one Cell per file with direct includes. Use read_source view=summary to descend by instance_path. "
     "For edits pass the target and both sha256 and design_sha256 returned by read_source. "
     "For new iterations use simulator-ready SPICE/Spectre without placement or wiring. "
@@ -68,11 +69,12 @@ HELP = {
     "focus_panel": "panel: " + PANELS + "|library_manager|import_local|import_ssh, [spiceowl_page]",
     "manage_panels": "Choose at least one: open[], close[], focus, maximize, restore:true, reset_layout:true, preset: chat_only|schematic|simulate|analyze|waveforms|full. Panels: " + PANELS,
     "log_milestone": "title, [version, status: in_progress|iterating|pass|fail|done, steps[], metrics, run_id, reason_unmet, circuit_changes, submit_pr: bool]",
-    "submit_pr": "title, [version, labels[], metrics, run_id, netlist_text, support_files] → local revision and PR record, not remote publication",
+    "submit_pr": "Managed: title, base_commit_for_review, [publish:true,base_branch only when authorized]. Standalone: title, [version, labels[], metrics, run_id, netlist_text, support_files] → local revision and PR record, not remote publication",
     "list_versions": "[library_id, cell_id] → local revisions and PRs",
     "rollback_version": "target: version or rev_id or pr_number, [reason] → restores working source, check receipt",
     "save_tb_ci": "specs[], [name, tb_netlist, analyses[], corners[], simulator, host_id] → saved local test suite and workflow",
-    "run_tb_ci": "run_id or explicit metrics, [corner, pr_number]. Evaluate measured data. Use spiceowl_direct_control for new simulations.",
+    **{name:'Library operation. Read workspace_status first. Supply workspace_id, branch, base_commit, workspace_revision for writes. Select paths, then submit preview_id for commit or restore. No implicit commit or simulation.' for name in ['workspace_status', 'read_design', 'apply_changes', 'impact', 'diff', 'commit_preview', 'commit', 'restore_preview', 'restore', 'create_branch', 'switch_branch', 'history', 'register_cell', 'rename_cell', 'restore_checkpoint', 'preview_unregistered']},
+    "run_tb_ci": "Managed: workspace_ref fields, run_id, [measurement]. Standalone: run_id or explicit metrics, [corner, pr_number]. Evaluate measured data. Use spiceowl_direct_control for new simulations.",
     "list": "[limit: 1..500, project_name, cell_name, host_id, state] → saved direct runs",
     "inspect": "run_id → stored direct record, not a remote poll",
     "inputs": "run_id → frozen netlist and simulation config (not current source)",

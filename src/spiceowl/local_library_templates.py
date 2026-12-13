@@ -24,7 +24,7 @@ PRIVATE_RE = re.compile(
 MAX_FILE = 1024 * 1024
 MAX_OUTPUT = 4 * 1024 * 1024
 MAX_VIEWS_PER_CELL = 32
-TEXT_EXTS = {".scs", ".rnl", ".va", ".v", ".sv", ".json", ".md", ".txt", ".ocn", ".il"}
+TEXT_EXTS = {".vams", ".vh", ".vamsinc", ".inc", ".sp", ".spi", ".cir", ".spice", ".scs", ".rnl", ".va", ".v", ".sv", ".json", ".md", ".txt", ".ocn", ".il"}
 CELL_KINDS = {"circuit", "testbench", "primitive", "subcircuit", "symbol"}
 
 VIEW_SPECS = {
@@ -36,9 +36,9 @@ VIEW_SPECS = {
     "docs": {"kind": "markdown", "default_label": "Documentation", "subdir": "docs", "default_ext": ".md", "allowed_exts": {".md", ".txt"}},
 }
 
-READ_OPERATIONS = frozenset({"capability", "catalog", "describe", "read_design", "read_file", "receipt", "branches", "delete_preview"})
+READ_OPERATIONS = frozenset({"capability", "catalog", "describe", "read_design", "read_source", "read_file", "receipt", "branches", "delete_preview","workspace_status","impact","history","restore_preview","commit_preview","diff","preview_unregistered"})
 EXECUTE_OPERATIONS = frozenset(
-    {"save_design", "create_library", "create_cell", "clone_cell", "create_view", "delete_library", "delete_cell", "delete_view"}
+    {"run_tb_ci","apply_changes","register_cell","rename_cell","restore_checkpoint","commit","restore","switch_branch","create_branch","submit_pr","save_design", "create_library", "create_cell", "clone_cell", "create_view", "delete_library", "delete_cell", "delete_view"}
 )
 
 
@@ -117,6 +117,8 @@ def atomic_write_json(path: Path, payload: dict) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     chmod_private(tmp, 0o600)
+    with tmp.open('rb+') as stream:
+        os.fsync(stream.fileno())
     os.replace(tmp, path)
     chmod_private(path, 0o600)
 

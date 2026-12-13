@@ -489,6 +489,19 @@ class CircuitVcsStore:
         self._lock = threading.RLock()
         self._revision = 0
 
+    def workspace_records(self, workspace_id, kind, record=None):
+        # Managed repositories have only evidence and reviews here. Never initialize a mirror.
+        from .local_library_templates import atomic_write_json,digest
+        if kind not in ('review','ci') or not re.fullmatch(r'[a-f0-9]{64}',workspace_id):
+            raise DomainError("Unknown workspace record collection.","invalid_state")
+        folder=self.root_dir/'managed'/workspace_id/kind
+        with self._lock:
+            if record is not None:
+                atomic_write_json(folder/(digest(record)+'.json'),record)
+                return record
+            paths=sorted(folder.glob('*.json'),key=lambda p:p.stat().st_mtime_ns,reverse=True)
+            return [json.loads(p.read_bytes()) for p in paths[:100]]
+
     def _lib_dir(self, lib_key: str, *, create: bool = False) -> Path:
         slug = normalize_vcs_key(lib_key, "default")
         d = self.root_dir / slug
@@ -714,7 +727,7 @@ class CircuitVcsStore:
             support_files,
             f"[{ver_label}] {clean_title}",
             previous_support=old,
-        ) or source_sha[:40]
+        ) or None
 
         rev_rec = {
             "rev_id": rev_id,
@@ -993,9 +1006,12 @@ class CircuitVcsStore:
                 return r
         # 4. Commit SHA / source SHA prefix (>= 6 chars)
         if len(low) >= 6:
-            for r in reversed(revs):
-                if str(r.get("commit_sha") or "").lower().startswith(low) or str(r.get("source_sha256") or "").lower().startswith(low):
-                    return r
+            for field in ("commit_sha","design_sha256","source_sha256"):
+                matches = [r for r in revs if str(r.get(field) or "").lower().startswith(low)]
+                if matches:
+                    if len({r.get("design_sha256") or r["rev_id"] for r in matches}) > 1:
+                        raise DomainError("Ambiguous design: " + ", ".join(r["rev_id"] for r in matches), "ambiguous_revision")
+                    return matches[-1]
         # 5. Bare integer -> match rev_num or pr_number
         if low.isdigit():
             num = int(low)
@@ -1224,21 +1240,13 @@ class CircuitVcsStore:
                 except Exception:
                     pass
 
-            # Fallback to latest PR / revision metrics if user clicked quick-run without overriding metrics
-            if not eff_metrics and not submitted_sim_run and not eff_run_id:
-                for pr in reversed(data.get("pull_requests") or []):
-                    if isinstance(pr.get("metrics"), dict) and pr["metrics"]:
-                        eff_metrics = dict(pr["metrics"])
-                        eff_run_id = eff_run_id or pr.get("run_id")
-                        pr_number = pr_number or pr.get("pr_number")
-                        break
-                if not eff_metrics:
-                    for rev in reversed(data.get("revisions") or []):
-                        if isinstance(rev.get("metrics"), dict) and rev["metrics"]:
-                            eff_metrics = dict(rev["metrics"])
-                            eff_run_id = eff_run_id or rev.get("run_id")
-                            break
-
+            # Never infer a run from the most recent metrics. Bind a verdict to its actual revision.
+            target = next((p for p in data["pull_requests"] if p["pr_number"] == pr_number), None)
+            if pr_number and not target:
+                raise DomainError("Unknown PR.", "not_found")
+            rev_id = target["rev_id"] if target else data.get("head_rev_id")
+            rev_target = next((r for r in data["revisions"] if r["rev_id"] == rev_id), None)
+            matched = not rev_target or rev_target.get("design_sha256") == ci_suite.get("tb_sha256")
             if submitted_sim_run and not eff_metrics:
                 verdict = {
                     "status": "running",
@@ -1252,13 +1260,15 @@ class CircuitVcsStore:
             else:
                 verdict = evaluate_tb_specs(ci_suite.get("specs") or [], eff_metrics)
 
+            if not submitted_sim_run and (not eff_metrics or not matched):
+                verdict.update(status='unverified',passed=False,checks=[],passed_count=0)
             ci_run_num = int(data.get("next_ci_run_num") or 1)
             data["next_ci_run_num"] = ci_run_num + 1
-            target_pr_num = int(pr_number) if pr_number else (data["pull_requests"][-1]["pr_number"] if data.get("pull_requests") else None)
+            target_pr_num = pr_number
             ci_run = {
                 "ci_run_id": f"ci-{ci_run_num}",
                 "pr_number": target_pr_num,
-                "rev_id": data.get("head_rev_id"),
+                "rev_id": rev_id, "design_sha256":ci_suite.get("tb_sha256"),
                 "run_id": eff_run_id,
                 "source_sha256": source_sha256 or data.get("current_sha"),
                 "corner": str(corner or "TT"),
@@ -1282,7 +1292,7 @@ class CircuitVcsStore:
                         break
             if data.get("head_rev_id"):
                 for rev in data.get("revisions") or []:
-                    if rev.get("rev_id") == data["head_rev_id"]:
+                    if rev.get("rev_id") == rev_id:
                         rev["ci_status"] = verdict["status"]
                         rev["ci_summary"] = f"{verdict['passed_count']}/{verdict['total']}" if verdict.get("total") else None
                         break

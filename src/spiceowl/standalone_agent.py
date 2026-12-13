@@ -770,6 +770,23 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
     def chipdock_workbench(args, *, context=None):
         op = args['operation']
         params = args.get('arguments') if isinstance(args.get('arguments'), dict) else {}
+        library=getattr(controller,'local_library',None)
+        bound=source_box.get('workspace_ref')
+        if op in ['workspace_status', 'read_design', 'apply_changes', 'impact', 'diff', 'commit_preview', 'commit', 'restore_preview', 'restore', 'create_branch', 'switch_branch', 'history', 'register_cell', 'rename_cell', 'restore_checkpoint', 'preview_unregistered'] or ((bound or params.get('workspace_id')) and op in ('submit_pr','list_versions','run_tb_ci','rollback_version','save_tb_ci')):
+            from spiceowl.local_library_templates import READ_OPERATIONS
+            from uuid import uuid4
+            if not library:
+                raise DomainError('No local library connector','invalid_state')
+            if op in ('rollback_version','save_tb_ci'):
+                raise DomainError('Managed project: use restore_preview / restore, edit simulation config via apply_changes.','invalid_state')
+            op='history' if op=='list_versions' else op
+            arguments=dict(params)
+            key=arguments.pop('idempotency_key',uuid4().hex)
+            if op in READ_OPERATIONS:
+                return library.read(op,arguments)
+            if op in ('run_tb_ci','submit_pr') and bound:
+                arguments={**bound,**arguments}
+            return library.execute(op,arguments,key)
         builtin_projects = [
             {'project': '5t-ota', 'library_id': 'basics', 'cell_id': 'five-t-ota', 'label': '5T-OTA · 五管跨导运放'},
             {'project': '1g-adc', 'library_id': 'pipetisar-real', 'cell_id': 'TB_PIPE_RS9_N06', 'label': '1G 12-bit Pipeline-SAR ADC'},
@@ -830,6 +847,10 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             entry_dict = entry if isinstance(entry, dict) else {}
             if source_box.get('netlist_text'):
                 entry_dict = {}
+            if source_box.get('workspace_ref'):
+                from spiceowl.workspace_sim import bind
+                _,disk=bind(library,source_box['workspace_ref'],refresh=True)
+                source_box.update(disk)
             text = source_box.get('netlist_text') or entry_dict.get('netlist_text') or ''
             if not isinstance(text, str) or not text.strip():
                 return None
@@ -846,6 +867,8 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 'lib_name': source_box.get('library_name') or entry_dict.get('library_name') or '',
                 'cell_name': source_box.get('cell_name') or entry_dict.get('cell_name') or '',
                 'view_name': source_box.get('view_name') or entry_dict.get('view_name') or 'schematic',
+                'workspace_ref':source_box.get('workspace_ref'),
+                'external_models':source_box.get('external_models',{}),
                 'support_files': dict(source_box.get('support_files', entry_dict.get('support_files')) or {}),
                 'ssh_target': source_box.get('ssh_target') or entry_dict.get('ssh_target') or source_box.get('host_id') or None,
                 'remote_path': source_box.get('remote_path') or entry_dict.get('remote_path') or None,
@@ -860,6 +883,8 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
         expected_design = None
 
         def _commit_active_project(payload, **kwargs):
+            if expected_design and bound:
+                payload['external_models']=source_box.get('external_models',{})
             design = active_design(payload)
             payload['design_sha256'] = design.digest
             with DESIGN_LOCK:
@@ -870,12 +895,17 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                     before = active_design(previous)
                     changed = {p for p, body in before.sources.items() if design.sources.get(p) != body}
                     before.check_interfaces(design, changed)
+                    if bound:
+                        from spiceowl.workspace_sim import write_agent
+                        write_agent(library,previous['workspace_ref'],payload)
                 _store_project(payload, **kwargs)
 
         def _store_project(payload: dict, *, simulator: str | None = None, clear_first: bool = False):
             if clear_first:
                 source_box.clear()
             source_box.update({
+                'workspace_ref':payload.get('workspace_ref'),
+                'external_models':payload.get('external_models',{}),
                 'netlist_text': payload['text'],
                 'file_name': payload['file_name'],
                 'project_name': payload['project_name'],
@@ -921,6 +951,8 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 definitions = mcp_tools(definitions)
             return operation_help(params, definitions)
         if op == 'read_source':
+            if 'library_id' in params and library:
+                return library.read('read_source',params)
             return read_source(_active_cached_payload(), params)
         if op == 'check_delivery':
             if params:
@@ -1096,6 +1128,8 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             params = dict(params)
             expected_design = params.pop('design_sha256', None)
             expected_file = params.pop('sha256', None)
+            if bound and not params.get('clean') and not expected_design:
+                raise DomainError('Managed edits require read_source hashes.','source_changed')
             selector = {k: params.pop(k) for k in ('file', 'cell', 'instance_path') if k in params}
             if selector or expected_design or expected_file:
                 if not current:
@@ -1230,6 +1264,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 'applied': True,
                 'ui_queued': revision is not None,
                 'revision': revision,
+                'workspace_ref':payload.get('workspace_ref'), 'written_to_disk':bool(payload.get('workspace_ref')),
                 'operation': requested_op,
                 **({'changes': matches, 'edits': edits} if requested_op == 'edit_design_vars' else {}),
                 'project_name': project_name,
@@ -1598,6 +1633,8 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                     raw_labels = [str(x).strip() for x in (params.get('labels') or []) if str(x).strip()]
                     if status_val:
                         raw_labels.append(status_val)
+                    if bound:
+                        raise DomainError('Use explicit managed review after commit.','invalid_state')
                     pr_out = circuit_vcs.submit_pr(
                         lib_key,
                         cell_key,
@@ -2181,7 +2218,9 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             if not prep_params.get('source_origin'):
                 prep_params['source_origin'] = 'agent'
 
-            valid_sig = set(_inspect.signature(direct_manager.prepare).parameters)
+            if frozen.get('workspace_ref') and 'netlist_text' not in params:
+                prep_params['workspace_ref']=frozen['workspace_ref']
+            valid_sig = set(_inspect.signature(direct_manager.prepare).parameters)-{'external_models','_snapshot'}
             unknown = set(prep_params) - valid_sig
             if unknown:
                 raise DomainError(f'Unsupported {op_name} arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')

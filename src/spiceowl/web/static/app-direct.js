@@ -1332,7 +1332,13 @@ function buildDirectPreparePayload() {
   const includes = directDraft.include_dirs.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
   if (includes.length) payload.include_dirs = includes;
   const supKeys = Object.keys(simSourceState.supportFiles || {});
-  if (supKeys.length) payload.support_files = {...simSourceState.supportFiles};
+  if (simSourceState.origin==='circuitgit' && simSourceState.workspaceRef) {
+    payload.workspace_ref=simSourceState.workspaceRef;
+  }
+  if (payload.workspace_ref){
+    if(directDraft.netlist_text!==simSourceState.workingText)throw Error('应用网表修改到工作树后再仿真。');
+    delete payload.netlist_text;
+  }else if(supKeys.length)payload.support_files={...simSourceState.supportFiles};
   if (/^[a-f0-9]{40}$/.test(simSourceState.sourceCommit || '')) payload.source_commit = simSourceState.sourceCommit;
   const metaProject = (simSourceState.projectName || simSourceState.libraryName || '').trim();
   const metaLibrary = (simSourceState.libraryName || '').trim();

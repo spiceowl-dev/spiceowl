@@ -149,7 +149,7 @@ _OWNER = [
         }), 'read'),
     _definition('chipdock_workbench', 'AInalog active circuit, UI, local revisions and TB CI. Always pass arguments. read_state {} for summary; read_source {} for exact main text or {view:"manifest"} then {file,offset,limit,sha256} for dependencies. Use view=summary with cell or instance_path for a local overview. For edits pass the target, sha256 of raw text and design_sha256. For operation inputs use help {name:"operation",tool?:full_name}. Iterate with optional semantic RNL marks, no layout overhead. Preserve existing geometry. Before circuit delivery save placements and wiring, check_delivery {} and review the canvas. See rnl-syntax once if needed.',
         _object({
-            'operation': {'type': 'string', 'enum': ['help', 'read_source', 'check_delivery', 'read_state', 'new_project', 'switch_project', 'load_rnl', 'edit_design_vars', 'sync_to_sim', 'open_waveforms', 'set_dc_annotation', 'focus_panel', 'manage_panels', 'log_milestone', 'submit_pr', 'list_versions', 'rollback_version', 'save_tb_ci', 'run_tb_ci']},
+            'operation': {'type': 'string', 'enum': ['help', 'read_source', 'check_delivery', 'read_state', 'new_project', 'switch_project', 'load_rnl', 'edit_design_vars', 'sync_to_sim', 'open_waveforms', 'set_dc_annotation', 'focus_panel', 'manage_panels', 'log_milestone', 'submit_pr', 'list_versions', 'rollback_version', 'save_tb_ci', 'run_tb_ci', 'workspace_status', 'read_design', 'apply_changes', 'impact', 'diff', 'commit_preview', 'commit', 'restore_preview', 'restore', 'create_branch', 'switch_branch', 'history', 'register_cell', 'rename_cell', 'restore_checkpoint', 'preview_unregistered']},
             'arguments': _JSON,
         }, ('operation', 'arguments')), 'read'),
 ]

@@ -8,7 +8,7 @@ from spiceowl.rnl_design import Design, design_sha
 
 
 def active_design(active, strict=False):
-    return Design(active['text'], active.get('support_files'), entry=active['file_name'], strict=strict)
+    return Design(active['text'], active.get('support_files'), entry=active['file_name'], external=active.get('external_models',{}),strict=strict)
 
 
 def selected_file(design, params):
@@ -18,7 +18,7 @@ def selected_file(design, params):
 def design_state(active):
     design = active_design(active)
     unit = design.units[design.entry]
-    return {'design_sha256': design.digest, 'ports': unit.ports[:128],
+    return {'workspace_ref':active.get('workspace_ref'),'design_sha256': design.digest, 'ports': unit.ports[:128],
             'instances': [{k: i[k] for k in ('name', 'model', 'file') if k in i}
                           for i in unit.instances[:48]],
             'instance_count': len(unit.instances), 'file_count': len(design.sources),
@@ -74,7 +74,7 @@ def read_source(active, params):
         offset = text.find(query, offset)
         _require(offset >= 0, 'Text not found in the selected source.')
     end = min(len(text), offset + limit)
-    return {'view': view, 'design_sha256': design.digest, 'file': file if view == 'raw' else None, 'sha256': digest,
+    return {'workspace_ref':active.get('workspace_ref'),'view': view, 'design_sha256': design.digest, 'file': file if view == 'raw' else None, 'sha256': digest,
             'offset': offset, 'total_chars': len(text), 'text': text[offset:end],
             'next_offset': end if end < len(text) else None, 'truncated': end < len(text)}
 
@@ -121,7 +121,9 @@ def delivery(active, status):
             body = design.sources[path]
             if not all(re.search(r'@' + key + r'\b', body) for key in ('PLACE', 'WIRE')):
                 issues.append('missing saved geometry: ' + path)
-    return {'file': active['file_name'], 'design_sha256': design.digest, 'source_sha256': digest, 'checks': checks,
+    return {'workspace_ref':active.get('workspace_ref'),'model_bindings':design.models,
+            'written_to_disk':bool(active.get('workspace_ref')), 'verification':'unverified',
+            'file': active['file_name'], 'design_sha256': design.digest, 'source_sha256': digest, 'checks': checks,
             'issues': issues, 'preflight_passed': not issues,
             'next': ('Complete placement and wiring in the saved RNL.' if not all(
                 checks[k] for k in ('placement_in_file', 'wiring_in_file')) else

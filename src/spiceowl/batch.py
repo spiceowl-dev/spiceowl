@@ -568,7 +568,8 @@ class DirectBatchManager:
         self,
         *,
         batch_id: str,
-        netlist_template: str,
+        netlist_template: str | None = None,
+        workspace_ref: dict | None = None,
         support_files: dict[str, str] | None = None,
         kind: str = "pvt",
         title: str | None = None,
@@ -619,6 +620,11 @@ class DirectBatchManager:
             mc_seeds=mc_seeds,
         )
 
+        snapshot=None
+        if workspace_ref is not None:
+            from .workspace_sim import freeze
+            snapshot, data=freeze(self.direct.local_library,workspace_ref,netlist_template,support_files)
+            netlist_template,support_files=data['netlist_text'],data['support_files']
         hints = extract_netlist_organization_hints(netlist_template)
         resolved_lib = (library_name or "").strip()[:160] or hints.get("library_name")
         resolved_proj = (project_name or "").strip()[:160] or resolved_lib or hints.get("project_name")
@@ -627,7 +633,7 @@ class DirectBatchManager:
         resolved_title = (title or batch_id).strip()[:160]
 
         from spiceowl.rnl_design import Design
-        template = Design(netlist_template, support_files, allow_remote=bool(include_dirs))
+        template = Design(netlist_template, support_files, external=snapshot['models'] if snapshot else {}, allow_remote=bool(include_dirs))
         support_files = template.support()
         template_sha = template.digest
         prepared_cases: list[dict] = []
@@ -639,6 +645,7 @@ class DirectBatchManager:
             child = self.direct.prepare(
                 run_key=run_key,
                 netlist_text=case_netlist,
+                _snapshot=snapshot,measurement={"specs":validated_specs},
                 support_files=support_files.copy(),
                 host_id=host_id,
                 host_ids=host_ids,

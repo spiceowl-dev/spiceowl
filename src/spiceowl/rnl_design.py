@@ -9,6 +9,7 @@ import posixpath
 import re
 
 from spiceowl.domain.common import DomainError
+from .experiments.source import PRIMITIVES
 
 DESIGN_LOCK = threading.RLock()
 ROOT = "input.scs"
@@ -20,6 +21,9 @@ ENDS = re.compile(r"^\s*\.?ends(?:\s+(\S+))?\s*$", re.I)
 INST = re.compile(r"^\s*([^\s()]+)\s*\(([^)]*)\)\s*([^\s()]+)")
 MODULE = re.compile(r"\bmodule\s+([\w$]+)\s*\(([^)]*)\)", re.S)
 MAX_DEPTH = 96
+
+NATIVE = set(PRIMITIVES) | set("iprobe port switch diode bjt mos1 mos2 mos3 mos4 bsimbulk bsim3v3 bsim4 cccs ccvs transformer tline nport mutual_inductor pvcvs bsource idc vdc vexp vsin vpulse isine".split())
+MODEL = re.compile(r"(?im)^\s*\.?model\s+([^\s(]+)")
 
 
 def fail(message):
@@ -169,6 +173,8 @@ def scan(path, text):
         if not inside and not line.lower().startswith(("simulator lang=", ".title ")):
             unit.pure = False
         match = INST.match(line)
+        if not match and re.match(r'^\S+\s*\(',line) and line.count('(')!=line.count(')'):
+            fail(f'{where}: incomplete instance or expression')
         if match:
             name, nets, model = match.groups()
             nodes = nets.split()
@@ -213,7 +219,9 @@ class Design:
         for path, data in (support or {}).items():
             self.add(path, data)
         self._visit(entry)
-        ext = set(external)
+        ext = dict(external) if isinstance(external,dict) else dict.fromkeys(external,{})
+        self.models = {}
+        local = {name for p in self.units for name in MODEL.findall(self.sources[p])}
         for path, unit in self.units.items():
             names = set()
             for item in unit.instances:
@@ -223,11 +231,21 @@ class Design:
                     self.issues.append(f"{at}: duplicate instance name")
                 names.add(item["name"])
                 if target:
+                    if item["model"] in ext:
+                        self.issues.append(f"{at}: ambiguous external and local definition {item['model']}")
                     item["file"] = target
                     dst = self.units[target]
                     if len(item["nodes"]) != len(dst.ports):
                         self.issues.append(f"{at}: {dst.name} expects ports {dst.ports}, got {item['nodes']}")
-                elif item["name"].lower().startswith("x") and item["model"] not in ext:
+                elif item["model"] in ext:
+                    model = item["model"]
+                    decl = ext[model]
+                    self.models[model] = decl
+                    if not isinstance(decl,dict) or decl.get("ambiguous"):
+                        self.issues.append(f"{at}: ambiguous external model {model}")
+                    elif decl.get("port_count") and len(item["nodes"]) != decl['port_count']:
+                        self.issues.append(f"{at}: external port mismatch {model}")
+                elif item["model"].lower() not in NATIVE and item["model"] not in local:
                     self.issues.append(f"{at}: unresolved Cell {item['model']}")
         self._check_recursion()
         if strict and self.issues:
@@ -386,7 +404,7 @@ class Design:
                 if "file" in ref:
                     parents[ref["file"]].append(owner)
         return {"schema": "rnl.design.v1", "entry": self.entry, "design_sha256": self.digest,
-                "aliases": self.aliases, "issues": self.issues, "external": sorted(set(self.external)),
+                "aliases": self.aliases, "issues": self.issues, "model_bindings": self.models, "external": sorted(set(self.external)),
                 "files": {p: {"sha256": sha(t), "parents": sorted(set(parents[p])), "cell": self.units[p].name if p in self.units else "",
                                "dependencies": [r["file"] for r in self.units[p].references if "file" in r]
                                if p in self.units else []} for p, t in sorted(self.sources.items())}}

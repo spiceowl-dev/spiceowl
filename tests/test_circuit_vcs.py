@@ -25,6 +25,7 @@ from spiceowl.web.server import make_server
 _NETLIST_V1 = """// @RNL schema=1.0
 simulator lang=spectre
 parameters VDD=1.8 VCM=0.9 CL=1p IBIAS=15u W1=6u L1=0.5u W3=6u L3=0.5u W5=12u WB=6u L5=0.5u
+model nmos_180 mos1 type=n
 M1 (voutn vinp vtail 0) nmos_180 w=W1 l=L1
 M2 (vout vinn vtail 0) nmos_180 w=W1 l=L1
 dcOp dc
@@ -34,6 +35,7 @@ stbSim stb start=10 stop=1G dec=20
 _NETLIST_V2 = """// @RNL schema=1.0
 simulator lang=spectre
 parameters VDD=1.8 VCM=0.9 CL=1p IBIAS=30u W1=20u L1=0.8u W3=14u L3=0.8u W5=24u WB=12u L5=0.8u
+model nmos_180 mos1 type=n
 M1 (voutn vinp vtail 0) nmos_180 w=W1 l=L1
 M2 (vout vinn vtail 0) nmos_180 w=W1 l=L1
 dcOp dc
@@ -358,7 +360,7 @@ class CircuitVcsAgentAndHttpTests(unittest.TestCase):
                     },
                 )
                 self.assertTrue(ci_run["applied"])
-                self.assertEqual(ci_run["ci_run"]["status"], "passed")
+                self.assertEqual(ci_run["ci_run"]["status"], "unverified")
                 self.assertEqual(ci_run["ci_run"]["corner"], "SS")
 
                 # 6. rollback_version restores v1 & emits rollback_version UI patch with payload
