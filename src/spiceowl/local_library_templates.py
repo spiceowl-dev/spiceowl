@@ -36,9 +36,9 @@ VIEW_SPECS = {
     "docs": {"kind": "markdown", "default_label": "Documentation", "subdir": "docs", "default_ext": ".md", "allowed_exts": {".md", ".txt"}},
 }
 
-READ_OPERATIONS = frozenset({"capability", "catalog", "describe", "read_file", "receipt", "branches", "delete_preview"})
+READ_OPERATIONS = frozenset({"capability", "catalog", "describe", "read_design", "read_file", "receipt", "branches", "delete_preview"})
 EXECUTE_OPERATIONS = frozenset(
-    {"create_library", "create_cell", "clone_cell", "create_view", "delete_library", "delete_cell", "delete_view"}
+    {"save_design", "create_library", "create_cell", "clone_cell", "create_view", "delete_library", "delete_cell", "delete_view"}
 )
 
 

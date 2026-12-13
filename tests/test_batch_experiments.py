@@ -140,7 +140,8 @@ class BatchConcurrencyAndDemoTests(unittest.TestCase):
 
             created = bm.prepare(
                 batch_id="conc-pvt-01",
-                netlist_template="simulator lang=spectre\nV1 (out 0) vsource dc={{VDD}}\n",
+                netlist_template='simulator lang=spectre\ninclude "C.scs"\nX1 (out 0) C\nV1 (out 0) vsource dc={{VDD}}\n',
+                support_files={"C.scs": "subckt C p n\nR1 (p n) resistor r=1k\nends C\n"},
                 kind="pvt",
                 process_corners=["tt", "ss", "ff"],
                 voltages=[1.08, 1.20],
@@ -151,6 +152,8 @@ class BatchConcurrencyAndDemoTests(unittest.TestCase):
             )
             self.assertEqual(created["summary"]["counts"]["total"], 6)
             self.assertEqual(created["summary"]["counts"]["pending"], 6)
+            for case in created["batch"]["cases"]:
+                self.assertIn("C.scs", dm.read_inputs(case["run_id"])["support_files"])
 
             def _set_state(run_id: str, state: str, *, collected: bool = False, v_end: float | None = None):
                 rpath = dm.path(run_id) / "run.json"

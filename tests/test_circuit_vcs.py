@@ -135,6 +135,19 @@ class CircuitVcsUnitTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             store = CircuitVcsStore(Path(td) / "circuit_vcs")
 
+            # Same basename in separate directories, only a shared child changes.
+            deps = {f'cell{i}/device.scs': f'// cell {i}\n' for i in range(50)}
+            first = store.save_snapshot('blocks', 'tb', netlist_text=_NETLIST_V1, support_files=deps, file_name='tb.scs')
+            deps['cell49/device.scs'] = '// updated\n'
+            second = store.save_snapshot('blocks', 'tb', netlist_text=_NETLIST_V1, support_files=deps, file_name='tb.scs')
+            r1, r2 = second['state']['revisions']
+            self.assertEqual(r1['source_sha256'], r2['source_sha256'])
+            self.assertNotEqual(r1['design_sha256'], r2['design_sha256'])
+            self.assertEqual(r2['changed_files'], ['cell49/device.scs'])
+            self.assertIn('cell49/device.scs', r2['diff'])
+            restored = store.rollback('blocks', 'tb', r1['rev_id'])['restored']
+            self.assertEqual(restored['support_files']['cell49/device.scs'], '// cell 49\n')
+
             # Configure Testbench CI first
             ci_out = store.save_tb_ci(
                 "lib_analog",

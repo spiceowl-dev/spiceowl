@@ -596,8 +596,28 @@ class DirectExecutionManager:
             except (ValueError, UnicodeError):
                 continue
         manifest = plan.get("manifest") if isinstance(plan.get("manifest"), dict) else {}
+        digest = manifest.get("design_sha256")
+        bindings = {}
+        if record.get("design_sha256") or digest:
+            from spiceowl.rnl_design import Design, design_sha
+            transport._validate(plan)
+            originals = dict(_read_json(self.path(run_id) / "design.json")["originals"])
+            netlist_text = originals.pop("input.scs", netlist_text)
+            support_files.update(originals)
+            if (design_sha(netlist_text, support_files) != digest or record.get("design_sha256") != digest
+                    or record["manifest_sha256"] != plan["manifest_sha256"]):
+                raise DomainError("Frozen design differs from execution plan.", "direct_state_invalid")
+            if support_files:
+                graph = Design(netlist_text, support_files, strict=False)
+                for path, unit in graph.units.items():
+                    bindings[path] = {
+                        "cell": unit.name,
+                        "children": {i["name"]: i["file"] for i in unit.instances if "file" in i},
+                        "instances": [i["name"] for i in unit.instances],
+                        "nets": sorted(set(unit.ports).union(*(i["nodes"] for i in unit.instances))),
+                    }
         return {
-            "run": record,
+            "run": record, "design_sha256": digest, "bindings": bindings,
             "netlist_text": netlist_text,
             "support_files": support_files,
             "include_dirs": list(manifest.get("include_dirs") or []),
@@ -716,7 +736,13 @@ class DirectExecutionManager:
         batch_id: str | None = None,
     ) -> dict:
         """Freeze a direct execution plan locally; never launches a remote job."""
+        from spiceowl.rnl_design import Design
         run_id = _validate_run_id(run_key)
+        if not isinstance(netlist_text, str) or (support_files is not None and not isinstance(support_files, dict)):
+            raise DomainError("Expected netlist and support mapping.", "invalid_direct_plan")
+        design = Design(netlist_text, support_files, allow_remote=bool(include_dirs))
+        if simulator == "ngspice":
+            design.rebase_spice_includes()
         resolved_root_id = _validate_run_id(root_run_id) if root_run_id is not None else run_id
         resolved_parent_id = _validate_run_id(parent_run_id) if parent_run_id is not None else None
         if type(attempt_number) is not int or not 1 <= attempt_number <= 16:
@@ -771,11 +797,12 @@ class DirectExecutionManager:
         plan = transport.prepare(
             profile,
             run_id,
-            netlist_text,
+            design.projected[design.entry],
             backend=backend,
             simulator=simulator,
             expected_version=resolved_version,
-            support_files=support_files,
+            support_files=design.support(projected=True),
+            design_sha256=design.digest,
             limits=validated_limits,
             scheduler=scheduler,
             output_format=output_format,
@@ -802,6 +829,10 @@ class DirectExecutionManager:
             run_dir.mkdir(parents=True, exist_ok=False, mode=0o700)
             (run_dir / "receipts").mkdir(mode=0o700)
             _atomic_write(run_dir / "plan.json", plan)
+            _atomic_write(run_dir / "design.json", {
+                "manifest": design.manifest(),
+                "originals": {p: t for p, t in design.sources.items() if design.projected.get(p, t) != t},
+            })
             if placement is not None:
                 _atomic_write(run_dir / "placement.json", placement)
 
@@ -822,6 +853,7 @@ class DirectExecutionManager:
                 "output_format": output_format,
                 "host_id": selected_host_id,
                 "source_commit": source_commit,
+                "design_sha256": design.digest,
                 "execution_site_sha256": plan["manifest_sha256"],
                 "manifest_sha256": plan["manifest_sha256"],
                 "expected_version": resolved_version,
@@ -874,6 +906,11 @@ class DirectExecutionManager:
     def _load_plan(self, run_id: str) -> dict:
         plan = _read_json(self.path(run_id) / "plan.json")
         transport._validate(plan)
+        if plan["manifest"].get("design_sha256"):
+            record = self.read(run_id)
+            if (record.get("manifest_sha256") != plan["manifest_sha256"]
+                    or record.get("design_sha256") != plan["manifest"]["design_sha256"]):
+                raise DomainError("Frozen plan differs from the prepared run.", "direct_state_invalid")
         return plan
 
     def _apply_observation(self, record: dict, receipt: dict, *, connected: bool, blocked: bool = False) -> dict:
@@ -1907,12 +1944,9 @@ class DirectExecutionManager:
         if decision["result"] == "allow":
             parent_plan = self._load_plan(run_id)
             parent_manifest = parent_plan["manifest"]
-            netlist_text = base64.b64decode(parent_plan["files"]["input.scs"], validate=True).decode("utf-8")
-            support_files = {
-                name: base64.b64decode(raw_b64, validate=True)
-                for name, raw_b64 in parent_plan["files"].items()
-                if name not in {"input.scs", "wrapper.py"}
-            }
+            inputs = self.read_inputs(run_id)
+            netlist_text = inputs["netlist_text"]
+            support_files = inputs["support_files"]
             next_attempt = len(lineage_runs) + 1
             retry_idx = next_attempt - 1
             child_run_id = f"{root_id}-r{retry_idx}"

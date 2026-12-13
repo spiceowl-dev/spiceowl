@@ -13,7 +13,7 @@ description: Design and verify an analog circuit in AInalog, from lightweight se
 
 - 新建项目用 `new_project`，以无布局走线的仿真网表迭代。可以在注释里用 `@TEXT` 注明职责、`@AS` 标识差分对与电流镜，无需逐轮绘图。已有电路保留人工坐标与走线，勿为简化上下文删除源记录。
 - 只在第一次需要核实写法且当前上下文没有参考时调用 `spiceowl_direct_read(operation="skill", arguments={"name":"rnl-syntax"})`。同一会话复用，不随每次编辑、仿真或交付重读。
-- 读取原文用 `read_source`，依赖清单传 `{"view":"manifest"}`。按 `next_offset` 和 `sha256` 续读。改变量用 `edit_design_vars` 并核对命中项，改拓扑用 `load_rnl` 的 `netlist_edits`。修正语法错误。草稿无位置的提示不阻止电气迭代。
+- 读取原文用 `read_source`，依赖清单传 `{"view":"manifest"}`。每个文件只定义一个 Cell，父层用相对路径 include。按 `file`、`cell` 或 `instance_path` 读原文，修改时传同一目标和原文的 `sha256`、`design_sha256`。按 `next_offset` 和 `sha256` 续读。改变量用 `edit_design_vars` 并核对命中项，改拓扑用 `load_rnl` 的 `netlist_edits`。修正语法错误。草稿无位置的提示不阻止电气迭代。
 - **交付电路前**，在最终电气版本上补全每层符号、坐标、朝向及走线。用 `load_rnl` 同步，检查 `check_delivery`、实际导出文件和画布。要求版本匹配、无编译错误、无遗漏实例、走线完整，检查镜像对称、标签遮挡及端序。保留电气行。没有画布或验证不全时如实标注，不能把自动预览或纯网表当作已验收的电路图。
 
 ## Step 3：按规范配置测试台并一键提交仿真

@@ -692,6 +692,7 @@ document.addEventListener('submit', async event => {
       batch_id: batchDraft.batch_id.trim(),
       kind: batchDraft.kind,
       netlist_template: tpl,
+      support_files: {...simSourceState.supportFiles},
       process_corners: parseStrs(batchDraft.corners),
       voltages: parseNums(batchDraft.voltages),
       temperatures: parseNums(batchDraft.temps),

@@ -1363,8 +1363,16 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 if self.command == "POST":
                     from spiceowl.onboarding.ssh_import import validate_circuitgit_entry
                     entry = validate_circuitgit_entry(self.body(max_bytes=2 * 1024 * 1024 + 65536))
-                    circuitgit_entry_box["entry"] = entry
-                    _sync_workspace_source(entry, source_origin="circuitgit")
+                    from spiceowl.rnl_design import DESIGN_LOCK, Design, design_sha
+                    design = Design(entry["netlist_text"], entry["support_files"], strict=False)
+                    entry["design_sha256"] = design.digest
+                    with DESIGN_LOCK:
+                        expected = entry.pop("base_design_sha256", None)
+                        if expected and expected != design_sha(workspace_source_box.get("netlist_text", ""),
+                                                               workspace_source_box.get("support_files")):
+                            raise DomainError("Design changed. Refresh the workspace.", "source_changed")
+                        circuitgit_entry_box["entry"] = entry
+                        _sync_workspace_source(entry, source_origin="circuitgit")
                     return self.reply({"active": True, "entry": entry})
                 if self.command == "DELETE":
                     circuitgit_entry_box["entry"] = None
@@ -1494,6 +1502,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     tb_cell=str(req.get("tb_cell") or ""),
                     tb_file=str(req.get("tb_file") or ""),
                     tb_netlist=str(req.get("tb_netlist") or ""),
+                    support_files=req.get("support_files"),
                     simulator=str(req.get("simulator") or "spectre"),
                     host_id=str(req.get("host_id") or ""),
                     analyses=req.get("analyses") if isinstance(req.get("analyses"), list) else None,
@@ -1649,7 +1658,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
             if path == "/api/direct/batches/prepare" and self.command == "POST":
                 req = self.body(max_bytes=1024 * 1024 + 65536)
                 allowed = {
-                    "batch_id", "netlist_template", "kind", "title",
+                    "batch_id", "netlist_template", "support_files", "kind", "title",
                     "process_corners", "voltages", "temperatures", "voltage_param",
                     "mc_samples", "mc_base_seed", "mc_variation", "mc_seeds",
                     "specs", "max_concurrency", "host_id", "host_ids",
@@ -1679,6 +1688,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 created = batch_manager.prepare(
                     batch_id=req["batch_id"],
                     netlist_template=req["netlist_template"],
+                    support_files=req.get("support_files"),
                     kind=req.get("kind", "pvt"),
                     title=req.get("title"),
                     process_corners=req.get("process_corners"),

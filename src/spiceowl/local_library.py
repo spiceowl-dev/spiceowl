@@ -13,7 +13,7 @@ from spiceowl._platform import default_state_dir, windows_no_window_kwargs
 from spiceowl.local_library_deps import (
     DELETE_SCOPES,
     collect_view_removable_paths,
-    find_dependents,
+    find_dependents, clone_text, plan_import, resolve_design, save_design,
 )
 from spiceowl.local_library_templates import (
     CATALOG_SCHEMA,
@@ -183,6 +183,7 @@ class LocalLibraryWorkflow:
                     manifests[lid] = manifest
             except LocalLibraryError:
                 continue
+        require(len(manifests) == len(catalog['libraries']), 'Incomplete library index', 'conflict', 409)
         return catalog, manifests
 
     def _remove_repo_files(self, rel_files: list[str], *, stop_dir: str, prune_dir: str | None = None) -> None:
@@ -259,7 +260,7 @@ class LocalLibraryWorkflow:
             affected_cells = 1
 
         deps = find_dependents(
-            catalog, manifests, lambda p: self._blob(commit, p),
+            catalog, manifests, self._file,
             scope=scope, library_id=lid, cell_id=cid, view_id=vid,
             cell_dir=cell_dir, files_to_delete=files_to_delete,
             target_view_kind=(view.get("kind") if isinstance(view, dict) else None),
@@ -361,7 +362,7 @@ class LocalLibraryWorkflow:
             head = self._head()
             _, _, _, _, cell = self._resolve_cell(head, lid, cid)
             require(rel in self._cell_paths(cell), "File is not in this cell's committed inventory", "out_of_scope", 403)
-            raw = self._file(rel) or self._blob(head, rel)
+            raw = self._file(rel)
             require(raw is not None, "Source file is missing", "not_found", 404)
             try:
                 content = raw.decode("utf-8")
@@ -417,6 +418,9 @@ class LocalLibraryWorkflow:
             return self.branches()
         if operation == "describe":
             return self.describe(payload.get("library_id"), payload.get("cell_id"))
+        if operation == "read_design":
+            with self._lock:
+                return resolve_design(self, payload)
         if operation == "read_file":
             return self.read_file(payload.get("library_id"), payload.get("cell_id"), payload.get("path"))
         if operation == "delete_preview":
@@ -476,21 +480,33 @@ class LocalLibraryWorkflow:
         scs_text = default_cell_netlist(cid) if content is None else content
         readme_text = f"# {cell_name}\n\n{description.strip() or 'Circuit cell created in ChipDock.'}\n" if readme is None else readme
         validate_text_content(scs_path, scs_text)
+        children, dependencies, attachments = [], {}, []
+        if args.get("support_files"):
+            scs_text, children, dependencies, attachments = plan_import(
+                self, head, manifest, cid, scs_path, scs_text, args["support_files"])
+        from spiceowl.rnl_design import scan
+        from spiceowl.domain.common import DomainError
+        try:
+            definition = scan(scs_path, scs_text)
+        except DomainError as exc:
+            raise LocalLibraryError("invalid_design", str(exc), 409) from exc
         validate_text_content(readme_path, readme_text)
 
-        schematic_view: dict = {"id": "schematic", "label": "Schematic", "kind": "rnl", "entry": scs_path, "files": [scs_path]}
-        if content is None:
-            schematic_view["level"] = safe_subckt_id(cid)
+        schematic_view: dict = {"id": "schematic", "label": "Schematic", "kind": "rnl", "entry": scs_path, "files": [scs_path, *attachments]}
+        if definition.name:
+            schematic_view["level"] = definition.name
         new_cell = {
             "id": cid, "name": cell_name, "description": description.strip(), "directory": directory,
             "kind": kind, "readme": readme_path, "project_id": None, "requires_external_models": req_ext,
             "views": [schematic_view, {"id": "docs", "label": "Documentation", "kind": "markdown", "entry": readme_path, "files": [readme_path]}],
         }
-        updated_manifest = {**manifest, "cells": [*manifest["cells"], new_cell]}
+        updated_manifest = {**manifest, "cells": [*manifest["cells"], new_cell, *children]}
         self._write_repo_file(manifest_path, json.dumps(updated_manifest, indent=2, ensure_ascii=False) + "\n")
         self._write_repo_file(scs_path, scs_text)
         self._write_repo_file(readme_path, readme_text)
-        files = [manifest_path, scs_path, readme_path]
+        for path, body in dependencies.items():
+            self._write_repo_file(path, body)
+        files = [manifest_path, scs_path, readme_path, *dependencies]
         new_head = self._commit_files(files, f"Create cell {lid}/{cid}", head)
         return {"schema": SCHEMA, "state": "complete", "status": "complete", "operation": "create_cell", "library_id": lid, "cell_id": cid, "directory": directory, "entry": scs_path, "base_commit": head, "commit": new_head, "files": files}
 
@@ -517,7 +533,7 @@ class LocalLibraryWorkflow:
             require(self._blob(head, new_path) is None and self._file(new_path) is None, f"Target file already exists: {new_path}", "conflict", 409)
             raw = self._blob(head, old_path)
             require(raw is not None, f"Source cell file missing at HEAD: {old_path}", "not_found", 404)
-            text = raw.decode("utf-8")
+            text = clone_text(raw.decode("utf-8"), old_path, new_path, src_dir, dst_dir, src_cid, dst_cid)
             validate_text_content(new_path, text)
             self._write_repo_file(new_path, text)
             path_map[old_path] = new_path
@@ -532,8 +548,11 @@ class LocalLibraryWorkflow:
                 continue
             entry = path_map.get(view["entry"], view["entry"])
             cloned = {**view, "entry": entry if entry in mapped else mapped[0], "files": mapped}
+            if cloned.get("level") == safe_subckt_id(src_cid):
+                cloned["level"] = safe_subckt_id(dst_cid)
             if isinstance(cloned.get("aliases"), dict):
-                cloned["aliases"] = {k: path_map.get(v, v) for k, v in cloned["aliases"].items()}
+                cloned["aliases"] = {(dst_dir + k[len(src_dir):] if k.startswith(src_dir + "/") else k):
+                                     path_map.get(v, v) for k, v in cloned["aliases"].items()}
             new_views.append(cloned)
 
         raw_name, raw_desc = args.get("name"), args.get("description")
@@ -628,6 +647,7 @@ class LocalLibraryWorkflow:
         return {"schema": SCHEMA, "state": "complete", "status": "complete", "operation": "create_view", "library_id": lid, "cell_id": cid, "view_id": vid, "view_kind": resolved_kind, "view": new_view, "entry": entry_path, "base_commit": head, "commit": new_head, "files": files}
 
     def _finalize_delete(self, operation: str, head: str, plan: dict, manifest_rel: str, manifest_data: dict, stop_dir: str, prune_dir: str | None, msg: str, extra: dict) -> dict:
+        require(not plan["total_dependents"], plan["warning"], "referenced_object", 409)
         self._write_repo_file(manifest_rel, json.dumps(manifest_data, indent=2, ensure_ascii=False) + "\n")
         self._remove_repo_files(plan["files_to_delete"], stop_dir=stop_dir, prune_dir=prune_dir)
         commit_files = [manifest_rel, *plan["files_to_delete"]]
@@ -685,6 +705,7 @@ class LocalLibraryWorkflow:
                     raise LocalLibraryError("conflict", "Idempotency key already used with different library arguments", 409)
                 return saved["response"]
             handlers = {
+                "save_design": lambda payload: save_design(self, payload),
                 "create_library": self._create_library_impl,
                 "create_cell": self._create_cell_impl,
                 "clone_cell": self._clone_cell_impl,

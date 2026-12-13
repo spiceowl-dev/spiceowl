@@ -569,6 +569,7 @@ class DirectBatchManager:
         *,
         batch_id: str,
         netlist_template: str,
+        support_files: dict[str, str] | None = None,
         kind: str = "pvt",
         title: str | None = None,
         process_corners: list[str] | None = None,
@@ -625,7 +626,10 @@ class DirectBatchManager:
         resolved_view = (view_name or "").strip()[:120] or hints.get("view_name")
         resolved_title = (title or batch_id).strip()[:160]
 
-        template_sha = hashlib.sha256(netlist_template.encode("utf-8")).hexdigest()
+        from spiceowl.rnl_design import Design
+        template = Design(netlist_template, support_files, allow_remote=bool(include_dirs))
+        support_files = template.support()
+        template_sha = template.digest
         prepared_cases: list[dict] = []
         for case in cases:
             case_netlist = render_case_netlist(netlist_template, case, simulator=simulator)
@@ -635,6 +639,7 @@ class DirectBatchManager:
             child = self.direct.prepare(
                 run_key=run_key,
                 netlist_text=case_netlist,
+                support_files=support_files.copy(),
                 host_id=host_id,
                 host_ids=host_ids,
                 backend=backend,
@@ -661,6 +666,7 @@ class DirectBatchManager:
                 "host_id": child["host_id"],
                 "netlist_sha256": hashlib.sha256(case_netlist.encode("utf-8")).hexdigest(),
                 "manifest_sha256": child["manifest_sha256"],
+                "design_sha256": child.get("design_sha256"),
                 "batch_cancelled": False,
                 "metrics": {},
                 "spec_status": "not_evaluated",

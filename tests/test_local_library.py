@@ -143,6 +143,18 @@ class LocalLibraryUnitTests(unittest.TestCase):
             self.wf.read("read_file", {"library_id": "analog", "cell_id": "ota_core", "path": "../outside.scs"})
         self.assertEqual(path_ctx.exception.status, 400)
 
+        # Imported parents share the same child Cell, even across separate saves.
+        head = clone_res["commit"]
+        for parent in ("tb_a", "tb_b"):
+            head = self.wf.execute("create_cell", {
+                "library_id": "analog", "cell_id": parent, "base_commit": head,
+                "content": 'include "cells/Amp.scs"\nX1 (a b) Amp\n',
+                "support_files": {"cells/Amp.scs": "subckt Amp p n\nR1 (p n) resistor r=1k\nends Amp\n"}
+            }, "import-cell-" + parent)["commit"]
+            tree = self.wf.read("read_design", {"library_id":"analog", "cell_id":parent})
+            self.assertIn("lib/analog/Amp/schematic/Amp.scs", tree["sources"])
+            self.assertEqual(len(tree["sources"]), 2)
+
     def test_manager_auto_initializes_managed_workspace_and_binds_explicit_repo(self):
         mgr = LocalLibraryManager(self.data_dir)
         info = mgr.get_workspace_info()
@@ -188,7 +200,7 @@ class LocalLibraryUnitTests(unittest.TestCase):
         # Create analog/amp_top referencing sub_ota via include + subckt instance
         amp_scs = (
             "simulator lang=spectre\n"
-            'include "../sub_ota/schematic/sub_ota.scs"\n'
+            'include "../../sub_ota/schematic/sub_ota.scs"\n'
             "subckt amp_top IN OUT VDD VSS\n"
             "    X0 (IN OUT VDD VSS) sub_ota\n"
             "ends amp_top\n"
@@ -221,7 +233,21 @@ class LocalLibraryUnitTests(unittest.TestCase):
         self.assertIn("subckt_instance", dep_by_id[("analog", "amp_top")]["reasons"])
         self.assertIn(("top_lib", "chip_tb"), dep_by_id)
         self.assertIn("manifest_file", dep_by_id[("top_lib", "chip_tb")]["reasons"])
-        self.assertIn("Virtuoso", prev_cell["warning"])
+        self.assertIn("引用", prev_cell["warning"])
+        design = self.wf.read("read_design", {"library_id":"analog", "cell_id":"amp_top"})
+        self.assertIn(shared_scs, design["sources"])
+        self.assertEqual(design["owners"][shared_scs], ("analog", "sub_ota"))
+        original = design["sources"][shared_scs]
+        save = {"library_id":"analog", "cell_id":"amp_top", "branch":design["branch"], "base_commit":h,
+                "design_sha256":design["manifest"]["design_sha256"],
+                "changes":{shared_scs:original.replace("r=1k","r=2k")},
+                "hashes":{shared_scs:design["manifest"]["files"][shared_scs]["sha256"]}}
+        saved = self.wf.execute("save_design", save, "edit-shared")
+        self.assertEqual(saved["files"], [shared_scs])
+        self.assertNotEqual(saved["manifest"]["design_sha256"], design["manifest"]["design_sha256"])
+        with self.assertRaises(LocalLibraryError):
+            self.wf.execute("save_design", save, "edit-stale")
+        (self.repo_dir/shared_scs).write_bytes(original.encode())
 
         # Preview delete on analog library -> detects top_lib/chip_tb
         prev_lib = self.wf.read("delete_preview", {"scope": "library", "library_id": "analog"})
@@ -265,19 +291,22 @@ class LocalLibraryUnitTests(unittest.TestCase):
         untracked_in_cell = self.repo_dir / "lib" / "analog" / "sub_ota" / "local_scratch.txt"
         untracked_in_cell.write_text("keep untracked\n", encoding="utf-8")
 
-        # Delete sub_ota DESPITE dependents (Virtuoso warn-only policy); referencing cells stay untouched
-        amp_before = (self.repo_dir / "lib" / "analog" / "amp_top" / "schematic" / "amp_top.scs").read_text(encoding="utf-8")
+        with self.assertRaises(LocalLibraryError) as blocked:
+            self.wf.execute("delete_cell", {"library_id":"analog","cell_id":"sub_ota","base_commit":h}, "del-blocked")
+        self.assertEqual(blocked.exception.status, 409)
+        self.assertTrue((self.repo_dir / shared_scs).exists())
+        for lib, cell in (("analog","amp_top"), ("top_lib","chip_tb")):
+            h = self.wf.execute("delete_cell", {"library_id":lib,"cell_id":cell,"base_commit":h}, "unlink-"+cell)["commit"]
         res_del_cell = self.wf.execute(
             "delete_cell",
             {"library_id": "analog", "cell_id": "sub_ota", "base_commit": h},
             "del-exec-cell",
         )
         self.assertEqual(res_del_cell["state"], "complete")
-        self.assertGreaterEqual(res_del_cell["total_dependents"], 2)
+        self.assertEqual(res_del_cell["total_dependents"], 0)
         self.assertFalse((self.repo_dir / shared_scs).exists())
         self.assertTrue(unrelated_notes.is_file())
         self.assertTrue(untracked_in_cell.is_file())
-        self.assertEqual((self.repo_dir / "lib" / "analog" / "amp_top" / "schematic" / "amp_top.scs").read_text(encoding="utf-8"), amp_before)
         # Idempotent replay returns saved receipt instead of 404
         self.assertEqual(
             self.wf.execute("delete_cell", {"library_id": "analog", "cell_id": "sub_ota", "base_commit": h}, "del-exec-cell"),

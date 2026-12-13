@@ -9,6 +9,8 @@ WORKFLOW = (
     "Use chipdock_workbench read_state for the current circuit and read_source for exact text. "
     "Always supply arguments ({} for no inputs). For operation details call chipdock_workbench"
     "(operation='help', arguments={'name':'waveform_query'}). "
+    "Keep one Cell per file with direct includes. Use read_source view=summary to descend by instance_path. "
+    "For edits pass the target and both sha256 and design_sha256 returned by read_source. "
     "For new iterations use simulator-ready SPICE/Spectre without placement or wiring. "
     "Optionally mark intent in RNL comments (@AS roles, @TEXT labels). Preserve existing authored geometry. "
     "Before handing off a circuit, expand plain or semantic drafts into saved RNL with placement AND wires, "
@@ -41,9 +43,9 @@ COMMON = (
 )
 
 # These signatures are deliberately returned one operation at a time. Brackets denote optional inputs.
-SOURCE = ("[file: exact support name, or omit for main], [view: raw|manifest|maestro], "
+SOURCE = ("[file: exact path | cell: definition | instance_path: X1.X2], [view: raw|summary|manifest|maestro], "
           "[offset: character index=0], [limit: 1..16384], [find: literal], [sha256: expected file hash] "
-          "→ text, sha256, next_offset. Pass sha256 on subsequent pages.")
+          "→ text, sha256, design_sha256, next_offset. Pass sha256 on subsequent pages.")
 SUBMIT = ("host_id or host_ids[], [netlist_text, support_files: {name:text}, simulator, backend, run_key, "
           "cpus, memory_gib, wall_seconds, output_format, project_name, library_name, cell_name, "
           "netlist_edits: [{find,replace}], append_netlist]. Omit netlist_text to reuse active text and "
@@ -57,9 +59,9 @@ HELP = {
     "read_source": SOURCE,
     "check_delivery": "{} → source_sha256, checks, issues. Verify saved source, not just solver preview.",
     "new_project": "[project_name, cell_name, file_name, simulator: spectre|ngspice, netlist_text or template: blank|rc|inverter|diffpair, support_files, auto_layout=false, wait_for_render] → replaces active draft",
-    "load_rnl": "[netlist_text or netlist_edits: [{find,replace,replace_all?}], append_netlist, support_files, clean, auto_layout=false, wait_for_render, wait_seconds] → ui_queued indicates dispatch only. render_ok requires matching compiled source. Inspect stats.",
+    "load_rnl": "For referenced designs pass file|cell|instance_path + sha256 + design_sha256 from read_source. [netlist_text or netlist_edits: [{find,replace,replace_all?}], append_netlist, support_files, clean, auto_layout=false, wait_for_render, wait_seconds] → ui_queued indicates dispatch only. render_ok requires matching compiled source. Inspect stats.",
     "switch_project": "project (see read_state.builtin_projects), library_id + cell_id, or use_cached_remote:true",
-    "edit_design_vars": "edits: [{name,value}] (1..32 strings; name can be INST.param) → matched changes. Check source_sha256 before simulation.",
+    "edit_design_vars": "For referenced designs pass file|cell|instance_path + sha256 + design_sha256 from read_source. edits: [{name,value}] (1..32 strings; name can be INST.param) → matched changes. Check source_sha256 before simulation.",
     "sync_to_sim": "{} → queues active schematic for simulation UI. Does not run.",
     "open_waveforms": "run_id or view_id for raw. For debug: mode=debug, run_id or runs[], dataset, signals[] or strips[], [title, markers, x_min, x_max]. Gallery: mode=gallery, views[]. See chipdock-live-waveform-story.",
     "set_dc_annotation": "enabled: bool or preset: off|nodes|compact|full, [run_id]",

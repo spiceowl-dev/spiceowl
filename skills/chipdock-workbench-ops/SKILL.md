@@ -10,7 +10,7 @@ description: Inspect or change the synced AInalog circuit, panels, variables and
 |目的|操作与 arguments 示例|
 |---|---|
 |核对工程和窗口|`read_state` 加 `{}`，查看摘要、当前哈希、诊断、窗口和可选项目|
-|查当前源码|`read_source` 加 `{}`。`{"view":"manifest"}` 列文件，`{"file":"models/a.va","find":"module"}` 定位，`{"view":"maestro"}` 读已同步配置。续页传上页的 sha256 和 next_offset 对应的 offset|
+|查当前源码|`read_source` 加 `{}`。`{"view":"manifest"}` 列依赖和父层，`{"view":"summary","instance_path":["XA","XC"]}` 查本层。按 `file`、`cell` 或 `instance_path` 读取原文，修改时带同一目标及原文的 `sha256`、`design_sha256`，`{"file":"models/a.va","find":"module"}` 定位，`{"view":"maestro"}` 读已同步配置。续页传上页的 sha256 和 next_offset 对应的 offset|
 |新建独立工程|`new_project` 加 `{"project_name":"demo","cell_name":"rc","template":"rc"}`，可用 netlist_text 代替模板|
 |切换项目|`switch_project` 加 `{"project":"5t-ota"}` 或 `{"library_id":"basics","cell_id":"five-t-ota"}`。打开远程设计用 spiceowl_library_browse 和 spiceowl_library_open|
 |改尺寸|`edit_design_vars` 加 `{"edits":[{"name":"W1","value":"16u"}]}`。检查 applied、changes 和 source_sha256，未命中时重新定位|

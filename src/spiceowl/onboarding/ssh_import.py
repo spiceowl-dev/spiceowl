@@ -36,7 +36,7 @@ CIRCUITGIT_ENTRY_SCHEMA = "spiceowl.circuitgit-entry.v1"
 MAX_BROWSE_ENTRIES = 200
 MAX_FILE_BYTES = 1024 * 1024
 MAX_TOTAL_IMPORT_BYTES = 1400 * 1024
-MAX_SUPPORT_FILES = 48
+MAX_SUPPORT_FILES = 64
 MAX_INCLUDE_DEPTH = 4
 SSH_TIMEOUT_SECONDS = 25
 SCHEMATIC_EXPORT_TIMEOUT_SECONDS = 90
@@ -2175,25 +2175,12 @@ def export_remote_schematic(
     oa_geom = data.get("oa_geometry")
     if preserve_rnl and isinstance(oa_geom, dict) and oa_geom.get("ok"):
         annotated, rnl_stats = inject_rnl_geometry(text, oa_geom)
-        if len(annotated.encode("utf-8")) <= MAX_FILE_BYTES:
-            text = annotated
-        else:
-            # Large hierarchical Virtuoso schematics can exceed 1 MiB when every child subcircuit's
-            # symbol graphics are embedded. Preserve exact top-level OA coordinates instead of dropping all.
-            top_name = str((oa_geom.get("top") or {}).get("cell") or "")
-            raw_cells = oa_geom.get("cells") or []
-            top_cells = [c for c in raw_cells if isinstance(c, dict) and c.get("cell") == top_name]
-            if not top_cells and raw_cells:
-                top_cells = [raw_cells[0]]
-            top_geom = {**oa_geom, "cells": top_cells}
-            top_annotated, top_stats = inject_rnl_geometry(text, top_geom)
-            if top_stats.get("applied") and len(top_annotated.encode("utf-8")) <= MAX_FILE_BYTES:
-                text = top_annotated
-                rnl_stats = {**top_stats, "partial_top_only": True}
-                warnings.append("Full hierarchical RNL exceeded 1 MiB; preserved exact top-level Virtuoso OA coordinates.")
-            else:
-                rnl_stats = {"applied": False, "reason": "exceeds_1mib_with_rnl", "cells": 0, "placed": 0, "wires": 0, "ports": 0, "labels": 0}
-                warnings.append("Exported schematic with RNL geometry exceeded 1 MiB limit; returned electrical netlist only.")
+        text = annotated
+    from spiceowl.rnl_design import split_export
+    text, support = split_export(text, support)
+    if (len(support) > MAX_SUPPORT_FILES or any(len(v.encode()) > MAX_FILE_BYTES for v in support.values())
+            or sum(len(v.encode()) for v in support.values()) + len(text.encode()) > MAX_TOTAL_IMPORT_BYTES):
+        raise DomainError("Hierarchical export exceeds import budget. No Cell was dropped.", "too_large")
     if len(text.encode("utf-8")) > MAX_FILE_BYTES:
         raise DomainError("Exported schematic netlist exceeds 1 MiB import limit.", "too_large")
     return {
@@ -2239,7 +2226,7 @@ def validate_circuitgit_entry(payload: object) -> dict[str, Any]:
         "schema", "source", "project_id", "project_name", "library_id", "library_name",
         "cell_id", "cell_name", "view_id", "entry_path", "file_name", "netlist_text",
         "support_files", "simulator", "source_commit", "ssh_target", "remote_path",
-        "remote_dir", "return_url", "maestro_config",
+        "remote_dir", "return_url", "maestro_config", "base_design_sha256",
     }
     extra = set(payload) - allowed
     if extra:
@@ -2304,6 +2291,7 @@ def validate_circuitgit_entry(payload: object) -> dict[str, Any]:
     return {
         "schema": CIRCUITGIT_ENTRY_SCHEMA,
         "source": "circuitgit",
+        "base_design_sha256": _opt_text(payload.get("base_design_sha256"), "base_design_sha256", 64),
         "project_id": _opt_text(payload.get("project_id"), "project_id", 180),
         "project_name": _opt_text(payload.get("project_name"), "project_name", 180),
         "library_id": _opt_text(payload.get("library_id"), "library_id", 180),

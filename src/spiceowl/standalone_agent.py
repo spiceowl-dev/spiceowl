@@ -9,6 +9,8 @@ import sys
 import time
 
 from spiceowl.domain.common import DomainError, utcnow
+from spiceowl.agent_source import active_design, selected_file, design_state
+from spiceowl.rnl_design import design_sha, DESIGN_LOCK
 from spiceowl.agent_source import bounded_read, delivery, read_source, render_outcome, sha
 from spiceowl.agent_reference import mcp_tools, operation_help
 from spiceowl.simulation_tools import SimulationToolDispatcher, _validate
@@ -423,7 +425,7 @@ def validate_chipdock_schematic_status(payload: object) -> dict:
         raise DomainError('ChipDock schematic status must be a JSON object.', 'invalid_tool_data')
     allowed = {
         'schema', 'status', 'revision', 'file_name', 'project_name', 'cell_name', 'origin',
-        'source_sha256', 'layout_mode', 'auto_layout_applied', 'auto_layout_error',
+        'source_sha256', 'design_sha256', 'layout_mode', 'auto_layout_applied', 'auto_layout_error',
         'stats', 'diagnostics', 'error_count', 'warning_count', 'design_variables', 'panels',
     }
     extra = set(payload) - allowed
@@ -548,6 +550,7 @@ def validate_chipdock_schematic_status(payload: object) -> dict:
         'cell_name': _str_opt(payload.get('cell_name'), 180),
         'origin': _str_opt(payload.get('origin'), 40),
         'source_sha256': sha or None,
+        'design_sha256': _str_opt(payload.get('design_sha256'), 64).lower() or sha or None,
         'layout_mode': layout_mode,
         'auto_layout_applied': bool(payload.get('auto_layout_applied')),
         'auto_layout_error': _str_opt(payload.get('auto_layout_error'), 1000),
@@ -825,6 +828,8 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
         def _active_cached_payload():
             entry = circuitgit_entry_box.get('entry') if isinstance(circuitgit_entry_box, dict) else None
             entry_dict = entry if isinstance(entry, dict) else {}
+            if source_box.get('netlist_text'):
+                entry_dict = {}
             text = source_box.get('netlist_text') or entry_dict.get('netlist_text') or ''
             if not isinstance(text, str) or not text.strip():
                 return None
@@ -841,7 +846,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 'lib_name': source_box.get('library_name') or entry_dict.get('library_name') or '',
                 'cell_name': source_box.get('cell_name') or entry_dict.get('cell_name') or '',
                 'view_name': source_box.get('view_name') or entry_dict.get('view_name') or 'schematic',
-                'support_files': dict(source_box.get('support_files') or entry_dict.get('support_files') or {}),
+                'support_files': dict(source_box.get('support_files', entry_dict.get('support_files')) or {}),
                 'ssh_target': source_box.get('ssh_target') or entry_dict.get('ssh_target') or source_box.get('host_id') or None,
                 'remote_path': source_box.get('remote_path') or entry_dict.get('remote_path') or None,
                 'from_schematic': bool(source_box.get('from_schematic') or entry_dict.get('from_schematic')),
@@ -852,7 +857,22 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 'warnings': list(source_box.get('warnings') or entry_dict.get('warnings') or []),
             }
 
-        def _commit_active_project(payload: dict, *, simulator: str | None = None, clear_first: bool = False):
+        expected_design = None
+
+        def _commit_active_project(payload, **kwargs):
+            design = active_design(payload)
+            payload['design_sha256'] = design.digest
+            with DESIGN_LOCK:
+                if expected_design:
+                    previous = _active_cached_payload()
+                    if not previous or active_design(previous).digest != expected_design:
+                        raise DomainError('Design changed. Refresh read_state.', 'source_changed')
+                    before = active_design(previous)
+                    changed = {p for p, body in before.sources.items() if design.sources.get(p) != body}
+                    before.check_interfaces(design, changed)
+                _store_project(payload, **kwargs)
+
+        def _store_project(payload: dict, *, simulator: str | None = None, clear_first: bool = False):
             if clear_first:
                 source_box.clear()
             source_box.update({
@@ -928,6 +948,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                     'bytes': len(cached['text'].encode('utf-8')),
                     'support_files': sorted(cached['support_files'].keys())[:32],
                     'source_sha256': sha(cached['text']),
+                    **design_state(cached),
                     'preview_format': 'electrical and semantic excerpt; read_source for raw RNL or dependencies',
                     'netlist_preview': _strip_rnl_preview(cached['text'], limit=4000),
                 } if cached else None,
@@ -1018,7 +1039,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 'iteration_draft': payload['iteration_draft'],
                 'auto_layout_expected': not rnl_applied and not payload['iteration_draft'],
                 'bytes': len(text.encode('utf-8')),
-                **render_outcome(payload['text'], receipt),
+                **render_outcome(payload['text'], receipt, payload.get('support_files')),
             }
             if receipt is not None:
                 result['render_receipt'] = receipt
@@ -1068,6 +1089,43 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 'attached_cached_rnl': 'import_rnl' in action_payload,
             }
 
+        requested_op = op
+        target_file = None
+        if op in ('load_rnl', 'edit_design_vars'):
+            current = _active_cached_payload()
+            params = dict(params)
+            expected_design = params.pop('design_sha256', None)
+            expected_file = params.pop('sha256', None)
+            selector = {k: params.pop(k) for k in ('file', 'cell', 'instance_path') if k in params}
+            if selector or expected_design or expected_file:
+                if not current:
+                    raise DomainError('No active design.', 'no_active_circuit')
+                design = active_design(current)
+                target_file = selected_file(design, selector)
+                if expected_design != design.digest or expected_file != sha(design.sources[target_file]):
+                    raise DomainError('Pass current design_sha256 and file sha256 from read_source.', 'source_changed')
+                if params.get('clean') or any(k in params for k in ('cell_name', 'file_name', 'project_name')):
+                    raise DomainError('Targeted edits cannot switch project.', 'invalid_tool_arguments')
+                if op == 'edit_design_vars':
+                    matches = []
+                    edits = params.get('edits') or []
+                    if not isinstance(edits, list) or not 1 <= len(edits) <= 32 or any(
+                        not isinstance(e, dict) or not e.get('name') or not str(e.get('value', '')).strip()
+                        or any(c.isspace() for c in str(e['value'])) for e in edits
+                    ):
+                        raise DomainError('Expected 1..32 variable edits.', 'invalid_tool_arguments')
+                    changed = _apply_design_var_edits_to_text(design.sources[target_file], edits, matches)
+                    if len(matches) != len(edits):
+                        return {'applied': False, 'message': 'Variable missing. No changes applied.'}
+                    params = {'netlist_text': changed}
+                    op = 'load_rnl'
+            elif current and not params.get('clean') and current.get('support_files'):
+                design = active_design(current)
+                if len(design.units) > 1 and not any(
+                    params.get(k) and params[k] != current.get(k) for k in ('project_name', 'cell_name', 'file_name')
+                ):
+                    raise DomainError('Multi-file edits require design_sha256 and sha256 from read_source.', 'source_changed')
+
         if op == 'load_rnl':
             allowed = {
                 'netlist_text', 'netlist_edits', 'append_netlist', 'file_name',
@@ -1096,7 +1154,8 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             fresh_target = bool(params.get('clean')) or (has_new_text and not has_incremental_edit and (not cached or target_changed))
             base_cache = {} if fresh_target else cached
 
-            base_text = params['netlist_text'] if has_new_text else cached.get('text')
+            base_text = params['netlist_text'] if has_new_text else (
+                design.sources[target_file] if target_file else cached.get('text'))
             if not isinstance(base_text, str) or not base_text.strip():
                 raise DomainError('load_rnl requires netlist_text (or an already opened schematic/netlist in workspace).', 'invalid_tool_arguments')
             text = base_text
@@ -1110,6 +1169,11 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             lib_name = str(params.get('library_name') or base_cache.get('lib_name') or '').strip()
             view_name = str(params.get('view_name') or base_cache.get('view_name') or 'schematic').strip()
             support_files = dict(params['support_files']) if isinstance(params.get('support_files'), dict) else dict(base_cache.get('support_files') or {})
+            if target_file:
+                file_name = cached['file_name']
+                if target_file != file_name:
+                    support_files[target_file] = text
+                    text = cached['text']
             ssh_target = params.get('ssh_target') if 'ssh_target' in params else base_cache.get('ssh_target')
             remote_path = params.get('remote_path') if 'remote_path' in params else base_cache.get('remote_path')
             if 'rnl_applied' in params:
@@ -1147,6 +1211,8 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             if not isinstance(params.get('auto_layout', False), bool):
                 raise DomainError('auto_layout must be a boolean.', 'invalid_tool_arguments')
             payload['iteration_draft'] = not rnl_applied and not params.get('auto_layout', False)
+            if target_file:
+                payload['edited_file'] = target_file
             _commit_active_project(payload, clear_first=fresh_target)
             before_seq, client_seen = _snapshot_status_seq()
             revision = ui_patch_sink('chipdock_action', {
@@ -1164,16 +1230,19 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 'applied': True,
                 'ui_queued': revision is not None,
                 'revision': revision,
-                'operation': 'load_rnl',
+                'operation': requested_op,
+                **({'changes': matches, 'edits': edits} if requested_op == 'edit_design_vars' else {}),
                 'project_name': project_name,
                 'cell_name': payload['cell_name'],
                 'file_name': file_name,
                 'rnl_applied': rnl_applied,
                 'fresh_project': fresh_target,
+                'edited_file': target_file or file_name,
+                'file_sha256': sha(support_files.get(target_file, text)),
                 'iteration_draft': payload['iteration_draft'],
                 'auto_layout_expected': not rnl_applied and not payload['iteration_draft'],
                 'bytes': len(text.encode('utf-8')),
-                **render_outcome(payload['text'], receipt),
+                **render_outcome(payload['text'], receipt, payload.get('support_files')),
             }
             if receipt is not None:
                 result['render_receipt'] = receipt
@@ -1224,7 +1293,11 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
         if op == 'sync_to_sim':
             if params:
                 raise DomainError('sync_to_sim takes empty arguments.', 'invalid_tool_arguments')
-            revision = ui_patch_sink('chipdock_action', {'operation': 'sync_to_sim'}) if callable(ui_patch_sink) else None
+            current = _active_cached_payload()
+            if not current:
+                raise DomainError('Open a circuit before simulation.', 'no_active_circuit')
+            graph = active_design(current, strict=True)
+            revision = ui_patch_sink('chipdock_action', {'operation': 'sync_to_sim', 'design_sha256': graph.digest}) if callable(ui_patch_sink) else None
             return {'applied': True, 'synced_to_ui': revision is not None, 'revision': revision, 'operation': 'sync_to_sim'}
 
         if op == 'open_waveforms':
@@ -1574,7 +1647,8 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             if not pr_text.strip():
                 raise DomainError('submit_pr requires netlist_text or an active schematic/netlist synced to the workspace.', 'invalid_tool_arguments')
             pr_file = str(params.get('file_name') or cached.get('file_name') or f'{cell_key}.scs').strip()
-            pr_support = dict(params['support_files']) if isinstance(params.get('support_files'), dict) else dict(cached.get('support_files') or {})
+            pr_support = dict(params['support_files']) if isinstance(params.get('support_files'), dict) else (
+                dict(cached.get('support_files') or {}) if pr_text == cached.get('text') else {})
             raw_labels = params.get('labels')
             labels_list = [str(x).strip() for x in raw_labels if str(x).strip()][:8] if isinstance(raw_labels, list) else []
             pr_metrics = params.get('metrics') if isinstance(params.get('metrics'), dict) else {}
@@ -1698,7 +1772,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 'restored_version': restored['version'],
                 'restored_rev_id': restored['rev_id'],
                 'rollback_revision': rb['rollback_revision'],
-                **render_outcome(payload['text'], receipt),
+                **render_outcome(payload['text'], receipt, payload.get('support_files')),
             }
             if receipt is not None:
                 res['render_receipt'] = receipt
@@ -1706,7 +1780,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
 
         if op == 'save_tb_ci':
             allowed = {
-                'name', 'enabled', 'tb_cell', 'tb_file', 'tb_netlist', 'tb_netlist_text',
+                'name', 'enabled', 'tb_cell', 'tb_file', 'tb_netlist', 'tb_netlist_text', 'support_files',
                 'simulator', 'host_id', 'analyses', 'corners', 'specs',
                 'library_id', 'library_name', 'lib_name', 'lib_key', 'project_name',
                 'cell_id', 'cell_name', 'cell_key',
@@ -1724,6 +1798,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 tb_cell=str(params.get('tb_cell') or cell_label).strip(),
                 tb_file=str(params.get('tb_file') or cached.get('file_name') or f'{cell_key}.scs').strip(),
                 tb_netlist=tb_text,
+                support_files=params.get('support_files', cached.get('support_files') if tb_text == cached.get('text') else {}),
                 simulator=str(params.get('simulator') or 'spectre').strip().lower(),
                 host_id=str(params.get('host_id') or '').strip(),
                 analyses=params.get('analyses') if isinstance(params.get('analyses'), list) else None,
@@ -1746,7 +1821,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 'operation': 'save_tb_ci',
                 'lib_key': lib_key,
                 'cell_key': cell_key,
-                'ci_suite': {k: v for k, v in out['ci_suite'].items() if k != 'tb_netlist'},
+                'ci_suite': {k: v for k, v in out['ci_suite'].items() if k not in ('tb_netlist', 'support_files')},
             }
 
         if op == 'run_tb_ci':
@@ -2021,6 +2096,11 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             from datetime import datetime, timezone
 
             prep_params = dict(params)
+            expected = prep_params.pop('design_sha256', None)
+            with DESIGN_LOCK:
+                frozen = dict(source_box)
+            if expected and expected != design_sha(frozen.get('netlist_text', ''), frozen.get('support_files')):
+                raise DomainError('Design changed before prepare.', 'source_changed')
             recheck_resources = False
             if allow_recheck and 'recheck_resources' in prep_params:
                 raw_recheck = prep_params.pop('recheck_resources')
@@ -2057,13 +2137,13 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             append_netlist = prep_params.pop('append_netlist', None)
 
             # Reuse active netlist & support files opened via spiceowl_library_open / workbench if omitted
-            if not prep_params.get('netlist_text') and source_box.get('netlist_text'):
-                prep_params['netlist_text'] = source_box['netlist_text']
-                if not prep_params.get('support_files') and source_box.get('support_files'):
-                    prep_params['support_files'] = dict(source_box['support_files'])
+            if 'netlist_text' not in prep_params and frozen.get('netlist_text'):
+                prep_params['netlist_text'] = frozen['netlist_text']
+                if 'support_files' not in prep_params and frozen.get('support_files'):
+                    prep_params['support_files'] = dict(frozen['support_files'])
                 for mk in ('project_name', 'library_name', 'cell_name', 'view_name', 'source_origin'):
-                    if not prep_params.get(mk) and source_box.get(mk):
-                        prep_params[mk] = source_box[mk]
+                    if not prep_params.get(mk) and frozen.get(mk):
+                        prep_params[mk] = frozen[mk]
 
             if not isinstance(prep_params.get('netlist_text'), str) or not prep_params['netlist_text'].strip():
                 raise DomainError(
@@ -2410,6 +2490,11 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                         needs_human_review=bool(params.get('needs_human_review', False)),
                     )
                 if op == 'batch_prepare':
+                    params = dict(params)
+                    with DESIGN_LOCK:
+                        if 'netlist_template' not in params:
+                            params['netlist_template'] = source_box.get('netlist_text', '')
+                            params.setdefault('support_files', dict(source_box.get('support_files') or {}))
                     return batch_manager.prepare(**params)
                 if op == 'batch_dispatch':
                     return batch_manager.dispatch_next(

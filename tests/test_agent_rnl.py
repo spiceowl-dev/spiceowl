@@ -108,6 +108,30 @@ class AgentRnlTests(unittest.TestCase):
             self.op('read_source', sha256=first['sha256'])
         self.assertTrue(self.op('load_rnl', auto_layout=True, netlist_text=DRAFT)['auto_layout_expected'])
 
+    def test_shared_cell_edit_by_instance_is_atomic_and_invalidates_old_receipt(self):
+        root = 'include "A.scs"\ninclude "B.scs"\nX1 (a b) A\nX2 (a b) B\n'
+        children = {n+'.scs': f'include "C.scs"\nsubckt {n} p n\nXC (p n) C\nends {n}\n' for n in 'AB'}
+        children['C.scs'] = 'subckt C p n\nR1 (p n) resistor r=1k\nends C\n'
+        self.op('new_project', netlist_text=root, support_files=children)
+        info = self.op('read_source', instance_path='X1.XC')
+        self.assertEqual(info['file'], 'C.scs')
+        old = self.op('read_state')['active_circuit']
+        self.assertNotIn('R1', old['netlist_preview'])
+        self.assertEqual(len(old['instances']), 2)
+        self.canvas['status'] = {'status':'ready', 'source_sha256':sha(root), 'design_sha256':old['design_sha256']}
+        args = dict(cell='C', sha256=info['sha256'], design_sha256=info['design_sha256'],
+                    netlist_edits=[{'find':'1k','replace':'2k'}], wait_for_render=False)
+        with self.assertRaises(DomainError):
+            self.op('load_rnl', **{**args, 'netlist_edits':[{'find':'C p n','replace':'C n p'}]})
+        result = self.op('load_rnl', **args)
+        self.assertNotEqual(result['design_sha256'], old['design_sha256'])
+        self.assertFalse(self.op('check_delivery')['checks']['matching_design'])
+        self.assertIn('2k', self.op('read_source', instance_path=['X2','XC'])['text'])
+        self.assertEqual(self.op('read_source')['text'], root)
+        with self.assertRaises(DomainError):
+            self.op('load_rnl', **args)
+        self.assertEqual(self.op('read_source', cell='C')['sha256'], result['file_sha256'])
+
     def test_delivery_needs_saved_geometry_and_matching_receipt(self):
         self.op('new_project', netlist_text=DRAFT)
         self.assertIn('wiring_in_file', self.op('check_delivery')['issues'])
