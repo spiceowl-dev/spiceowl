@@ -3,7 +3,7 @@
 Preserves 100% backward compatibility with all existing `/api/codex/*` routes,
 tests, and CircuitGit embedded mode while allowing the user to seamlessly pick
 any ACP-compatible Agent (Gemini / Antigravity, Claude Code ACP, OpenCode,
-Kimi CLI, Qwen Code, Goose, or custom ACP command) from the same Web UI.
+Kimi CLI, ZCode, Qwen Code, Goose, or custom ACP command) from the same Web UI.
 """
 
 from __future__ import annotations

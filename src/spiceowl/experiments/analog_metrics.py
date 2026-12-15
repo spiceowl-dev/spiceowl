@@ -471,9 +471,17 @@ def measure_waveform_query(
     vals = sig_obj.get("values") or []
     sweep = query_result.get("sweep") or {}
     # Detect complex AC vector vs real transient vector
-    if vals and isinstance(vals[0], (complex, dict)) and (
+    is_complex = bool(vals) and isinstance(vals[0], (complex, dict)) and (
         isinstance(vals[0], complex) or ("real" in vals[0] and "imag" in vals[0])
-    ):
+    )
+    if query_result.get("format") == "ngspiceraw":
+        expected = "Hz" if is_complex else "s"
+        if sweep.get("unit") != expected:
+            raise DomainError(
+                "Generic ngspice metrics require real time or complex frequency samples.",
+                "invalid_measurement_input",
+            )
+    if is_complex:
         res = measure_ac_response(xs, vals, signal_name=target_signal, exact=True, measurement_safe=True)
     else:
         res = measure_transient_signal(

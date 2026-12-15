@@ -54,10 +54,17 @@ _APPROVAL_WAIT_SECONDS = 300.0
 _MAX_FS_READ_BYTES = 2 * 1024 * 1024
 
 _ACP_FAST_PATH_ADDENDUM = (
+    "\nACP MCP & Speed Rules:\n"
+    "- Tool Names: all SpiceOwl & ChipDock tools listed above (`chipdock_workbench`, `spiceowl_library_browse`, "
+    "`spiceowl_library_open`, `spiceowl_ui_configure`, `spiceowl_direct_read`, `spiceowl_direct_control`, "
+    "`spiceowl_list_hosts`, `spiceowl_recommend_hosts`, `spiceowl_adctools`, etc.) are attached via the `spiceowl` MCP server. "
+    "This guidance, the SpiceOwl skills and the `[AInalog 工作台上下文]` block quote them by short name, yet many agents namespace "
+    "MCP tools (for example `mcp__spiceowl__chipdock_workbench` on ZCode): always call the exact name shown in your own tool list. "
+    "If a call fails with `Tool not found`, retry with the `mcp__spiceowl__` prefix. A failed tool call never means the ChipDock "
+    "integration is missing, so NEVER tell the user to switch to another session.\n"
     "\nUse the attached spiceowl MCP tools. 1-Shot Library Open Fast Path: "
     "open a clear exact library match directly. Clarify ambiguous targets.\n"
 )
-
 
 def _acp_system_guidance(permission_mode: str) -> str:
     if permission_mode == "full_access":
