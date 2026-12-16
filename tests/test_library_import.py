@@ -1409,7 +1409,8 @@ class TestCircuitGitEntryContractAndHttp(unittest.TestCase):
                     },
                 })
                 self.assertTrue(loaded["applied"])
-                self.assertTrue(loaded["synced_to_ui"])
+                self.assertTrue(loaded["ui_queued"])
+                self.assertFalse(loaded["synced_to_ui"])
                 self.assertEqual(loaded["cell_name"], "tb_const_gain_amplifier")
                 self.assertEqual(entry_box["entry"]["cell_name"], "tb_const_gain_amplifier")
                 self.assertEqual(patches[-1][0], "chipdock_action")
@@ -1470,7 +1471,7 @@ class TestCircuitGitEntryContractAndHttp(unittest.TestCase):
                 st = disp.dispatch("chipdock_workbench", {"operation": "read_state", "arguments": {}})
                 self.assertEqual(st["active_circuit"]["cell_name"], "tb_const_gain_amplifier")
                 self.assertTrue(st["circuitgit_entry_active"])
-                self.assertEqual(len(st["builtin_projects"]), 3)
+                self.assertEqual([p["project"] for p in st["builtin_projects"]], ["5t-ota", "1g-adc"])
 
                 # Invalid edit_design_vars rejected
                 with self.assertRaises(DomainError):
@@ -1544,7 +1545,8 @@ class TestCircuitGitEntryContractAndHttp(unittest.TestCase):
                 self.assertEqual(created["operation"], "new_project")
                 self.assertEqual(created["cell_name"], "ldo_core")
                 self.assertFalse(created["rnl_applied"])
-                self.assertTrue(created["auto_layout_expected"])
+                self.assertFalse(created["auto_layout_expected"])
+                self.assertTrue(created["iteration_draft"])
                 self.assertIsNone(source_box["ssh_target"])
                 self.assertIsNone(source_box["remote_path"])
                 self.assertEqual(source_box["support_files"], {})
@@ -1577,7 +1579,8 @@ class TestCircuitGitEntryContractAndHttp(unittest.TestCase):
                 })
                 self.assertTrue(loaded_plain["fresh_project"])
                 self.assertFalse(loaded_plain["rnl_applied"])
-                self.assertTrue(loaded_plain["auto_layout_expected"])
+                self.assertFalse(loaded_plain["auto_layout_expected"])
+                self.assertTrue(loaded_plain["iteration_draft"])
                 self.assertIsNone(source_box["ssh_target"])
                 self.assertEqual(source_box["support_files"], {})
                 self.assertFalse(source_box["maestro_applied"])
@@ -1637,7 +1640,8 @@ class TestCircuitGitEntryContractAndHttp(unittest.TestCase):
                     },
                 })
                 t.join(timeout=2.0)
-                self.assertTrue(with_receipt["render_verified"])
+                self.assertTrue(with_receipt["receipt_received"])
+                self.assertFalse(with_receipt["render_verified"])  # browser supplied no source hash
                 self.assertEqual(with_receipt["render_receipt"]["status"], "ready")
                 self.assertEqual(with_receipt["render_receipt"]["stats"]["placed_instances"], 3)
 

@@ -14,8 +14,8 @@ description: Fast, standardized Virtuoso-free simulation submission SOP for Spic
 
 ## 2. 5 步极速标准化提交流程
 
-### Step 1：先读 `[SPICEOWL_CTX]`，严禁重复探测主机
-- 优先直接读取消息中附带的 `[SPICEOWL_CTX]`（已包含实时主机 CPU/内存/运行中仿真、FlexLM 仿真器 License 余量、当前工作台网表与 Maestro 配置）。
+### Step 1　复用现有上下文
+有 `[SPICEOWL_CTX]` 时先复用。缺失时用 `chipdock_workbench` 的 `read_state`、`read_source` 与 `spiceowl_list_hosts` 核对工程和主机。仿真迭代不要求图形坐标，交付电路时须补全布局走线。
 - 当 `[SPICEOWL_CTX]` 已提供实时主机 CPU/内存与 FlexLM License 时，**严禁重复调用**审批型工具 `spiceowl_probe_host` 或 `spiceowl_scan_resources`（除非用户明确要求重新探测或刷新）。
 - 若需在多台主机间评估资源余量，调用零审批只读工具 `spiceowl_list_hosts` / `spiceowl_recommend_hosts`。
 
@@ -39,7 +39,7 @@ description: Fast, standardized Virtuoso-free simulation submission SOP for Spic
 - 需要同步更新网页草稿参数或编辑器内容时，调用零审批工具 `spiceowl_ui_configure`（支持 `netlist_edits`、`append_netlist`、`host_id`、`cpus`、`memory_gib`、`wall_seconds`、`output_format` 等）。
 
 ### Step 4：一键单步提交（`operation="submit"`）
-- 使用 **`spiceowl_direct_control(operation="submit", ...)`**，仅需 **1 次审批 + 1 次 SSH** 完成 `prepare + stage + launch`：
+- `submit` 合并准备、上传与启动。授权随通道、权限和策略变化。省略 netlist_text 时复用当前工程与依赖，显式传网表须同时带上所需 support_files。外部 MCP 通过现有 run_id 查询结果，不依赖主动通知。
   ```json
   {
     "operation": "submit",

@@ -16,6 +16,8 @@ description: Fast local PDK profile card lookup & caching SOP (outside git repos
 
 ## 2. 1 步先查缓存，命中即省 60 秒
 
+仅在具备相应文件和主机权限时执行下述步骤。safe 模式只使用已提供的 PDK 查询和库工具，缺少来源则标记未知。
+
 在启动新电路前（若上下文 `[SPICEOWL_CTX]` 未直接给出网表模型行）：
 
 1. **先查本机画像卡**（若有本机读文件权限，只需 1 秒）：

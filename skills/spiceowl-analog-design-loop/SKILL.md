@@ -9,8 +9,8 @@ description: End-to-end accelerated analog IC design loop SOP (1-step PDK probe,
 
 ## 阶段一：环境与 PDK 1 步摸底（目标 ≤ 30 秒，≤ 2 次调用）
 
-1. **先读上下文，不盲扫主机**：直接从 `[SPICEOWL_CTX]` 获取可用主机、空闲 CPU/RAM 与 FlexLM License；从 `[AInalog 工作台上下文]` 获知当前电路，**不重复跑** `spiceowl_scan_resources` / `spiceowl_probe_host`。
-2. **PDK 画像卡先查缓存再探路（`spiceowl-pdk-profile-cache`）**：
+1. 有工作台或仿真快照时先复用，否则查 `read_state` 和 `spiceowl_list_hosts`。
+2. 在有授权且具备相应文件工具时使用 `spiceowl-pdk-profile-cache`。否则通过已注册工具核对可用模型，记录缺失项。
    - 优先检查本机状态目录 `~/.local/state/spiceowl/pdk_profiles/` 是否已有该主机与工艺的画像卡（仓外保存，严禁入 Git）；命中即可跳过 40～60 秒重复摸底。
    - 未命中时用 `spiceowl_library_browse` 或 **1 条简洁 SSH 命令**探清 `cds.lib`、model `include` 路径、合法 `section=` 名与器件参数/bin 边界并缓存（易空命令加 `|| true` 防止误报失败）。
 3. **标准化模板 + 原生波形工具（`spiceowl-analog-measure-templates`）**：
@@ -18,7 +18,7 @@ description: End-to-end accelerated analog IC design loop SOP (1-step PDK probe,
 
 ## 阶段二：一版多测、实时波形同步与精准迭代（R1 → R_final）
 
-1. **独立新项目先 1 次 `new_project`**：需要从零建库/建电路时调用 `chipdock_workbench(operation="new_project")`，立刻核对 `render_receipt`（`error_count == 0` 且 `unplaced_instances == 0`），有语法错误立即修完再仿真。
+1. 用 `chipdock_workbench` 的 `new_project` 新建无坐标草稿，自由添加 RNL 语义标记。已有人工作图要保留。交付前补全布局走线，执行 `check_delivery` 并检查可读性。语法按需查 `rnl-syntax`，已读则复用。
 2. **单次网表打包全套分析（避免拆多次跑）**：在同一份测试台网表中按需一次性放齐 `dcOp` + `dcOpInfo` + `stb`（或 `ac`）+ `noise` + `tran`，每次仿真 1 趟拿齐全部指标。
 3. **优先使用 `output_format="psfbin"`**：体积更小、传输与索引更快，且天然覆盖全部分析域；无需为了对比格式再额外重跑一次相同网表。
 4. **排查什么就同步展示什么波形（`chipdock-live-waveform-story`）**：
