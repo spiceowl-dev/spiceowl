@@ -1622,6 +1622,7 @@ def prepare(
     simulator="spectre",
     expected_version=None,
     support_files=None,
+    design_sha256=None,
     limits=None,
     scheduler=None,
     output_format="psfascii",
@@ -1717,6 +1718,10 @@ def prepare(
         "argv": argv,
         "limits": validated_limits,
     }
+    if design_sha256 is not None:
+        if not isinstance(design_sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", design_sha256):
+            raise DomainError("Invalid design hash.", "invalid_direct_plan")
+        manifest["design_sha256"] = design_sha256
     if validated_remote_env is not None:
         manifest["remote_env"] = validated_remote_env
     return {
@@ -1747,6 +1752,7 @@ def _validate(plan):
             simulator=manifest["simulator"],
             expected_version=manifest["expected_version"],
             support_files=support,
+            design_sha256=manifest.get("design_sha256"),
             limits=manifest["limits"],
             scheduler=manifest["scheduler"],
             output_format=manifest["output_format"],

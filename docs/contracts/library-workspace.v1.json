@@ -1,0 +1,95 @@
+{
+  "schema": "spiceowl.library-workspace.v1",
+  "version": "1.0.0",
+  "read": {
+    "endpoint": "/api/library/read",
+    "operations": [
+      "branches",
+      "capability",
+      "catalog",
+      "commit_preview",
+      "delete_preview",
+      "describe",
+      "diff",
+      "history",
+      "impact",
+      "preview_unregistered",
+      "read_design",
+      "read_file",
+      "read_source",
+      "receipt",
+      "restore_preview",
+      "workspace_status"
+    ]
+  },
+  "execute": {
+    "endpoint": "/api/library/execute",
+    "operations": [
+      "apply_changes",
+      "clone_cell",
+      "commit",
+      "create_branch",
+      "create_cell",
+      "create_library",
+      "create_view",
+      "delete_cell",
+      "delete_library",
+      "delete_view",
+      "register_cell",
+      "rename_cell",
+      "restore",
+      "restore_checkpoint",
+      "run_tb_ci",
+      "save_design",
+      "submit_pr",
+      "switch_branch"
+    ],
+    "idempotency_key": "8..160 printable characters"
+  },
+  "source_modes": [
+    "working",
+    "commit",
+    "run"
+  ],
+  "default": "working",
+  "workspace_ref": [
+    "workspace_id",
+    "workspace_revision",
+    "branch",
+    "base_commit",
+    "library_id",
+    "cell_id",
+    "view_id",
+    "design_sha256"
+  ],
+  "events": [
+    "workspace_changed"
+  ],
+  "preview_tokens": {
+    "commit": "commit_preview",
+    "restore": "restore_preview"
+  },
+  "run_identity": [
+    "run_id",
+    "workspace_id",
+    "root",
+    "workspace_revision",
+    "base_commit",
+    "changed_files",
+    "design_sha256",
+    "library_design_sha256",
+    "model_binding_sha256",
+    "simulation_config_sha256",
+    "measurement_sha256",
+    "manifest_sha256",
+    "snapshot_sha256"
+  ],
+  "ci_status": [
+    "pending",
+    "running",
+    "passed",
+    "failed",
+    "unverified",
+    "error"
+  ]
+}

@@ -23,6 +23,7 @@ from typing import Any
 from uuid import uuid4
 
 from spiceowl.domain.common import DomainError
+from spiceowl.rnl_design import Design, checked_path, design_sha
 
 
 MAX_REVISIONS_PER_CELL = 120
@@ -488,6 +489,19 @@ class CircuitVcsStore:
         self._lock = threading.RLock()
         self._revision = 0
 
+    def workspace_records(self, workspace_id, kind, record=None):
+        # Managed repositories have only evidence and reviews here. Never initialize a mirror.
+        from .local_library_templates import atomic_write_json,digest
+        if kind not in ('review','ci') or not re.fullmatch(r'[a-f0-9]{64}',workspace_id):
+            raise DomainError("Unknown workspace record collection.","invalid_state")
+        folder=self.root_dir/'managed'/workspace_id/kind
+        with self._lock:
+            if record is not None:
+                atomic_write_json(folder/(digest(record)+'.json'),record)
+                return record
+            paths=sorted(folder.glob('*.json'),key=lambda p:p.stat().st_mtime_ns,reverse=True)
+            return [json.loads(p.read_bytes()) for p in paths[:100]]
+
     def _lib_dir(self, lib_key: str, *, create: bool = False) -> Path:
         slug = normalize_vcs_key(lib_key, "default")
         d = self.root_dir / slug
@@ -524,6 +538,7 @@ class CircuitVcsStore:
         support_files: dict[str, str] | None,
         commit_message: str,
         ci_yaml: str | None = None,
+        previous_support: dict[str, str] | None = None,
     ) -> str | None:
         ok, repo_dir = self._ensure_git_repo(lib_key)
         if not ok:
@@ -532,17 +547,23 @@ class CircuitVcsStore:
         safe_file = Path(str(file_name or f"{cslug}.scs")).name or f"{cslug}.scs"
         cell_dir = repo_dir / cslug
         cell_dir.mkdir(parents=True, exist_ok=True)
-        (cell_dir / safe_file).write_text(netlist_text, encoding="utf-8")
+        (cell_dir / checked_path(safe_file)).write_text(netlist_text, encoding="utf-8", newline="")
+        for path, old_text in (previous_support or {}).items():
+            if path in (support_files or {}) or path == safe_file:
+                continue
+            stale = cell_dir / checked_path(path)
+            if (stale.resolve().is_relative_to(cell_dir.resolve()) and stale.is_file()
+                    and stale.read_bytes() == old_text.encode("utf-8")):
+                stale.unlink()
         if isinstance(support_files, dict):
-            sup_dir = cell_dir / "support"
-            for rel, content in list(support_files.items())[:24]:
-                if not isinstance(content, str):
-                    continue
-                clean_name = Path(str(rel)).name
-                if not clean_name or clean_name in (".", ".."):
-                    continue
-                sup_dir.mkdir(parents=True, exist_ok=True)
-                (sup_dir / clean_name).write_text(content, encoding="utf-8")
+            # Store the same relative tree the entry includes. Remove only previously
+            # tracked dependencies of this revision, without touching user files.
+            for rel, content in support_files.items():
+                dest = cell_dir / checked_path(rel)
+                if not dest.resolve().is_relative_to(cell_dir.resolve()) or '.git' in [x.lower() for x in dest.parts]:
+                    raise DomainError("Invalid support path.", "invalid_tool_arguments")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(content, encoding="utf-8", newline="")
         if ci_yaml is not None:
             wf_dir = repo_dir / ".github" / "workflows"
             wf_dir.mkdir(parents=True, exist_ok=True)
@@ -616,6 +637,8 @@ class CircuitVcsStore:
                 row.pop("support_files", None)
             prs.append(row)
         ci_suite = deepcopy(data.get("ci_suite")) if isinstance(data.get("ci_suite"), dict) else None
+        if ci_suite and not include_snapshots:
+            ci_suite.pop("support_files", None)
         if ci_suite and not include_snapshots and len(str(ci_suite.get("tb_netlist") or "")) > 64000:
             ci_suite["tb_netlist_preview"] = str(ci_suite["tb_netlist"])[:64000]
             ci_suite.pop("tb_netlist", None)
@@ -676,6 +699,20 @@ class CircuitVcsStore:
         prev_rev = data["revisions"][-1] if data.get("revisions") else None
         prev_text = str(prev_rev.get("netlist_text") or "") if prev_rev else ""
         diff_info = compute_unified_diff(file_name or "circuit.scs", prev_text, netlist_text)
+        graph = Design(netlist_text, support_files, entry=file_name or "circuit.scs", strict=kind == "pull_request")
+        old = (prev_rev or {}).get("support_files") or {}
+        new = support_files or {}
+        changed = [file_name] if netlist_text != prev_text else []
+        for path in sorted(old.keys() | new.keys()):
+            if old.get(path) == new.get(path):
+                continue
+            changed.append(path)
+            patch = compute_unified_diff(path, old.get(path, ""), new.get(path, ""))
+            for key in ("added", "removed"):
+                diff_info[key] += patch[key]
+            lines = (diff_info["diff"] + "\n" + patch["diff"]).strip("\n").splitlines()
+            diff_info["diff"] = "\n".join(lines[:400])
+            diff_info["truncated"] |= patch["truncated"] or len(lines) > 400
         source_sha = _sha256_text(netlist_text)
         rev_num = int(data.get("next_rev_num") or 1)
         data["next_rev_num"] = rev_num + 1
@@ -689,7 +726,8 @@ class CircuitVcsStore:
             netlist_text,
             support_files,
             f"[{ver_label}] {clean_title}",
-        ) or source_sha[:40]
+            previous_support=old,
+        ) or None
 
         rev_rec = {
             "rev_id": rev_id,
@@ -701,6 +739,8 @@ class CircuitVcsStore:
             "actor": str(actor or "user"),
             "file_name": str(file_name or f"{data['cell_key']}.scs"),
             "source_sha256": source_sha,
+            "design_sha256": graph.digest,
+            "changed_files": changed,
             "commit_sha": commit_sha,
             "parent_rev_id": prev_rev["rev_id"] if prev_rev else None,
             "added": diff_info["added"],
@@ -727,6 +767,7 @@ class CircuitVcsStore:
             data["revisions"] = data["revisions"][-MAX_REVISIONS_PER_CELL:]
         data["head_rev_id"] = rev_id
         data["current_sha"] = source_sha
+        data["current_design_sha256"] = graph.digest
         return rev_rec
 
     def save_snapshot(
@@ -822,8 +863,10 @@ class CircuitVcsStore:
             ci_verdict = None
             ci_run_rec = None
             if auto_eval_ci and isinstance(data.get("ci_suite"), dict) and data["ci_suite"].get("specs"):
-                if isinstance(metrics, dict) and metrics:
-                    ci_verdict = evaluate_tb_specs(data["ci_suite"]["specs"], metrics)
+                suite = data["ci_suite"]
+                same_design = suite.get("tb_sha256") == design_sha(netlist_text, support_files)
+                if isinstance(metrics, dict) and metrics and (same_design or not (support_files or suite.get("support_files"))):
+                    ci_verdict = evaluate_tb_specs(suite["specs"], metrics)
 
             rev = self._create_revision_locked(
                 data,
@@ -866,6 +909,7 @@ class CircuitVcsStore:
                     "version": ver_label,
                     "run_id": str(run_id).strip() if run_id else None,
                     "source_sha256": rev["source_sha256"],
+                    "design_sha256": rev["design_sha256"],
                     "corner": "TT",
                     "trigger": "pr_submit",
                     "created_at": _utc_now(),
@@ -880,6 +924,8 @@ class CircuitVcsStore:
                 "rev_id": rev["rev_id"],
                 "commit_sha": rev["commit_sha"],
                 "source_sha256": rev["source_sha256"],
+                "design_sha256": rev["design_sha256"],
+                "changed_files": rev["changed_files"],
                 "version": ver_label,
                 "title": clean_title,
                 "labels": tag_list[:8],
@@ -960,9 +1006,12 @@ class CircuitVcsStore:
                 return r
         # 4. Commit SHA / source SHA prefix (>= 6 chars)
         if len(low) >= 6:
-            for r in reversed(revs):
-                if str(r.get("commit_sha") or "").lower().startswith(low) or str(r.get("source_sha256") or "").lower().startswith(low):
-                    return r
+            for field in ("commit_sha","design_sha256","source_sha256"):
+                matches = [r for r in revs if str(r.get(field) or "").lower().startswith(low)]
+                if matches:
+                    if len({r.get("design_sha256") or r["rev_id"] for r in matches}) > 1:
+                        raise DomainError("Ambiguous design: " + ", ".join(r["rev_id"] for r in matches), "ambiguous_revision")
+                    return matches[-1]
         # 5. Bare integer -> match rev_num or pr_number
         if low.isdigit():
             num = int(low)
@@ -1046,6 +1095,7 @@ class CircuitVcsStore:
         tb_cell: str = "",
         tb_file: str = "",
         tb_netlist: str = "",
+        support_files: dict[str, str] | None = None,
         simulator: str = "spectre",
         host_id: str = "",
         analyses: list[str] | None = None,
@@ -1086,6 +1136,10 @@ class CircuitVcsStore:
             data = self._load_cell(lib_key, cell_key, lib_label=lib_label, cell_label=cell_label)
             prev_ci = data.get("ci_suite") if isinstance(data.get("ci_suite"), dict) else {}
             eff_tb_netlist = tb_netlist if isinstance(tb_netlist, str) and tb_netlist.strip() else str(prev_ci.get("tb_netlist") or "")
+            support_files = dict(support_files if support_files is not None else
+                                 ({} if tb_netlist else prev_ci.get("support_files", {})))
+            if eff_tb_netlist:
+                Design(eff_tb_netlist, support_files)
             eff_tb_cell = str(tb_cell or prev_ci.get("tb_cell") or data["cell_label"] or data["cell_key"]).strip()[:120]
             eff_tb_file = str(tb_file or prev_ci.get("tb_file") or f"{normalize_vcs_key(eff_tb_cell, 'tb')}.scs").strip()[:180]
             eff_analyses = [str(a).strip()[:32] for a in (analyses or prev_ci.get("analyses") or ["dcOp", "stb", "ac", "tran"]) if str(a).strip()][:12]
@@ -1098,7 +1152,8 @@ class CircuitVcsStore:
                 "tb_cell": eff_tb_cell,
                 "tb_file": eff_tb_file,
                 "tb_netlist": eff_tb_netlist,
-                "tb_sha256": _sha256_text(eff_tb_netlist) if eff_tb_netlist else None,
+                "support_files": support_files,
+                "tb_sha256": design_sha(eff_tb_netlist, support_files) if eff_tb_netlist else None,
                 "simulator": sim_norm,
                 "host_id": str(host_id if host_id is not None else prev_ci.get("host_id") or "").strip()[:80],
                 "analyses": eff_analyses,
@@ -1115,7 +1170,7 @@ class CircuitVcsStore:
                     data["cell_key"],
                     eff_tb_file,
                     eff_tb_netlist,
-                    None,
+                    support_files,
                     f"[CI] Configure Testbench CI: {ci_suite['name']}",
                     ci_yaml=ci_suite["github_actions_yaml"],
                 )
@@ -1151,7 +1206,7 @@ class CircuitVcsStore:
             if submit_sim:
                 if direct_manager is None or eff_metrics or eff_run_id:
                     raise DomainError("New CI simulation requires direct execution and no prior metrics/run_id.", "invalid_state")
-                tb_text = str(ci_suite.get("tb_netlist") or "").strip()
+                tb_text = str(ci_suite.get("tb_netlist") or "")
                 if not tb_text:
                     raise DomainError("Testbench CI has no saved TB netlist to submit.", "invalid_state")
                 target_host = str(host_id or ci_suite.get("host_id") or "").strip() or None
@@ -1163,6 +1218,7 @@ class CircuitVcsStore:
                         host_id=target_host,
                         simulator=str(ci_suite.get("simulator") or "spectre"),
                         netlist_text=tb_text,
+                        support_files=ci_suite.get("support_files", {}),
                         submission_label=f"TB CI · {ci_suite.get('name') or data['cell_label']} ({corner})",
                         project_name=data.get("lib_label") or data["lib_key"],
                         cell_name=str(ci_suite.get("tb_cell") or data["cell_label"]),
@@ -1171,6 +1227,9 @@ class CircuitVcsStore:
                 except Exception as exc:
                     raise DomainError(f"Failed to submit Testbench CI simulation: {exc}", "simulation_error") from exc
 
+            if eff_run_id and direct_manager and ci_suite.get("support_files"):
+                if direct_manager.read(eff_run_id).get("design_sha256") != ci_suite["tb_sha256"]:
+                    raise DomainError("Run does not match the frozen testbench design.", "source_changed")
             # Enrich metrics from collected SpiceOwl direct run if run_id is provided and metrics are sparse
             if eff_run_id and direct_manager is not None and not eff_metrics:
                 try:
@@ -1181,21 +1240,13 @@ class CircuitVcsStore:
                 except Exception:
                     pass
 
-            # Fallback to latest PR / revision metrics if user clicked quick-run without overriding metrics
-            if not eff_metrics and not submitted_sim_run and not eff_run_id:
-                for pr in reversed(data.get("pull_requests") or []):
-                    if isinstance(pr.get("metrics"), dict) and pr["metrics"]:
-                        eff_metrics = dict(pr["metrics"])
-                        eff_run_id = eff_run_id or pr.get("run_id")
-                        pr_number = pr_number or pr.get("pr_number")
-                        break
-                if not eff_metrics:
-                    for rev in reversed(data.get("revisions") or []):
-                        if isinstance(rev.get("metrics"), dict) and rev["metrics"]:
-                            eff_metrics = dict(rev["metrics"])
-                            eff_run_id = eff_run_id or rev.get("run_id")
-                            break
-
+            # Never infer a run from the most recent metrics. Bind a verdict to its actual revision.
+            target = next((p for p in data["pull_requests"] if p["pr_number"] == pr_number), None)
+            if pr_number and not target:
+                raise DomainError("Unknown PR.", "not_found")
+            rev_id = target["rev_id"] if target else data.get("head_rev_id")
+            rev_target = next((r for r in data["revisions"] if r["rev_id"] == rev_id), None)
+            matched = not rev_target or rev_target.get("design_sha256") == ci_suite.get("tb_sha256")
             if submitted_sim_run and not eff_metrics:
                 verdict = {
                     "status": "running",
@@ -1209,13 +1260,15 @@ class CircuitVcsStore:
             else:
                 verdict = evaluate_tb_specs(ci_suite.get("specs") or [], eff_metrics)
 
+            if not submitted_sim_run and (not eff_metrics or not matched):
+                verdict.update(status='unverified',passed=False,checks=[],passed_count=0)
             ci_run_num = int(data.get("next_ci_run_num") or 1)
             data["next_ci_run_num"] = ci_run_num + 1
-            target_pr_num = int(pr_number) if pr_number else (data["pull_requests"][-1]["pr_number"] if data.get("pull_requests") else None)
+            target_pr_num = pr_number
             ci_run = {
                 "ci_run_id": f"ci-{ci_run_num}",
                 "pr_number": target_pr_num,
-                "rev_id": data.get("head_rev_id"),
+                "rev_id": rev_id, "design_sha256":ci_suite.get("tb_sha256"),
                 "run_id": eff_run_id,
                 "source_sha256": source_sha256 or data.get("current_sha"),
                 "corner": str(corner or "TT"),
@@ -1239,7 +1292,7 @@ class CircuitVcsStore:
                         break
             if data.get("head_rev_id"):
                 for rev in data.get("revisions") or []:
-                    if rev.get("rev_id") == data["head_rev_id"]:
+                    if rev.get("rev_id") == rev_id:
                         rev["ci_status"] = verdict["status"]
                         rev["ci_summary"] = f"{verdict['passed_count']}/{verdict['total']}" if verdict.get("total") else None
                         break

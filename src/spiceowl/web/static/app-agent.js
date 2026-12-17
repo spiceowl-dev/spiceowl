@@ -1416,8 +1416,8 @@ document.addEventListener('click', async event => {
       const kind = button.dataset.kind || '';
       const prompts = {
         pick_host: '请直接基于已附带的服务器实时资源与 SPICE License 上下文，推荐最适合跑新 Spectre 仿真的服务器，并给出合理的 CPU 核数与内存建议（无需重新 SSH 探测）。',
-        review_netlist: '请直接检查我当前右侧的网表与仿真配置（分析语句、收敛选项、save 节点与资源设置），简洁给出关键问题和修改建议。',
-        pvt_plan: '请直接结合当前电路与 SPICE License 上下文，规划一套合理的 PVT Corner 与 Monte Carlo 批量仿真方案，兼顾覆盖度与并发控制。',
+        review_netlist: '请检查当前入口、引用的子 Cell 与仿真配置，受管设计先用 read_design 核对磁盘依赖和模型声明（分析语句、收敛选项、save 节点与资源设置），简洁给出关键问题和修改建议。',
+        pvt_plan: '请直接结合当前电路与 SPICE License 上下文，规划 PVT Corner 与 Monte Carlo 批量仿真方案，兼顾覆盖度、授权预算与并发控制。受管 TB 核对 workspace_ref 和模型绑定，仅规划。',
       };
       await sendPromptToSimAgent(prompts[kind] || prompts.pick_host);
       return;

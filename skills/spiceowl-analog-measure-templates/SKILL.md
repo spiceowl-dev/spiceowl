@@ -5,6 +5,8 @@ description: Standardized Spectre multi-analysis testbench & measurement recipes
 
 # SpiceOwl 常见模拟电路标准化测量模板库（Analog Measure Templates）
 
+受管 TB 仅保留本层激励、分析及直接引用。修改量测定义时更新登记配置并核对冻结输入。复用旧运行必须通过 `run_tb_ci` 的设计、模型、工况和量测身份检查。
+
 本技能提供 5 类高频模拟电路的**一版多测 Spectre 分析打包模板**与**原生 SpiceOwl 波形提取口诀**，避免每次从头试错测试台语句或手写脆弱的 ASCII 正则脚本。
 
 ## 0. 通用提速铁律
