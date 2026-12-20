@@ -11,6 +11,9 @@ The ZCode Protocol is undocumented and has changed between ZCode releases (0.16
 removed ``session/steer`` and ``session/rewind``). This module relies only on the
 surface verified against CLI 0.18.0 and reports a protocol mismatch instead of
 guessing when the runtime answers with a different shape.
+
+Every prompted session is also registered in the ZCode desktop task index, where
+the desktop app would otherwise never list it (see ``zcode_desktop_index``).
 """
 
 from __future__ import annotations
@@ -19,15 +22,18 @@ import json
 import os
 import sys
 import threading
+import time
 from uuid import uuid4
 
 from spiceowl import __version__
+from spiceowl.acp_bridge.zcode_desktop_index import ZcodeDesktopIndex
 from spiceowl.acp_bridge.zcode_runtime import (
     ZcodeRuntime,
     ZcodeRuntimeError,
     ZcodeRuntimeProcess,
     find_zcode_runtime,
 )
+from spiceowl.codex_bridge.transcript import derive_thread_title
 
 ACP_PROTOCOL_VERSION = 1
 ZCODE_PROTOCOL_NAME = "ZCode Protocol"
@@ -144,8 +150,10 @@ class _Turn:
 
 
 class _ZcodeSession:
-    def __init__(self, session_id: str) -> None:
+    def __init__(self, session_id: str, cwd: str) -> None:
         self.session_id = session_id
+        self.cwd = cwd  # the workspace the runtime was given; the desktop files the task under it
+        self.created_ms = time.time_ns() // 1_000_000
         self.turn: _Turn | None = None
         self.mode = _DEFAULT_MODE
         self.model: dict = {}
@@ -199,8 +207,9 @@ class _ZcodeSession:
 class ZcodeAcpServer:
     """Standard ACP v1 JSON-RPC 2.0 server over stdio backed by the native ZCode runtime."""
 
-    def __init__(self, runtime: ZcodeRuntime | None = None) -> None:
+    def __init__(self, runtime: ZcodeRuntime | None = None, desktop_index: ZcodeDesktopIndex | None = None) -> None:
         self.runtime_spec = runtime if runtime is not None else find_zcode_runtime()
+        self.desktop = desktop_index if desktop_index is not None else ZcodeDesktopIndex.from_env()  # None leaves the desktop index untouched
         self.process: ZcodeRuntimeProcess | None = None
         self._write_lock = threading.Lock()
         self._lock = threading.RLock()
@@ -411,6 +420,20 @@ class ZcodeAcpServer:
             }))
         turn.done.set()
 
+    def _register_desktop(self, sess: _ZcodeSession, prompt: str, outcome: str | None) -> None:
+        """File the session in the ZCode desktop task index; best effort, so a failure there never reaches the turn."""
+        if self.desktop is None:
+            return
+        self.desktop.register({
+            "id": sess.session_id,
+            "cwd": sess.cwd,
+            "title": derive_thread_title(prompt, "SpiceOwl 对话"),
+            "mode": sess.mode,
+            "model": _model_id(sess.model) or None,
+            "created_ms": sess.created_ms,
+            "now_ms": time.time_ns() // 1_000_000,
+        }, outcome=outcome)
+
     # ------------------------------------------------------------------
     # Runtime -> client requests
     # ------------------------------------------------------------------
@@ -468,7 +491,7 @@ class ZcodeAcpServer:
     # ------------------------------------------------------------------
     # ACP methods
     # ------------------------------------------------------------------
-    def _adopt_session(self, method: str, params: dict) -> dict:
+    def _adopt_session(self, method: str, params: dict, cwd: str) -> dict:
         """Run ``session/create`` or ``session/resume`` and start tracking the returned session."""
         proc = self._ensure_runtime()
         reply = proc.call(method, params, timeout=_CREATE_TIMEOUT_SECONDS)
@@ -477,7 +500,7 @@ class ZcodeAcpServer:
         session_id = session.get("sessionId")
         if protocol.get("name") not in (None, ZCODE_PROTOCOL_NAME) or not isinstance(session_id, str) or not session_id.strip():
             raise _MismatchError(_MISMATCH_MESSAGE)
-        sess = _ZcodeSession(session_id)
+        sess = _ZcodeSession(session_id, cwd)
         sess.ingest_snapshot(reply)
         if not sess.available:
             try:
@@ -528,7 +551,7 @@ class ZcodeAcpServer:
             mcp_servers = _convert_mcp_servers(params.get("mcpServers"))
             if mcp_servers:
                 create_params["mcpServers"] = mcp_servers
-            self.send_result(rid, self._adopt_session("session/create", create_params))
+            self.send_result(rid, self._adopt_session("session/create", create_params, cwd))
             return
 
         if method == "session/load":
@@ -542,7 +565,7 @@ class ZcodeAcpServer:
             mcp_servers = _convert_mcp_servers(params.get("mcpServers"))
             if mcp_servers:
                 resume_params["mcpServers"] = mcp_servers
-            self.send_result(rid, self._adopt_session("session/resume", resume_params))
+            self.send_result(rid, self._adopt_session("session/resume", resume_params, str(params.get("cwd") or os.getcwd())))
             return
 
         if method in ("session/set_model", "session/set_mode", "session/set_config_option", "session/cancel", "session/prompt"):
@@ -621,7 +644,9 @@ class ZcodeAcpServer:
             raise
 
         def _finish() -> None:
+            self._register_desktop(sess, text, None)
             turn.done.wait(_PROMPT_TIMEOUT_SECONDS)
+            self._register_desktop(sess, text, "error" if turn.error else ("interrupted" if turn.stop_reason == "cancelled" else "completed"))
             if turn.error:
                 self.send_error(rid, -32001, turn.error[:800])
             else:

@@ -65,7 +65,7 @@ description: Circuit Version Control, Testbench-as-CI, Milestone Pull Request, a
   }
 }
 ```
-- 如需让 CI 引擎直接向远端主机提交新仿真，传 `"submit_sim": true` 与 `"host_id": "<host_id>"`。
+- 新仿真通过 `spiceowl_direct_control` 显式提交，采集后再用同一 run_id 验收。`submit_pr` 保存本地版本和 PR 记录，不能据此宣称远程 PR 已发布。
 
 ### 节点 D：指标退化或用户要求回退时，直接控制版本回档（`list_versions` + `rollback_version`）
 - **场景 1（用户显式要求）**：用户说“回档到 v1”、“退回上一版”、“恢复到 PR #2 的电路”时，先按需调 `list_versions` 确认版本号，再 1 次调用 `rollback_version`：

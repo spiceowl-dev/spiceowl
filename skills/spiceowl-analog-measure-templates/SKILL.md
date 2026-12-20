@@ -85,7 +85,7 @@ tranStart tran stop=20u errpreset=moderate
 ## 5. ADC 前端 / 采样保持 / DAC（使用 `spiceowl_adctools`）
 
 - 瞬态相干采样跑完后，**直接调用确定性工具 `spiceowl_adctools`**（零审批，不手写 FFT）：
-  - `coherent_fft`：提取 **SNDR、SFDR、SNR、THD、ENOB** 及各次谐波；
+  - `coherent_fft` 传入 samples、backend、sample_rate_hz、fundamental_hz，采样窗须涵盖整数周期。提取 **SNDR、SFDR、SNR、THD、ENOB** 及各次谐波；
   - `sine_fit4`：四参数正弦拟合残差；
   - `histogram_linearity`：DNL / INL；
   - `tran_metrics` / `ac_metrics` / `dc_op_metrics`：通用时域/频域/工作点无损提取。

@@ -91,24 +91,6 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
         explicit_workspace=library_workspace,
     )
 
-    def _mirror_vcs_revision(record: dict) -> dict:
-        """Mirror a committed circuit VCS revision into the matching local-library cell file."""
-        text = record.get("netlist_text")
-        if not isinstance(text, str) or not text.strip():
-            return {"status": "skipped", "reason": "Empty netlist"}
-        try:
-            workflow = local_library._resolve_workflow()
-            return workflow.mirror_circuit_text(
-                str(record.get("lib_key") or ""),
-                str(record.get("cell_key") or ""),
-                text,
-                lib_label=str(record.get("lib_label") or ""),
-                cell_label=str(record.get("cell_label") or ""),
-                message=f"Sync {record.get('rev_id') or ''} from circuit VCS",
-            )
-        except Exception as exc:
-            return {"status": "error", "error": f"{type(exc).__name__}: {exc}"[:400]}
-
     circuitgit_entry_box: dict[str, object] = {"entry": None}
     chipdock_status_box: dict[str, object] = {
         "status": None,
@@ -140,10 +122,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
     batch_manager = DirectBatchManager(controller.store.directory, direct_manager)
     handoff_manager = WatchHandoffManager(controller.store.directory)
     waveform_stage_store = WaveformStageStore(controller.store.directory / "waveform_stage.json")
-    circuit_vcs_store = CircuitVcsStore(
-        controller.store.directory / "circuit_vcs",
-        mirror=_mirror_vcs_revision,
-    )
+    circuit_vcs_store = CircuitVcsStore(controller.store.directory / "circuit_vcs")
     from spiceowl.acp_bridge import UnifiedAgentBridge
     agent_ui_lock = threading.Lock()
     agent_ui_state: dict[str, object] = {"revision": 0, "patches": []}
@@ -168,6 +147,11 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
         workspace_source_box.clear()
         workspace_source_box.update({
             "host_id": resolved_host,
+            "file_name": res.get("file_name") or run_rec.get("file_name"),
+            "maestro_config": res.get("maestro_config"),
+            "maestro_applied": bool(res.get("maestro_applied")),
+            "rnl_applied": bool(res.get("rnl_applied")),
+            "from_schematic": bool(res.get("from_schematic")),
             "netlist_text": text,
             "support_files": support,
             "project_name": project_name,
@@ -1398,6 +1382,8 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     return self.reply({"active": True, "entry": entry})
                 if self.command == "DELETE":
                     circuitgit_entry_box["entry"] = None
+                    if workspace_source_box.get("source_origin") == "circuitgit":
+                        workspace_source_box.clear()
                     return self.reply({"active": False, "entry": None})
             if path == "/api/library/local/workspace":
                 if self.command == "GET":
@@ -1533,6 +1519,8 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 return self.reply(out)
             if path == "/api/chipdock/vcs/ci/run" and self.command == "POST":
                 req = self.body()
+                if not isinstance(req.get("submit_sim", False), bool):
+                    raise DomainError("submit_sim must be a boolean.", "invalid_tool_arguments")
                 out = circuit_vcs_store.run_tb_ci(
                     str(req.get("lib_key") or "workspace"),
                     str(req.get("cell_key") or "top"),

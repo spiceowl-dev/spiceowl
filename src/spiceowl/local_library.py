@@ -10,6 +10,11 @@ import subprocess
 import threading
 
 from spiceowl._platform import default_state_dir, windows_no_window_kwargs
+from spiceowl.local_library_deps import (
+    DELETE_SCOPES,
+    collect_view_removable_paths,
+    find_dependents,
+)
 from spiceowl.local_library_templates import (
     CATALOG_SCHEMA,
     CELL_KINDS,
@@ -143,9 +148,130 @@ class LocalLibraryWorkflow:
     def _commit_files(self, files: list[str], message: str, expected_head: str) -> str:
         rel_files = [relative_path(p) for p in files]
         require(self._head() == expected_head, "Repository HEAD changed before commit", "conflict", 409)
-        self._git("add", "--", *rel_files)
+        self._git("add", "-A", "--", *rel_files)
         self._git("commit", "--only", "-m", message, "--", *rel_files, identity=self._identity())
         return self._head()
+
+    def _tracked_files_under(self, commit: str, prefix: str) -> list[str]:
+        base = relative_path(prefix.rstrip("/"))
+        res = self._git("ls-tree", "-r", "--name-only", commit, "--", base, check=False)
+        if res.returncode != 0:
+            return []
+        want = base + "/"
+        out = res.stdout.decode("utf-8", errors="replace")
+        files: list[str] = []
+        for raw in out.splitlines():
+            ln = raw.strip()
+            if not ln:
+                continue
+            rel = relative_path(ln)
+            if rel.startswith(want):
+                files.append(rel)
+        return sorted(set(files))
+
+    def _load_all_manifests(self, commit: str) -> tuple[dict, dict[str, dict]]:
+        catalog, _ = self._json_blob(commit, "lib/catalog.json")
+        require(catalog.get("schema") == CATALOG_SCHEMA and isinstance(catalog.get("libraries"), list), "Invalid library catalog")
+        manifests: dict[str, dict] = {}
+        for item in catalog["libraries"]:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+                continue
+            try:
+                lid = identifier(item["id"])
+                manifest, _ = self._json_blob(commit, f"lib/{lid}/library.json")
+                if manifest.get("schema") == LIBRARY_SCHEMA and manifest.get("id") == lid and isinstance(manifest.get("cells"), list):
+                    manifests[lid] = manifest
+            except LocalLibraryError:
+                continue
+        return catalog, manifests
+
+    def _remove_repo_files(self, rel_files: list[str], *, stop_dir: str, prune_dir: str | None = None) -> None:
+        stop = (self.root / relative_path(stop_dir.rstrip("/"))).resolve()
+        for rel in rel_files:
+            target = self.root / relative_path(rel)
+            self._safe_repo_path(target)
+            if target.is_file():
+                target.unlink()
+            cur = target.parent
+            while True:
+                resolved = cur.resolve()
+                if resolved == stop or resolved == self.root or not resolved.is_relative_to(stop):
+                    break
+                try:
+                    cur.rmdir()
+                except OSError:
+                    break
+                cur = cur.parent
+        if prune_dir:
+            base = self.root / relative_path(prune_dir.rstrip("/"))
+            if base.is_dir() and not base.is_symlink():
+                for child in sorted((p for p in base.rglob("*") if p.is_dir() and not p.is_symlink()), key=lambda p: len(p.parts), reverse=True):
+                    try:
+                        child.rmdir()
+                    except OSError:
+                        pass
+                try:
+                    base.rmdir()
+                except OSError:
+                    pass
+
+    def _resolve_delete_plan(self, commit: str, scope: str, library_id: str, cell_id: str | None = None, view_id: str | None = None) -> dict:
+        require(isinstance(scope, str) and scope in DELETE_SCOPES, f"Unsupported delete scope: {scope}")
+        lid = identifier(library_id)
+        cid = identifier(cell_id) if scope in ("cell", "view") else None
+        vid = identifier(view_id) if scope == "view" else None
+
+        catalog, manifests = self._load_all_manifests(commit)
+        manifest_path = f"lib/{lid}/library.json"
+        require(any(isinstance(item, dict) and item.get("id") == lid and item.get("manifest") == manifest_path for item in catalog["libraries"]), f"Library is not registered: {lid}", "not_found", 404)
+        manifest, _ = self._json_blob(commit, manifest_path)
+        require(manifest.get("schema") == LIBRARY_SCHEMA and manifest.get("id") == lid and isinstance(manifest.get("cells"), list), f"Invalid library manifest: {manifest_path}")
+        manifests[lid] = manifest
+
+        cell = None
+        view = None
+        cell_dir = None
+        preserved_shared: list[str] = []
+        if scope == "library":
+            tracked = self._tracked_files_under(commit, f"lib/{lid}")
+            files_to_delete = sorted({manifest_path, *tracked})
+            affected_cells = len([c for c in manifest["cells"] if isinstance(c, dict)])
+        elif scope == "cell":
+            cell = next((c for c in manifest["cells"] if isinstance(c, dict) and c.get("id") == cid), None)
+            require(cell is not None, f"Cell is not registered: {lid}/{cid}", "not_found", 404)
+            cell_dir = relative_path(str(cell.get("directory") or f"lib/{lid}/{cid}").rstrip("/"))
+            require(cell_dir.startswith(f"lib/{lid}/") and cell_dir != f"lib/{lid}", f"Unsafe cell directory: {cell_dir}")
+            tracked_set = set(self._tracked_files_under(commit, cell_dir))
+            owned_declared = {p for p in self._cell_paths(cell) if p.startswith(cell_dir + "/") and p in tracked_set}
+            files_to_delete = sorted(tracked_set | owned_declared)
+            affected_cells = 1
+        else:
+            cell = next((c for c in manifest["cells"] if isinstance(c, dict) and c.get("id") == cid), None)
+            require(cell is not None, f"Cell is not registered: {lid}/{cid}", "not_found", 404)
+            views = cell.get("views")
+            require(isinstance(views, list), "Invalid cell views manifest")
+            view = next((v for v in views if isinstance(v, dict) and v.get("id") == vid), None)
+            require(view is not None, f"View is not registered: {lid}/{cid}/{vid}", "not_found", 404)
+            cell_dir = relative_path(str(cell.get("directory") or f"lib/{lid}/{cid}").rstrip("/"))
+            require(cell_dir.startswith(f"lib/{lid}/") and cell_dir != f"lib/{lid}", f"Unsafe cell directory: {cell_dir}")
+            tracked_set = set(self._tracked_files_under(commit, cell_dir))
+            files_to_delete, preserved_shared = collect_view_removable_paths(cell, view, cell_dir, tracked_set)
+            affected_cells = 1
+
+        deps = find_dependents(
+            catalog, manifests, lambda p: self._blob(commit, p),
+            scope=scope, library_id=lid, cell_id=cid, view_id=vid,
+            cell_dir=cell_dir, files_to_delete=files_to_delete,
+            target_view_kind=(view.get("kind") if isinstance(view, dict) else None),
+        )
+        return {
+            "scope": scope, "library_id": lid, "cell_id": cid, "view_id": vid,
+            "catalog": catalog, "manifest": manifest, "manifest_path": manifest_path,
+            "cell": cell, "view": view, "cell_dir": cell_dir,
+            "files_to_delete": files_to_delete, "preserved_shared_files": preserved_shared,
+            "affected_cells_count": affected_cells,
+            **deps,
+        }
 
     def _cell_paths(self, cell: dict) -> set[str]:
         paths: set[str] = set()
@@ -257,6 +383,28 @@ class LocalLibraryWorkflow:
         require(path.is_file(), "Receipt not found", "not_found", 404)
         return json.loads(path.read_text(encoding="utf-8"))["response"]
 
+    def delete_preview(self, scope: str | None, library_id: str, cell_id: str | None = None, view_id: str | None = None) -> dict:
+        with self._lock:
+            resolved_scope = scope if scope is not None else ("view" if view_id else "cell" if cell_id else "library")
+            head = self._head()
+            plan = self._resolve_delete_plan(head, resolved_scope, library_id, cell_id, view_id)
+            return {
+                "schema": SCHEMA,
+                "scope": plan["scope"],
+                "library_id": plan["library_id"],
+                "cell_id": plan["cell_id"],
+                "view_id": plan["view_id"],
+                "base_commit": head,
+                "branch": self._branch(),
+                "affected_cells_count": plan["affected_cells_count"],
+                "files_to_delete": plan["files_to_delete"],
+                "preserved_shared_files": plan["preserved_shared_files"],
+                "dependents": plan["dependents"],
+                "total_dependents": plan["total_dependents"],
+                "truncated": plan["truncated"],
+                "warning": plan["warning"],
+            }
+
     def read(self, operation: str, args: dict | None = None) -> dict:
         require(isinstance(operation, str) and operation in READ_OPERATIONS, f"Unsupported library read operation: {operation}")
         payload = {} if args is None else args
@@ -271,6 +419,8 @@ class LocalLibraryWorkflow:
             return self.describe(payload.get("library_id"), payload.get("cell_id"))
         if operation == "read_file":
             return self.read_file(payload.get("library_id"), payload.get("cell_id"), payload.get("path"))
+        if operation == "delete_preview":
+            return self.delete_preview(payload.get("scope"), payload.get("library_id"), payload.get("cell_id"), payload.get("view_id"))
         return self.receipt(payload.get("idempotency_key"))
 
     def _require_clean_manifest(self, head: str, rel: str) -> None:
@@ -477,6 +627,50 @@ class LocalLibraryWorkflow:
         new_head = self._commit_files(files, f"Create view {vid} in {lid}/{cid}", head)
         return {"schema": SCHEMA, "state": "complete", "status": "complete", "operation": "create_view", "library_id": lid, "cell_id": cid, "view_id": vid, "view_kind": resolved_kind, "view": new_view, "entry": entry_path, "base_commit": head, "commit": new_head, "files": files}
 
+    def _finalize_delete(self, operation: str, head: str, plan: dict, manifest_rel: str, manifest_data: dict, stop_dir: str, prune_dir: str | None, msg: str, extra: dict) -> dict:
+        self._write_repo_file(manifest_rel, json.dumps(manifest_data, indent=2, ensure_ascii=False) + "\n")
+        self._remove_repo_files(plan["files_to_delete"], stop_dir=stop_dir, prune_dir=prune_dir)
+        commit_files = [manifest_rel, *plan["files_to_delete"]]
+        new_head = self._commit_files(commit_files, msg, head)
+        return {
+            "schema": SCHEMA, "state": "complete", "status": "complete", "operation": operation,
+            "library_id": plan["library_id"], "base_commit": head, "commit": new_head,
+            "deleted_files": plan["files_to_delete"], "dependents": plan["dependents"],
+            "total_dependents": plan["total_dependents"], "truncated": plan["truncated"], "warning": plan["warning"], "files": commit_files,
+            **extra,
+        }
+
+    def _delete_library_impl(self, args: dict) -> dict:
+        base_commit, head = args.get("base_commit"), self._head()
+        require(base_commit == head and self._branch() is not None, "Base commit changed or checkout is detached", "conflict", 409)
+        plan = self._resolve_delete_plan(head, "library", args.get("library_id"))
+        lid, manifest_path = plan["library_id"], plan["manifest_path"]
+        self._require_clean_manifest(head, "lib/catalog.json")
+        self._require_clean_manifest(head, manifest_path)
+        updated_catalog = {**plan["catalog"], "libraries": [item for item in plan["catalog"]["libraries"] if not (isinstance(item, dict) and item.get("id") == lid)]}
+        return self._finalize_delete("delete_library", head, plan, "lib/catalog.json", updated_catalog, "lib", f"lib/{lid}", f"Delete library {lid}", {"affected_cells_count": plan["affected_cells_count"]})
+
+    def _delete_cell_impl(self, args: dict) -> dict:
+        base_commit, head = args.get("base_commit"), self._head()
+        require(base_commit == head and self._branch() is not None, "Base commit changed or checkout is detached", "conflict", 409)
+        plan = self._resolve_delete_plan(head, "cell", args.get("library_id"), args.get("cell_id"))
+        lid, cid, manifest_path = plan["library_id"], plan["cell_id"], plan["manifest_path"]
+        self._require_clean_manifest(head, manifest_path)
+        updated_manifest = {**plan["manifest"], "cells": [c for c in plan["manifest"]["cells"] if not (isinstance(c, dict) and c.get("id") == cid)]}
+        return self._finalize_delete("delete_cell", head, plan, manifest_path, updated_manifest, f"lib/{lid}", plan["cell_dir"], f"Delete cell {lid}/{cid}", {"cell_id": cid})
+
+    def _delete_view_impl(self, args: dict) -> dict:
+        base_commit, head = args.get("base_commit"), self._head()
+        require(base_commit == head and self._branch() is not None, "Base commit changed or checkout is detached", "conflict", 409)
+        plan = self._resolve_delete_plan(head, "view", args.get("library_id"), args.get("cell_id"), args.get("view_id"))
+        lid, cid, vid, manifest_path = plan["library_id"], plan["cell_id"], plan["view_id"], plan["manifest_path"]
+        manifest, cell = plan["manifest"], plan["cell"]
+        self._require_clean_manifest(head, manifest_path)
+        cell_idx = next(idx for idx, item in enumerate(manifest["cells"]) if isinstance(item, dict) and item.get("id") == cid)
+        updated_cell = {**cell, "views": [v for v in cell["views"] if not (isinstance(v, dict) and v.get("id") == vid)]}
+        updated_manifest = {**manifest, "cells": [*manifest["cells"][:cell_idx], updated_cell, *manifest["cells"][cell_idx + 1 :]]}
+        return self._finalize_delete("delete_view", head, plan, manifest_path, updated_manifest, plan["cell_dir"], None, f"Delete view {vid} in {lid}/{cid}", {"cell_id": cid, "view_id": vid, "preserved_shared_files": plan["preserved_shared_files"]})
+
     def execute(self, operation: str, args: dict, idempotency_key: str) -> dict:
         require(isinstance(operation, str) and operation in EXECUTE_OPERATIONS, f"Unsupported library write operation: {operation}")
         require(isinstance(args, dict), "Write operation arguments must be a JSON object")
@@ -490,7 +684,15 @@ class LocalLibraryWorkflow:
                 if saved.get("fingerprint") != fingerprint:
                     raise LocalLibraryError("conflict", "Idempotency key already used with different library arguments", 409)
                 return saved["response"]
-            handlers = {"create_library": self._create_library_impl, "create_cell": self._create_cell_impl, "clone_cell": self._clone_cell_impl, "create_view": self._create_view_impl}
+            handlers = {
+                "create_library": self._create_library_impl,
+                "create_cell": self._create_cell_impl,
+                "clone_cell": self._clone_cell_impl,
+                "create_view": self._create_view_impl,
+                "delete_library": self._delete_library_impl,
+                "delete_cell": self._delete_cell_impl,
+                "delete_view": self._delete_view_impl,
+            }
             response = handlers[operation](args)
             atomic_write_json(receipt_path, {"fingerprint": fingerprint, "operation": operation, "response": response})
             return response
