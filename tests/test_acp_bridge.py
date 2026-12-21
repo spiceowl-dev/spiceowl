@@ -969,6 +969,18 @@ def event(sid, payload, event_type):
     send({"method": "session/event", "params": {"deliveryKind": "desktop-continuous", "eventId": f"ev-{seq}", "payload": payload, "seq": seq, "sessionId": sid, "turnId": f"turn-{sid}", "type": event_type}})
 
 
+def thought_settings(sid):
+    # Levels are listed from lowest to highest, as in the real catalog.
+    thought = {
+        "available": [{"label": "disabled", "value": "disabled"}, {"label": "low", "value": "low"}, {"label": "max", "value": "max"}],
+        "current": sessions[sid]["thought"],
+        "enabled": True,
+    }
+    if os.environ.get("FAKE_ZCODE_DEFAULT_THOUGHT"):
+        thought["defaultLevel"] = os.environ["FAKE_ZCODE_DEFAULT_THOUGHT"]
+    return thought
+
+
 def snapshot(sid):
     state = sessions[sid]
     models = [] if os.environ.get("FAKE_ZCODE_NO_MODELS") else [
@@ -983,7 +995,7 @@ def snapshot(sid):
             "mode": {"current": state["mode"]},
             "model": {"available": models, "current": state["model"]},
             "permission": {"mode": state["mode"]},
-            "thoughtLevel": {"available": [{"label": "disabled", "value": "disabled"}, {"label": "low", "value": "low"}, {"label": "max", "value": "max"}], "current": state["thought"], "enabled": True},
+            "thoughtLevel": thought_settings(sid),
         },
     }
 
@@ -1062,7 +1074,8 @@ def handle(msg):
         sessions[sid] = {
             "mode": params.get("mode") or "build",
             "model": params.get("model") or {"providerId": "vendor", "modelId": "alpha"},
-            "thought": "max",
+            # Like the real runtime, a new session carries no level.
+            "thought": None,
             "mcp": [m.get("name") for m in params.get("mcpServers") or []],
         }
         stop_events[sid] = threading.Event()
@@ -1106,7 +1119,10 @@ def handle(msg):
         if not isinstance(params.get("model"), dict):
             send({"error": {"code": -32602, "message": "Invalid params — model: expected object"}, "id": rid})
             return
-        sessions[params["sessionId"]]["model"] = {key: params["model"].get(key) for key in ("providerId", "modelId")}
+        state = sessions[params["sessionId"]]
+        state["model"] = {key: params["model"].get(key) for key in ("providerId", "modelId")}
+        # Like the real runtime, the selection carries its level; none means none is set.
+        state["thought"] = (params["model"].get("options") or {}).get("reasoningLevel")
         send({"id": rid, "result": snapshot(params["sessionId"])})
     elif method == "session/setMode":
         if params.get("mode") not in MODES:
@@ -1287,6 +1303,45 @@ class BuiltinZcodeAcpWrapperTests(unittest.TestCase):
             self.assertTrue(_wait_until(lambda: bridge.status()["state"] == "complete"))
             text, _ = _collect_turn_text(bridge, cursor)
             self.assertIn("MODE=yolo", text)
+
+    def test_builtin_zcode_acp_starts_at_the_highest_thought_level(self):
+        with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+            root = Path(td)
+            bridge, _ = stack.enter_context(self._connected(root, {}))
+            sid = bridge.create_thread()["thread_id"]
+
+            # A new session carries no level, which the runtime runs at the lowest one (`disabled` on DeepSeek).
+            cursor = bridge.events()["latest_cursor"]
+            bridge.send_message(sid, "Hello ZCode", "zcode-req-thought-1")
+            self.assertTrue(_wait_until(lambda: bridge.status()["state"] == "complete"))
+            text, _ = _collect_turn_text(bridge, cursor)
+            self.assertIn("THOUGHT=max", text)
+
+            # Choosing a model without an effort keeps that level instead of dropping to the lowest one.
+            cursor = bridge.events()["latest_cursor"]
+            bridge.send_message(sid, "Model beta", "zcode-req-thought-2", model="vendor/beta")
+            self.assertTrue(_wait_until(lambda: bridge.status()["state"] == "complete"))
+            text, _ = _collect_turn_text(bridge, cursor)
+            self.assertIn("MODEL=vendor/beta", text)
+            self.assertIn("THOUGHT=max", text)
+
+            # An effort the user picks still wins and survives a later model change.
+            cursor = bridge.events()["latest_cursor"]
+            bridge.send_message(sid, "Think a little", "zcode-req-thought-3", model="vendor/alpha", reasoning_effort="low")
+            self.assertTrue(_wait_until(lambda: bridge.status()["state"] == "complete"))
+            text, _ = _collect_turn_text(bridge, cursor)
+            self.assertIn("MODEL=vendor/alpha", text)
+            self.assertIn("THOUGHT=low", text)
+        # A default the runtime names comes before "the highest".
+        with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+            root = Path(td)
+            bridge, _ = stack.enter_context(self._connected(root, {"FAKE_ZCODE_DEFAULT_THOUGHT": "low"}))
+            sid = bridge.create_thread()["thread_id"]
+            cursor = bridge.events()["latest_cursor"]
+            bridge.send_message(sid, "Hello ZCode", "zcode-req-thought-4")
+            self.assertTrue(_wait_until(lambda: bridge.status()["state"] == "complete"))
+            text, _ = _collect_turn_text(bridge, cursor)
+            self.assertIn("THOUGHT=low", text)
 
     def test_builtin_zcode_acp_registers_the_session_in_the_desktop_task_index(self):
         from tests.test_zcode_desktop_index import desktop_listed_task_ids, task_row, write_fake_desktop_index
