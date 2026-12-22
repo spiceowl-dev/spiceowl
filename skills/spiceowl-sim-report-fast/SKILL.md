@@ -5,6 +5,8 @@ description: High-craft fast simulation & design report SOP: assemble publicatio
 
 # SpiceOwl 高质量快速仿真与设计报告 SOP（Fast Mode · 精炼完整版）
 
+按 `run_id` 核对冻结根和完整依赖、配置、模型与量测。`base_commit` 只是基线，标明未提交改动。汇总区分设计版本，历史结果不能证明当前工作树已通过 CI。
+
 本技能是 SpiceOwl / AInalog 默认的**快速高质量仿真与电路设计报告流程**，覆盖 **单次仿真（Single Run）**、**多轮迭代电路设计交付**、**Testbench / Corner 汇总（Testbench Rollup）** 与 **项目汇总（Project Rollup）**。
 
 SpiceOwl 内置确定性 SVG 绘图引擎（原生支持线性/对数频率轴、`db20(X)` / `phase(X)` / `mag(X)` / `A - B` / `(A + B)/2` / `A / B` 表达式、自定义实测曲线 `series`、参考线与交越点标注）以及出版级零外链 HTML 模板。**Agent 的核心价值是做好电路工程归纳、指标逐项核对、清晰选图与一次快速自检精修**，而非把时间耗在手写 CSS 上。

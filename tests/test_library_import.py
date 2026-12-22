@@ -456,6 +456,8 @@ class TestVirtuosoRnlInjection(unittest.TestCase):
                     "terms": [
                         {"name": "IN", "dir": "input", "bBox": [-0.55, -0.05, -0.45, 0.05]},
                         {"name": "OUT", "dir": "output", "bBox": [0.45, -0.05, 0.55, 0.05]},
+                        {"name": "VDD", "dir": "inputOutput", "bBox": [-0.05, 0.45, 0.05, 0.55]},
+                        {"name": "VSS", "dir": "inputOutput", "bBox": [-0.05, -0.55, 0.05, -0.45]},
                     ],
                     "shapes": [
                         {"type": "rect", "layer": "device", "purpose": "drawing", "bBox": [-0.5, -0.5, 0.5, 0.5]},
@@ -510,6 +512,18 @@ class TestVirtuosoRnlInjection(unittest.TestCase):
         self.assertIn("%block_symbol = @DEFINE-SYMBOL(box=[-8, -8, 8, 8])", annotated)
         self.assertIn('=> @PLACE(-12, -4)', annotated)
         self.assertIn('=> @PLACE(0, -12)', annotated)
+        from spiceowl.rnl_design import split_export, Design
+        root, children = split_export(annotated, {})
+        self.assertNotIn('subckt InvBlock', root)
+        self.assertIn('# @SET-SYMBOL %block_symbol', children['cells/InvBlock.scs'])
+        self.assertEqual(Design(root, children, external=['nch']).target(instance_path='I0'), 'cells/InvBlock.scs')
+        from spiceowl.domain.common import DomainError
+        with self.assertRaisesRegex(DomainError, "terminals"):
+            Design(
+                root,
+                {"cells/InvBlock.scs": children["cells/InvBlock.scs"].replace("terminal=3", 'terminal="bad"')},
+                external=['nch'],
+            )
 
     def test_failed_oa_geometry_returns_original_netlist(self):
         from spiceowl.onboarding.virtuoso_rnl import inject_rnl_geometry

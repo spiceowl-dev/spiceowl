@@ -161,6 +161,7 @@ class _ZcodeSession:
         self.thought_levels: list[str] = []
         self.current_thought: str | None = None  # level reported by the latest snapshot
         self.thought_level: str | None = None    # level the user explicitly chose
+        self.default_thought: str | None = None  # level the runtime starts the model at, when it names one
 
     def ingest_settings(self, settings: dict) -> None:
         model_block = settings.get("model") if isinstance(settings.get("model"), dict) else {}
@@ -169,6 +170,19 @@ class _ZcodeSession:
         thought = settings.get("thoughtLevel") if isinstance(settings.get("thoughtLevel"), dict) else {}
         self.thought_levels = [str(level.get("value")) for level in (thought.get("available") or []) if isinstance(level, dict) and level.get("value")]
         self.current_thought = str(thought.get("current")) if isinstance(thought.get("current"), str) else None
+        self.default_thought = str(thought.get("defaultLevel")) if isinstance(thought.get("defaultLevel"), str) else None
+
+    def preferred_thought(self) -> str | None:
+        """The level for a session whose user chose none.
+
+        The runtime runs a selection without a level at the lowest one (`disabled` on
+        DeepSeek), so a level has to be named. Use the model default when the runtime
+        reports one; catalogs list levels from lowest to highest, so otherwise take the last.
+        """
+        for level in (self.default_thought, *reversed(self.thought_levels)):
+            if level in self.thought_levels:
+                return level
+        return None
 
     def ingest_snapshot(self, reply: dict) -> None:
         settings = reply.get("settings") if isinstance(reply.get("settings"), dict) else {}
@@ -181,7 +195,7 @@ class _ZcodeSession:
 
     def acp_reply(self) -> dict:
         options = [{"value": _acp_level(level), "name": _acp_level(level).capitalize()} for level in self.thought_levels]
-        current = self.thought_level or self.current_thought or (self.thought_levels[0] if self.thought_levels else None)
+        current = self.thought_level or self.current_thought or self.preferred_thought()
         return {
             "sessionId": self.session_id,
             "models": {
@@ -508,6 +522,14 @@ class ZcodeAcpServer:
             except ZcodeRuntimeError:
                 pass
             raise ZcodeRuntimeError(_NO_MODELS_MESSAGE)
+        # A session that carries no level runs at the lowest one; start it at the model default instead.
+        level = sess.preferred_thought() if sess.current_thought is None else None
+        if level:
+            try:
+                proc.call("session/setThoughtLevel", {"sessionId": session_id, "thoughtLevel": level}, timeout=20.0)
+                sess.current_thought = level
+            except ZcodeRuntimeError:
+                pass  # the session still works, only at the runtime default
         proc.call("session/subscribe", {"sessionId": session_id, "deliveryKind": _DELIVERY_KIND}, timeout=15.0)
         with self._lock:
             self._sessions[session_id] = sess
@@ -584,14 +606,17 @@ class ZcodeAcpServer:
             if not ref:
                 raise ZcodeRuntimeError("Invalid modelId.")
             selection: dict = dict(ref)
-            if sess.thought_level or sess.thought_levels:
-                selection["options"] = {"reasoningLevel": sess.thought_level or sess.thought_levels[0]}
+            # The selection needs a level; without a chosen one the runtime would drop to the lowest.
+            level = sess.thought_level or sess.preferred_thought()
+            if level:
+                selection["options"] = {"reasoningLevel": level}
             reply = proc.call("session/setModel", {"sessionId": sess.session_id, "model": selection}, timeout=20.0)
             sess.ingest_snapshot(reply)
             # A model change can reset the effort to the model default.
-            if sess.thought_level and sess.thought_level in sess.thought_levels and sess.current_thought != sess.thought_level:
-                proc.call("session/setThoughtLevel", {"sessionId": sess.session_id, "thoughtLevel": sess.thought_level}, timeout=20.0)
-                sess.current_thought = sess.thought_level
+            level = sess.thought_level if sess.thought_level in sess.thought_levels else sess.preferred_thought()
+            if level and sess.current_thought != level:
+                proc.call("session/setThoughtLevel", {"sessionId": sess.session_id, "thoughtLevel": level}, timeout=20.0)
+                sess.current_thought = level
             self.send_result(rid, {})
             return
 

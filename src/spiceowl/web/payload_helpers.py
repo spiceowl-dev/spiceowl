@@ -9,7 +9,7 @@ from spiceowl.domain.common import DomainError
 
 def prepare_kwargs_from_payload(payload: dict, *, allow_recheck: bool = False) -> tuple[dict, bool]:
     allowed = {
-        "run_key", "netlist_text", "support_files", "host_id", "host_ids", "backend", "simulator",
+        "workspace_ref", "measurement", "run_key", "netlist_text", "support_files", "host_id", "host_ids", "backend", "simulator",
         "output_format", "expected_version", "pin_version", "cpus", "memory_gib",
         "wall_seconds", "license_queue_seconds", "enforce_rlimit_as", "scheduler",
         "include_dirs", "remote_python", "remote_root", "source_commit", "recovery_policy",
@@ -19,7 +19,7 @@ def prepare_kwargs_from_payload(payload: dict, *, allow_recheck: bool = False) -
     }
     if allow_recheck:
         allowed.add("recheck_resources")
-    if set(payload) - allowed or not {"run_key", "netlist_text"} <= set(payload):
+    if set(payload) - allowed or "run_key" not in payload or not ("netlist_text" in payload or "workspace_ref" in payload):
         label = "Direct submit" if allow_recheck else "Direct prepare"
         raise DomainError(f"{label} requires run_key, netlist_text, and supported direct parameters only.")
     recheck_resources = payload.get("recheck_resources", False)
@@ -43,7 +43,8 @@ def prepare_kwargs_from_payload(payload: dict, *, allow_recheck: bool = False) -
     }
     return {
         "run_key": payload["run_key"],
-        "netlist_text": payload["netlist_text"],
+        "netlist_text": payload.get("netlist_text"),
+        "workspace_ref":payload.get("workspace_ref"), "measurement":payload.get("measurement"),
         "support_files": payload.get("support_files"),
         "host_id": payload.get("host_id"),
         "host_ids": payload.get("host_ids"),
