@@ -15,6 +15,7 @@ description: Design and verify referenced RNL Cells in AInalog from electrical d
 - 只在第一次需要核实写法且当前上下文没有参考时调用 `spiceowl_direct_read(operation="skill", arguments={"name":"rnl-syntax"})`。同一会话复用，不随每次编辑、仿真或交付重读。
 - 读取原文用 `read_source`，依赖清单传 `{"view":"manifest"}`。每个受管电路文件只定义一个 Cell，父层用相对路径 include 直接依赖。禁止把共享定义内嵌到父级。按 `file`、`cell` 或 `instance_path` 读原文，修改时传同一目标和原文的 `sha256`、`design_sha256`。按 `next_offset` 和 `sha256` 续读。改变量用 `edit_design_vars` 并核对命中项，改拓扑用 `load_rnl` 的 `netlist_edits`。修正语法错误。草稿无位置的提示不阻止电气迭代。
 - **交付电路前**，在最终电气版本上补全每层符号、坐标、朝向及走线。用 `load_rnl` 同步，检查 `check_delivery`、实际导出文件和画布。要求版本匹配、无编译错误、无遗漏实例、走线完整，检查镜像对称、标签遮挡及端序。保留电气行。没有画布或验证不全时如实标注，不能把自动预览或纯网表当作已验收的电路图。
+- **统一符号风格铁律（默认 5T-OTA 外观）**：手写模拟原理图必须使用默认 5T-OTA 参考图那套自定义符号——NMOS 用 `%nmos_r` / `%nmos_l`，PMOS 用 `%pmos_r` / `%pmos_l`，电流源/电容/电源用 `%isrc` / `%cap` / `%vsrc_rail`。做法：把**附录 A** 的 `@DEFINE_SYMBOL` 定义原样放进 `// @RNL { ... }` 块开头，再对每个器件写 `@SET-SYMBOL %nmos_r` 等绑定。**不要用 RNL 标准库的 `$NMOS_4TERM` / `$PMOS_4TERM` / `$NMOS` / `$PMOS` 画手写模拟电路**，只有用户明确要求标准库符号或导入大型外部纯网表时才使用标准库符号。
 
 受管编辑先定位共享定义，再用活动 `read_source` 的原文双哈希写入。多文件 `apply_changes` 使用库身份与规范路径。核对磁盘回读、`impact`、所有受影响层级的端子与走线。报告实际写入文件和未验证项。
 
@@ -31,3 +32,83 @@ description: Design and verify referenced RNL Cells in AInalog from electrical d
   2. 按 `spiceowl-sim-report-fast` 调 1 次 `spiceowl_direct_control(operation="render_fast_report", ...)`（多角对比用 `render_fast_scope_report`）归档自包含交互式 HTML 报告，**并在最终回复中贴出工具返回的 `markdown_link`**（如还写了额外专项报告，一律输出为自包含 `.html` 并附上 Markdown 链接，确保网页端一键点开预览）；
   3. 调用 `chipdock_workbench(operation="open_waveforms", arguments={"run_id": "<run_id>"})` 在工作台波形面板加载实测 TRAN/AC 曲线；
   4. 确认完整依赖、几何和端子映射与运行版本一致后，若含 `dcOp`/`dcOpInfo` 结果，调用 `chipdock_workbench(operation="set_dc_annotation", arguments={"enabled": true, "preset": "compact"})` 在原理图上点亮 Virtuoso 风格 DC 节点电压与晶体管工作区标注。
+
+---
+
+## 附录 A：默认 5T-OTA 风格符号定义（原样写入 `// @RNL {` 块开头）
+
+把下面整段（保留每行开头的 `// ` 前缀）原样放进 `// @RNL { ... }` 的开头，然后按下方「绑定示例」写 `@SET-SYMBOL %nmos_r` 等绑定。`%isrc` / `%cap` / `%vsrc_rail` 里的静态文字（`30 uA` / `1 pF` / `1.8 V`）是参考值，按当前电路改成对应显示值或删掉该 `@TEXT` 行。
+
+```text
+// %nmos_r = @DEFINE-SYMBOL(box=[-4,-4,3,4]) {
+//   (2,4) @PIN(terminal=1); (-4,0) @PIN(terminal=2); (2,-4) @PIN(terminal=3); (2,0) @PIN(terminal=4);
+//   @LINE {(-4,0) (-1.1,0)}; @LINE {(-1.1,-2.2) (-1.1,2.2)}; @LINE {(-0.3,-2.4) (-0.3,2.4)};
+//   @LINE {(2,4) (2,1.6) (-0.3,1.6)}; @LINE {(2,-4) (2,-1.6) (-0.3,-1.6)};
+//   @LINE {(-0.3,0) (2,0)};
+//   @LINE {(0.55,-1.1) (1.25,-1.6) (0.55,-2.1)};
+//   ? @TEXT("${name}",key="name",halign="end") => @PLACE(-1.8,2.5);
+//   (-1.8,-2.5) @TEXT("${w}/${l}",halign="end")
+// };
+// %nmos_l = @DEFINE-SYMBOL(box=[-3,-4,4,4]) {
+//   (-2,4) @PIN(terminal=1); (4,0) @PIN(terminal=2); (-2,-4) @PIN(terminal=3); (-2,0) @PIN(terminal=4);
+//   @LINE {(4,0) (1.1,0)}; @LINE {(1.1,-2.2) (1.1,2.2)}; @LINE {(0.3,-2.4) (0.3,2.4)};
+//   @LINE {(-2,4) (-2,1.6) (0.3,1.6)}; @LINE {(-2,-4) (-2,-1.6) (0.3,-1.6)};
+//   @LINE {(0.3,0) (-2,0)};
+//   @LINE {(-0.55,-1.1) (-1.25,-1.6) (-0.55,-2.1)};
+//   ? @TEXT("${name}",key="name") => @PLACE(1.8,2.5);
+//   (1.8,-2.5) @TEXT("${w}/${l}")
+// };
+// %pmos_r = @DEFINE-SYMBOL(box=[-3,-4,4,4]) {
+//   (-2,-4) @PIN(terminal=1); (4,0) @PIN(terminal=2); (-2,4) @PIN(terminal=3); (-2,0) @PIN(terminal=4);
+//   @LINE {(4,0) (2.05,0)}; (1.55,0) @CIRCLE(radius=0.5);
+//   @LINE {(1.05,-2.2) (1.05,2.2)}; @LINE {(0.3,-2.4) (0.3,2.4)};
+//   @LINE {(-2,4) (-2,1.6) (0.3,1.6)}; @LINE {(-2,-4) (-2,-1.6) (0.3,-1.6)};
+//   @LINE {(0.3,0) (-2,0)};
+//   @LINE {(-1.1,2.1) (-0.4,1.6) (-1.1,1.1)};
+//   ? @TEXT("${name}",key="name",halign="end") => @PLACE(-4.7,1.4);
+//   (-4.7,-1.2) @TEXT("${w}/${l}",halign="end")
+// };
+// %pmos_l = @DEFINE-SYMBOL(box=[-4,-4,3,4]) {
+//   (2,-4) @PIN(terminal=1); (-4,0) @PIN(terminal=2); (2,4) @PIN(terminal=3); (2,0) @PIN(terminal=4);
+//   @LINE {(-4,0) (-2.05,0)}; (-1.55,0) @CIRCLE(radius=0.5);
+//   @LINE {(-1.05,-2.2) (-1.05,2.2)}; @LINE {(-0.3,-2.4) (-0.3,2.4)};
+//   @LINE {(2,4) (2,1.6) (-0.3,1.6)}; @LINE {(2,-4) (2,-1.6) (-0.3,-1.6)};
+//   @LINE {(-0.3,0) (2,0)};
+//   @LINE {(1.1,2.1) (0.4,1.6) (1.1,1.1)};
+//   ? @TEXT("${name}",key="name") => @PLACE(4.7,1.4);
+//   (4.7,-1.2) @TEXT("${w}/${l}")
+// };
+// %isrc = @DEFINE-SYMBOL(box=[-2,-4,2,4]) {
+//   (0,4) @PIN(terminal=1); (0,-4) @PIN(terminal=2);
+//   (0,0) @CIRCLE(radius=1.8); @LINE {(0,4) (0,1.8)}; @LINE {(0,-1.8) (0,-4)};
+//   @LINE {(0,1.1) (0,-1.1)}; @LINE {(-0.55,-0.35) (0,-1.15) (0.55,-0.35)};
+//   ? @TEXT("${name}",key="name",halign="end") => @PLACE(-2.5,0.9);
+//   (-2.5,-0.9) @TEXT("30 uA",halign="end")
+// };
+// %cap = @DEFINE-SYMBOL(box=[-2,-4,2,4]) {
+//   (0,4) @PIN(terminal=1); (0,-4) @PIN(terminal=2);
+//   @LINE {(0,4) (0,0.4)}; @LINE {(-1.6,0.4) (1.6,0.4)};
+//   @LINE {(-1.6,-0.4) (1.6,-0.4)}; @LINE {(0,-0.4) (0,-4)};
+//   ? @TEXT("${name}",key="name") => @PLACE(2.3,0.9);
+//   (2.3,-0.9) @TEXT("1 pF")
+// };
+// %vsrc_rail = @DEFINE-SYMBOL(box=[-2,-3,2,3]) {
+//   (0,3) @PIN(terminal=1); (0,-3) @PIN(terminal=2);
+//   (0,0) @CIRCLE(radius=1.45); @LINE {(0,3) (0,1.45)}; @LINE {(0,-1.45) (0,-3)};
+//   @LINE {(-0.45,0.55) (0.45,0.55)}; @LINE {(0,0.1) (0,1.0)}; @LINE {(-0.45,-0.6) (0.45,-0.6)};
+//   ? @TEXT("${name}",key="name",halign="end") => @PLACE(-2.1,0.7);
+//   (-2.1,-0.7) @TEXT("1.8 V",halign="end")
+// };
+```
+
+绑定示例（引脚端序 `d g s b` = `1 2 3 4`）：
+
+```text
+// #"M1" @SET-SYMBOL %nmos_r;
+// #"M2" @SET-SYMBOL %nmos_l;
+// #"M3" @SET-SYMBOL %pmos_r;
+// #"M4" @SET-SYMBOL %pmos_l;
+// #"IB" @SET-SYMBOL %isrc;
+// #"CL" @SET-SYMBOL %cap;
+// #"VDD" @SET-SYMBOL %vsrc_rail;
+```
