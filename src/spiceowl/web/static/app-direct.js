@@ -580,7 +580,7 @@ function directRecoveryReportsPanel() {
           <button type="submit" class="button primary small" ${watchScriptState.aiBusy ? 'disabled' : ''}>${watchScriptState.aiBusy ? '推送中…' : '✨ 让 AI 修改脚本'}</button>
         </form>
         <div class="watch-quick-chips">
-          <button type="button" class="watch-quick-chip" data-action="watch-script-quick-prompt" data-prompt="新增一条自定义报错恢复规则：匹配日志中的特定报错关键字后执行安全的退避重试或迁移主机，严禁改动原始网表，改完后试运行验证。" ${watchScriptState.aiBusy ? 'disabled' : ''}>＋ 添加自定义报错规则</button>
+          <button type="button" class="watch-quick-chip" data-action="watch-script-quick-prompt" data-prompt="新增一条自定义报错恢复规则：匹配日志中的特定报错关键字后执行安全的退避重试或迁移主机，沿用原运行冻结的网表、引用依赖、模型、配置和验收标准，无法核对时挂起。改完后试运行验证。" ${watchScriptState.aiBusy ? 'disabled' : ''}>＋ 添加自定义报错规则</button>
           <button type="button" class="watch-quick-chip" data-action="watch-script-quick-prompt" data-prompt="调整 night_watch.py 中 CONFIG 的夜间内存上限、排队超时阈值与优先主机列表，并试运行验证。" ${watchScriptState.aiBusy ? 'disabled' : ''}>⚙ 调整内存上限与优先主机</button>
           <button type="button" class="watch-quick-chip" data-action="watch-script-quick-prompt" data-prompt="定制 night_watch.py 的 on_run_completed 钩子：仿真完成后按任务特征自动生成深度或快速仿真报告，并试运行验证。" ${watchScriptState.aiBusy ? 'disabled' : ''}>📊 完成后自动生成深度/快速报告</button>
         </div>
@@ -884,24 +884,22 @@ function stripSimAgentContextEnvelope(text) {
 function stripRnlCommentsForAgent(netlistText) {
   const lines = String(netlistText || '').split(/\r?\n/);
   const kept = [];
-  let inRnl = false;
-  let rnlDepth = 0;
-  for (const ln of lines) {
-    const t = ln.trim();
-    if (!inRnl && t.startsWith('//') && t.includes('@RNL')) {
-      const opens = (t.match(/\{/g) || []).length;
-      const closes = (t.match(/\}/g) || []).length;
-      if (opens > closes) { inRnl = true; rnlDepth = opens - closes; }
-      continue;
+  let block = [], depth = 0;
+  for (const line of lines) {
+    if (depth && !/^\s*(?:\/\/|\*)/.test(line)) {
+      block = [];
+      depth = 0;
     }
-    if (inRnl) {
-      const opens = (t.match(/\{/g) || []).length;
-      const closes = (t.match(/\}/g) || []).length;
-      rnlDepth += opens - closes;
-      if (rnlDepth <= 0) inRnl = false;
-      continue;
-    }
-    kept.push(ln);
+    if (depth || /^\s*(?:\/\/|\*)\s*@RNL\b/.test(line)) {
+      block.push(line);
+      const body = line.replace(/"(?:\\.|[^"\\])*"/g, '');
+      depth = Math.max(0, depth + (body.match(/\{/g) || []).length - (body.match(/\}/g) || []).length);
+      if (!depth) {
+        const record = block.join('\n');
+        if (/@(?:AS|TEXT)\b/.test(record) && !/@(?:PLACE|WIRE)\b/.test(record)) kept.push(record);
+        block = [];
+      }
+    } else kept.push(line);
   }
   return kept.join('\n').trim();
 }
@@ -909,13 +907,12 @@ function stripRnlCommentsForAgent(netlistText) {
 function buildSimAgentWorkspaceContext() {
   const lines = [buildSimAgentContextSummary()];
   lines.push(`当前选中主机：${directDraft.host_id || '未选择'}；仿真器：${directDraft.simulator || 'spectre'}；执行后端：${directDraft.backend || 'ssh_direct'}；资源预算：${directDraft.cpus} 核 / ${directDraft.memory_gib} GiB / ${directDraft.wall_seconds}s。`);
-  lines.push('提交流程提示：新建并启动仿真优先单次调用 spiceowl_direct_control(operation="submit")（自动复用当前网表与 Project/TB 元数据，支持用 netlist_edits 做精准局部修改，1 次调用完成准备、上传与启动）；对已处于 prepared 状态的任务可直接调用 spiceowl_direct_control(operation="stage_and_launch") 一次上传并启动。');
   if (directState.agentLinkedRunId) {
     const linked = (directState.runs || []).find(r => r.run_id === directState.agentLinkedRunId) || (directState.detail?.run_id === directState.agentLinkedRunId ? directState.detail : null);
     if (linked) {
       const org = resolveRunOrganization(linked);
       const st = classifyDirectRunState(linked);
-      lines.push(`当前对接的历史/待处理任务：run_id=${linked.run_id}，状态=${linked.state}（${st.label}），主机=${linked.host_id}，仿真器=${linked.simulator}，项目/TB=${org.project}/${org.testbench}；可直接用 spiceowl_direct_read(inspect/inputs/report) 或 spiceowl_direct_control(stage_and_launch/status/collect/cancel/delete) 操作此任务，或用 operation="submit" 一步新提。`);
+      lines.push(`当前对接的历史/待处理任务：run_id=${linked.run_id}，状态=${linked.state}（${st.label}），主机=${linked.host_id}，仿真器=${linked.simulator}，项目/TB=${org.project}/${org.testbench}。`);
     }
   }
   const recentRuns = (directState.runs || []).slice(0, 6);
@@ -932,13 +929,18 @@ function buildSimAgentWorkspaceContext() {
       : (simSourceState.fileName || simSourceState.projectName || '当前网表');
     lines.push(`当前电路来源：${label}（${simSourceState.origin}${simSourceState.sshTarget ? ' · ' + simSourceState.sshTarget : ''}）。`);
   }
+  if (simSourceState.origin === 'circuitgit' && simSourceState.workspaceRef) {
+    const {library_id, cell_id, view_id, branch, base_commit, workspace_revision, design_sha256} = simSourceState.workspaceRef;
+    lines.push('受管 TB 快照 ' + JSON.stringify({library_id, cell_id, view_id, branch, base_commit, workspace_revision, design_sha256}));
+    lines.push('先核对 read_state 的 workspace_ref 与 read_design 的磁盘版本。下方仅为编辑器入口预览，未应用输入不参与受管仿真。禁止用预览覆盖依赖。');
+  }
   const cleanNet = stripRnlCommentsForAgent(directDraft.netlist_text || '');
   if (cleanNet) {
     const maxChars = 9000;
-    const excerpt = cleanNet.length > maxChars ? cleanNet.slice(0, maxChars) + '\n... (网表已截断，保留前 9000 字符)' : cleanNet;
+    const excerpt = cleanNet.length > maxChars ? cleanNet.slice(0, maxChars) + '\n... (网表已截断，保留前 9000 字符，已同步的源码可用 read_source 分页读取)' : cleanNet;
     lines.push(`当前编辑网表（${simSourceState.fileName || 'input.scs'}，已省略 RNL 图形注释）：\n\`\`\`spectre\n${excerpt}\n\`\`\``);
   } else {
-    lines.push('当前网表内容为空（用户尚未在右侧 Library Manager 选入网表）。');
+    lines.push('当前编辑器没有网表预览。请核对绑定的根设计与工作树状态。');
   }
   return `${SIM_CTX_OPEN}\n${lines.join('\n')}\n${SIM_CTX_CLOSE}`;
 }
@@ -1335,7 +1337,13 @@ function buildDirectPreparePayload() {
   const includes = directDraft.include_dirs.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
   if (includes.length) payload.include_dirs = includes;
   const supKeys = Object.keys(simSourceState.supportFiles || {});
-  if (supKeys.length) payload.support_files = {...simSourceState.supportFiles};
+  if (simSourceState.origin==='circuitgit' && simSourceState.workspaceRef) {
+    payload.workspace_ref=simSourceState.workspaceRef;
+  }
+  if (payload.workspace_ref){
+    if(directDraft.netlist_text!==simSourceState.workingText)throw Error('应用网表修改到工作树后再仿真。');
+    delete payload.netlist_text;
+  }else if(supKeys.length)payload.support_files={...simSourceState.supportFiles};
   if (/^[a-f0-9]{40}$/.test(simSourceState.sourceCommit || '')) payload.source_commit = simSourceState.sourceCommit;
   const metaProject = (simSourceState.projectName || simSourceState.libraryName || '').trim();
   const metaLibrary = (simSourceState.libraryName || '').trim();
@@ -1444,10 +1452,11 @@ async function sendPromptToSimAgent(promptText) {
       await refreshCodexStatus();
     }
     openCodexEvents();
-    const fullText = `${buildSimAgentWorkspaceContext()}\n\n${userText}`;
+    const context = buildSimAgentWorkspaceContext();
+    const fullText = context.length + userText.length + 2 <= 24000 ? `${context}\n\n${userText}` : userText;
     request = {
       thread_id: codexPanelState.status.thread_id,
-      text: fullText.slice(0, 23800),
+      text: fullText,
       request_key: `codex-${crypto.randomUUID()}`,
       ...(codexPanelState.model.trim() ? {model: codexPanelState.model.trim()} : {}),
       ...(codexPanelState.reasoningEffort ? {reasoning_effort: codexPanelState.reasoningEffort} : {}),
@@ -1639,7 +1648,7 @@ function directAgentSetupPanel(hostsList) {
               <select id="sim-ai-effort" ${codexPanelState.busy || codexActiveTurn() ? 'disabled' : ''}>${effLabels.map(([v, l]) => `<option value="${v}" ${codexPanelState.reasoningEffort === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
             </label>
           </div>
-          <small class="subtle-note">支持原生 Codex 与通用 ACP 协议（Gemini、Claude Code、DeepSeek、Cursor、OpenCode、Kimi），已内置 SpiceOwl 5 大加速 Skill；日常查库/改参推荐选 Low/Medium 或 Flash 档响应更快。</small>
+          <small class="subtle-note">支持原生 Codex 与通用 ACP 协议（Gemini、Claude Code、DeepSeek、Cursor、OpenCode、Kimi、ZCode），已内置 SpiceOwl 5 大加速 Skill；日常查库/改参推荐选 Low/Medium 或 Flash 档响应更快。</small>
         </div>` : ''}
       <div id="sim-agent-guide" class="sim-agent-guide" ${hasChatMessages ? 'hidden' : ''}>
         <p class="subtle-note">直接用自然语言描述你想跑的仿真，或点下方快捷指令；对话开始后引导会自动收起。</p>
@@ -1687,8 +1696,8 @@ function directAgentSetupPanel(hostsList) {
       <p class="subtle-note">当前已由 ChipDock 统一托管项目与 AI 助手（Codex / ACP）对话，不再重复启动第二个 Agent。点击下方可携带当前仿真上下文直接回到 ChipDock AI 面板。</p>
       <div class="direct-actions" style="flex-wrap:wrap">
         ${isCircuitGitEmbedded()
-          ? `<button type="button" class="button primary small" data-action="circuitgit-ask-agent" data-prompt="请结合当前 SpiceOwl 仿真上下文，帮我检查配置并准备提交仿真。">✧ 在 ChipDock AI 中继续</button>
-             <button type="button" class="button secondary small" data-action="circuitgit-ask-agent" data-prompt="请读取 SpiceOwl 最新服务器池状态与最近仿真结果，帮我分析瓶颈或异常。">分析服务器与结果</button>
+          ? `<button type="button" class="button primary small" data-action="circuitgit-ask-agent" data-prompt="请结合当前 SpiceOwl 仿真上下文，检查配置并准备提交仿真。受管 TB 先核对磁盘工作树、依赖和模型绑定。">✧ 在 ChipDock AI 中继续</button>
+             <button type="button" class="button secondary small" data-action="circuitgit-ask-agent" data-prompt="请读取 SpiceOwl 最新服务器池状态与最近仿真结果，按各 run_id 的冻结输入分析瓶颈或异常，区分当前草稿与历史版本。">分析服务器与结果</button>
              <button type="button" class="button secondary small" data-action="circuitgit-ask-agent" data-prompt="请帮我检查并优化 SpiceOwl 的 night_watch.py 夜间值守规则。">调整夜间值守</button>`
           : `<a class="button primary small" href="${escape(simSourceState.returnUrl || circuitGitEntry)}" target="_blank" rel="noopener noreferrer">回到 ChipDock 对话 ↗</a>`}
       </div>

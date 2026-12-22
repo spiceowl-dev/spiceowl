@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GROUPS: dict[str, list[str]] = {
     "agent": [
         "tests/test_acp_bridge.py",
+        "tests/test_zcode_desktop_index.py",
         "tests/test_codex_bridge.py",
         "tests/test_codex_http.py",
         "tests/test_standalone_agent.py",
@@ -22,6 +23,7 @@ GROUPS: dict[str, list[str]] = {
         "tests/test_http.py",
         "tests/test_connector.py",
         "tests/test_cross_platform.py",
+        "tests/test_local_library.py",
     ],
     "ssh": [
         "tests/test_ssh_hosts.py",

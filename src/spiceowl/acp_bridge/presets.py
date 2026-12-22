@@ -197,10 +197,26 @@ ACP_PRESETS: tuple[dict, ...] = (
         "candidates": (("kimi", "acp"),),
         "default_auth_method": None,
     },
+    {
+        "id": "zcode",
+        "label": "ZCode (ACP)",
+        "protocol": "acp",
+        "description": "智谱 ZCode 桌面版自带的 Agent 运行时（通过 SpiceOwl 内置 ACP 桥接，复用本机 ZCode 里配置的模型 Provider 与插件，无需额外安装 Node/npm）。",
+        "install_hint": "安装 ZCode 桌面版，并在 ZCode 设置中添加一个 API Key 模型 Provider 后即可接入。",
+        "candidates": (),
+        "builtin_zcode_runtime_fallback": True,
+        "default_auth_method": None,
+    },
 )
 
 PRESET_MAP: dict[str, dict] = {row["id"]: row for row in ACP_PRESETS}
 KNOWN_BACKEND_IDS: frozenset[str] = frozenset(PRESET_MAP) | frozenset({"acp_custom"})
+
+
+def _zcode_runtime():
+    """Locate the bundled ZCode runtime (imported lazily: it looks up PATH through this module)."""
+    from .zcode_runtime import find_zcode_runtime
+    return find_zcode_runtime()
 
 
 def _parse_operator_custom_command(custom_command: str | list[str] | tuple[str, ...] | None) -> list[str] | None:
@@ -257,6 +273,8 @@ def resolve_acp_command(
         claude_exe = find_cli_executable("claude")
         if claude_exe:
             return [console_python_executable(), "-X", "utf8", "-m", "spiceowl.acp_bridge.claude_acp"], preset
+    if preset.get("builtin_zcode_runtime_fallback") and _zcode_runtime() is not None:
+        return [console_python_executable(), "-X", "utf8", "-m", "spiceowl.acp_bridge.zcode_acp"], preset
     return None, preset
 
 
@@ -288,10 +306,13 @@ def discover_agent_backends(
             if argv:
                 if "-m" in argv and any(str(tok).endswith("claude_acp") for tok in argv):
                     cmd_preview = "claude (内置 ACP)"
+                elif any(str(tok).endswith("zcode_acp") for tok in argv):
+                    runtime = _zcode_runtime()
+                    cmd_preview = f"{runtime.command_preview} (内置 ACP)" if runtime else "zcode app-server (内置 ACP)"
                 else:
                     cmd_preview = " ".join([Path(argv[0]).name, *argv[1:]])
             else:
-                cmd_preview = " ".join(preset["candidates"][0])
+                cmd_preview = " ".join(preset["candidates"][0]) if preset.get("candidates") else "zcode app-server"
             out.append({
                 "id": bid,
                 "label": preset["label"],

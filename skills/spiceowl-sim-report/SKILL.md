@@ -5,6 +5,8 @@ description: Deep authoring mode for rich, self-contained interactive HTML simul
 
 # SpiceOwl 深度交互式 HTML 仿真报告生成 SOP（Deep Authoring Mode）
 
+按 `run_id` 追溯冻结设计、完整依赖、配置、模型绑定及量测定义。工作树运行注明未提交状态和基线。不同版本分开报告，不能据同名 TB、历史 PR 或最新画布推定当前 CI 已通过。
+
 本技能定义 SpiceOwl Agent 进行**深度定制化、出版级、可离线独立打开、可二次迭代编辑**的 HTML 仿真工程报告的标准化流程，覆盖 **单次仿真（Single Run）**、**Testbench 汇总（Testbench Rollup）** 与 **项目汇总（Project Rollup）** 三个层级。
 
 ## 0. 双模式选择（Fast 极速高质量默认 vs Deep 深度创作）

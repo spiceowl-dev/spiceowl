@@ -20,7 +20,11 @@ description: Fast two-stage PVT & Monte Carlo signoff SOP: converge rapidly at T
 
 ## 2. 3 步并发执行标准调用
 
-### Step 1：准备批量矩阵（`batch_prepare`）
+### Step 1　准备批量矩阵（`batch_prepare`）
+
+先核实授权、工况和并发预算。受管设计用 `read_state`、`workspace_status` 和目标 TB 的 `read_design` 检查磁盘版本。显式传入匹配的 `workspace_ref` 对象（根三项、工作区、分支、基线、修订和库设计哈希）。省略 `netlist_template` 与 `support_files`，确保活动 TB 与目标一致。核对各子任务冻结的依赖、配置与模型。批量报告不能直接代替受管 CI 证据。
+
+以下模板示例仅用于独立项目。
 ```json
 {
   "operation": "batch_prepare",
@@ -38,7 +42,7 @@ description: Fast two-stage PVT & Monte Carlo signoff SOP: converge rapidly at T
   }
 }
 ```
-> 若只需补跑少数独立角且直接用 `submit(netlist_edits=...)`：一旦 `find` 报错，立刻读错误回显的 `Current include/section lines` 精准修正，**绝不盲目重试同一错误字符串**。
+> 仅独立项目若只需补跑少数独立角且直接用 `submit(netlist_edits=...)`：一旦 `find` 报错，立刻读错误回显的 `Current include/section lines` 精准修正，**绝不盲目重试同一错误字符串**。
 
 ### Step 2：并发派发与自动回收（`batch_dispatch` + `batch_report`）
 - 调用 `spiceowl_direct_control(operation="batch_dispatch", arguments={"batch_id": "ota5t-pvt-r6", "limit": 5})` 一次并发启动（根据主机空闲核数与 License 余量控制并发度，避免打爆 License）。

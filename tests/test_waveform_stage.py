@@ -344,7 +344,7 @@ class WaveformStageTests(unittest.TestCase):
         self.assertEqual(built["plot_manifest"][0]["signals"], ["TT", "SS", "FF"])
         self.assertTrue(any("超过上限 10" in w for w in built["warnings"]))
 
-    def test_all_14_skills_exist_and_are_byte_identical(self) -> None:
+    def test_all_builtin_skills_exist_and_are_byte_identical(self) -> None:
         expected_new = {
             "spiceowl-pdk-profile-cache",
             "spiceowl-analog-measure-templates",
@@ -353,7 +353,8 @@ class WaveformStageTests(unittest.TestCase):
             "spiceowl-circuit-vcs-ci",
         }
         names = {item["name"] for item in list_skills()["skills"]}
-        self.assertEqual(len(names), 14)
+        self.assertIn("rnl-syntax", names)
+        self.assertEqual(len(names), 15)
         self.assertTrue(expected_new.issubset(names))
         repo_root = Path(__file__).resolve().parents[1]
         for name, meta in BUILTIN_SKILLS.items():

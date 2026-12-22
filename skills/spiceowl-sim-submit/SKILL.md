@@ -1,7 +1,15 @@
 ---
 name: spiceowl-sim-submit
-description: Fast, standardized Virtuoso-free simulation submission SOP for SpiceOwl Agents (1-call submit, surgical netlist_edits, Project/TB archiving, and post-run waveform/ADC skills).
+description: Submit authorized simulations from managed working trees or standalone netlists, freeze dependencies and reconcile run identity.
 ---
+
+## 受管电路库优先
+
+1. 在 `chipdock_workbench` 调用 `read_state`、`workspace_status`，按目标 TB 的 `library_id`、`cell_id`、`view_id` 执行 `read_design`。工作树允许未提交改动。等待应用写盘，指出尚未应用的输入。检查直接 include、完整依赖、仿真配置、模型声明与主机验证状态。缺失绑定时停止，保留原始诊断。
+2. 按 `instance_path` 读取目标定义。活动 `read_source` 原文的 `sha256` 和 `design_sha256` 用于 `edit_design_vars` 或 `load_rnl`。多文件改动走 `apply_changes` 的规范路径与库哈希。核对磁盘回读和 `impact`。`spiceowl_ui_configure` 仅调整 UI 草稿。
+3. 单次 `prepare` 或 `submit` 前刷新 `read_state`。核对 `active_circuit.workspace_ref` 与目标 TB 的最新库身份一致，传 `host_id`、唯一 `run_key` 和 `active_circuit.design_sha256`（活动投影哈希）。省略 `netlist_text`、`support_files`、`netlist_edits` 和 `append_netlist`。没有对应活动绑定时，先打开目标或按授权用 `run_tb_ci` 的显式启动路径。禁止用当前其他画布代替。
+4. PVT/MC 的 `batch_prepare` 显式传目标根的 `workspace_ref`，省略模板与依赖覆盖。先确认授权与预算。冻结后用原 `run_id` 或 `batch_id` 跟踪，工作树后续改动不改变运行输入。关联 CI 按 `spiceowl-circuit-vcs-ci` 核对完整证据。`base_commit` 仅标识基线。
+5. 下面的远端打开、网表覆盖和提交示例只用于独立项目。独立运行不自动成为正式库验收证据。
 
 # SpiceOwl 标准化仿真提交 SOP（Virtuoso-Free）
 
@@ -14,8 +22,8 @@ description: Fast, standardized Virtuoso-free simulation submission SOP for Spic
 
 ## 2. 5 步极速标准化提交流程
 
-### Step 1：先读 `[SPICEOWL_CTX]`，严禁重复探测主机
-- 优先直接读取消息中附带的 `[SPICEOWL_CTX]`（已包含实时主机 CPU/内存/运行中仿真、FlexLM 仿真器 License 余量、当前工作台网表与 Maestro 配置）。
+### Step 1　复用现有上下文
+有 `[SPICEOWL_CTX]` 时先复用。缺失时用 `chipdock_workbench` 的 `read_state`、`read_source` 与 `spiceowl_list_hosts` 核对工程和主机。仿真迭代不要求图形坐标，交付电路时须补全布局走线。
 - 当 `[SPICEOWL_CTX]` 已提供实时主机 CPU/内存与 FlexLM License 时，**严禁重复调用**审批型工具 `spiceowl_probe_host` 或 `spiceowl_scan_resources`（除非用户明确要求重新探测或刷新）。
 - 若需在多台主机间评估资源余量，调用零审批只读工具 `spiceowl_list_hosts` / `spiceowl_recommend_hosts`。
 
@@ -39,7 +47,7 @@ description: Fast, standardized Virtuoso-free simulation submission SOP for Spic
 - 需要同步更新网页草稿参数或编辑器内容时，调用零审批工具 `spiceowl_ui_configure`（支持 `netlist_edits`、`append_netlist`、`host_id`、`cpus`、`memory_gib`、`wall_seconds`、`output_format` 等）。
 
 ### Step 4：一键单步提交（`operation="submit"`）
-- 使用 **`spiceowl_direct_control(operation="submit", ...)`**，仅需 **1 次审批 + 1 次 SSH** 完成 `prepare + stage + launch`：
+- `submit` 合并准备、上传与启动。授权随通道、权限和策略变化。省略 netlist_text 时复用当前工程与依赖，显式传网表须同时带上所需 support_files。外部 MCP 通过现有 run_id 查询结果，不依赖主动通知。
   ```json
   {
     "operation": "submit",
@@ -62,9 +70,9 @@ description: Fast, standardized Virtuoso-free simulation submission SOP for Spic
   - 同回合提交的多个任务自动共享同一提交组（`submission_group_id = turn:<turn_id>`），在「仿真总览」按 Project/TB 整洁归档。
 - 若已有 `prepared` 状态的任务，使用 `spiceowl_direct_control(operation="stage_and_launch", arguments={"run_id": "<run_id>"})` 一键上传并启动。
 
-### Step 5：自动监控、自动拉取与自动汇报归档（Auto-Watch → Auto-Collect → Auto-Report）
+### Step 5　核对任务状态、采集和报告
 - 提交后简明汇报 `run_id`、目标主机（`host_id`）、项目/TB（`project` / `testbench`）及当前状态（`state`），并提示用户在网页「仿真总览（`overview`）」实时查看进度。
-- **自动监控与自动回收**：仿真提交后，SpiceOwl 后台每数秒自动轮询远端状态，任务进入终态后自动执行 `collect` 拉取结果，并向 Agent 推送 `[SpiceOwl 仿真完成自动汇报 · <run_id>]` 通知（提交后无需手动循环轮询）。
+- 按实际值守和回收配置检查任务。外部 MCP 不接收主动通知，通过原 `run_id` 核对状态、采集和量测。
 - **自动撰写并归档交互式 HTML AI 工程报告（默认极速模式）**：收到 `[SpiceOwl 仿真完成自动汇报 · <run_id>]` 通知后，**默认优先遵循 `spiceowl-sim-report-fast`**，调用零审批工具 `spiceowl_direct_control(operation="render_fast_report", ...)`（单次仿真）或 `render_fast_scope_report`（TB/Project 汇总），由 SpiceOwl 内置模板与 SVG 绘图引擎在 **1 次调用内**自动绘出波形图并归档至总览卡片；仅当用户明确要求定制排版或特殊图表时，再按 `spiceowl-sim-report` 生成自定义 HTML 并调用 `save_ai_report` / `save_scope_report`。后续随时可通过 `spiceowl_direct_read(operation="ai_report" | "scope_reports" | "scope_report", ...)` 回读已归档报告。
 - **按需后处理技能**：
   - 波形读取/周期分析/模拟指标：`spiceowl_direct_read`（`waveform_index`、`waveform_query`、`waveform_cycles`、`waveform_measure`、`report`、`ai_report`）；

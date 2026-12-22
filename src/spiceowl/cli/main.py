@@ -280,6 +280,7 @@ def parser():
     serve.add_argument("--enable-direct-exec", action="store_true", help="Expose standalone SSH Direct / LSF / Slurm execution tools to the local Codex window (still requires human tool approval).")
     serve.add_argument("--allowed-origin", action="append", default=None, help="Additional allowed web origin(s) for CORS/token requests (repeatable).")
     serve.add_argument("--frame-ancestor", action="append", default=None, help="Explicit parent origin(s) permitted to embed the SpiceOwl UI in an iframe (repeatable).")
+    serve.add_argument("--library-workspace", help="Explicit local Git circuit library workspace root (also configurable via SPICEOWL_LIBRARY_WORKSPACE).")
     serve.add_argument("--headless", action="store_true", help="Run silently as the local Connector for https://spiceowl-dev.github.io/spiceowl/ without promoting a second local web UI.")
     srv_cmd = commands.add_parser("server", help="Run or manage the persistent, authenticated SpiceOwl remote server (equivalent to spiceowl-server).")
     srv_cmd.add_argument("server_args", nargs=argparse.REMAINDER, help="Arguments passed to spiceowl-server (e.g. start, passwd, stop, status, logs, code, --local-only).")
@@ -1305,6 +1306,7 @@ def main(argv=None):
                     enable_direct_exec=args.enable_direct_exec,
                     allowed_origins=extra_origins,
                     frame_ancestors=frame_ancestors or None,
+                    library_workspace=args.library_workspace or os.environ.get("SPICEOWL_LIBRARY_WORKSPACE"),
                 )
                 ports_to_try = (
                     candidate_connector_ports(args.port)

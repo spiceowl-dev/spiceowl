@@ -5,6 +5,8 @@ description: Standardized Spectre multi-analysis testbench & measurement recipes
 
 # SpiceOwl 常见模拟电路标准化测量模板库（Analog Measure Templates）
 
+受管 TB 仅保留本层激励、分析及直接引用。修改量测定义时更新登记配置并核对冻结输入。复用旧运行必须通过 `run_tb_ci` 的设计、模型、工况和量测身份检查。
+
 本技能提供 5 类高频模拟电路的**一版多测 Spectre 分析打包模板**与**原生 SpiceOwl 波形提取口诀**，避免每次从头试错测试台语句或手写脆弱的 ASCII 正则脚本。
 
 ## 0. 通用提速铁律
@@ -85,7 +87,7 @@ tranStart tran stop=20u errpreset=moderate
 ## 5. ADC 前端 / 采样保持 / DAC（使用 `spiceowl_adctools`）
 
 - 瞬态相干采样跑完后，**直接调用确定性工具 `spiceowl_adctools`**（零审批，不手写 FFT）：
-  - `coherent_fft`：提取 **SNDR、SFDR、SNR、THD、ENOB** 及各次谐波；
+  - `coherent_fft` 传入 samples、backend、sample_rate_hz、fundamental_hz，采样窗须涵盖整数周期。提取 **SNDR、SFDR、SNR、THD、ENOB** 及各次谐波；
   - `sine_fit4`：四参数正弦拟合残差；
   - `histogram_linearity`：DNL / INL；
   - `tran_metrics` / `ac_metrics` / `dc_op_metrics`：通用时域/频域/工作点无损提取。

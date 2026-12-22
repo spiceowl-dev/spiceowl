@@ -384,6 +384,20 @@ class TestSshBrowseAndImportExecution(unittest.TestCase):
 
 
 class TestVirtuosoRnlInjection(unittest.TestCase):
+    def test_remote_dump_uses_dedicated_master_symbol_handle(self):
+        # Accessing an instance's master through inst~>master made the local
+        # schematic `cv` in Virtuoso resolve to trans_ulvt_mac/symbol.  Their
+        # comparator and calibration mux then lost all wires and schematic
+        # terminals.  Keep symbol capture on a separately opened view handle.
+        from spiceowl.onboarding.virtuoso_rnl import REMOTE_OA_DUMP_SKILL
+
+        self.assertNotIn("master = inst~>master", REMOTE_OA_DUMP_SKILL)
+        self.assertIn(
+            'errset(master = dbOpenCellViewByType(ilib icell iview "" "r") nil)',
+            REMOTE_OA_DUMP_SKILL,
+        )
+        self.assertIn("dbClose(master)", REMOTE_OA_DUMP_SKILL)
+
     def test_multi_level_subckt_bundle_junction_and_line2_header(self):
         from spiceowl.onboarding.virtuoso_rnl import inject_rnl_geometry
 
@@ -442,8 +456,20 @@ class TestVirtuosoRnlInjection(unittest.TestCase):
                     "terms": [
                         {"name": "IN", "dir": "input", "bBox": [-0.55, -0.05, -0.45, 0.05]},
                         {"name": "OUT", "dir": "output", "bBox": [0.45, -0.05, 0.55, 0.05]},
+                        {"name": "VDD", "dir": "inputOutput", "bBox": [-0.05, 0.45, 0.05, 0.55]},
+                        {"name": "VSS", "dir": "inputOutput", "bBox": [-0.05, -0.55, 0.05, -0.45]},
                     ],
-                    "shapes": [{"type": "rect", "layer": "device", "purpose": "drawing", "bBox": [-0.5, -0.5, 0.5, 0.5]}],
+                    "shapes": [
+                        {"type": "rect", "layer": "device", "purpose": "drawing", "bBox": [-0.5, -0.5, 0.5, 0.5]},
+                        # Virtuoso's symbol selection box is stored on the "instance" layer. It is
+                        # invisible in Virtuoso and must not become RNL artwork.
+                        {"type": "rect", "layer": "instance", "purpose": "drawing", "bBox": [-0.25, -0.25, 0.75, 0.75]},
+                        {"type": "line", "layer": "instance", "purpose": "drawing", "pts": [[-0.25, 0.75], [0.75, 0.75]]},
+                        # These metadata labels are not artwork, but they still position the
+                        # exported name/model text and must be kept.
+                        {"type": "label", "layer": "instance", "purpose": "label", "text": "cdsName", "xy": [-0.75, -0.25]},
+                        {"type": "label", "layer": "instance", "purpose": "label", "text": "partName", "xy": [0.0, -0.75]},
+                    ],
                 },
                 "pdk/nch/symbol": {
                     "lib": "pdk", "cell": "nch", "view": "symbol", "dbu": 160.0,
@@ -478,6 +504,26 @@ class TestVirtuosoRnlInjection(unittest.TestCase):
         self.assertIn('$IO_PORT @ATTACH &"OUT"', annotated)
         self.assertIn('$JUNCTION @ATTACH %p', annotated)
         self.assertIn('#"I0":2', annotated)
+        # Keep the real device rectangle but omit the OA instance/selection box
+        # from both the emitted artwork and the computed symbol box.
+        self.assertIn("@RECTANGLE {(-8, -8) (8, 8)}", annotated)
+        self.assertNotIn("@RECTANGLE {(-4, -4) (12, 12)}", annotated)
+        self.assertNotIn("@LINE {(-4, 12) (12, 12)}", annotated)
+        self.assertIn("%block_symbol = @DEFINE-SYMBOL(box=[-8, -8, 8, 8])", annotated)
+        self.assertIn('=> @PLACE(-12, -4)', annotated)
+        self.assertIn('=> @PLACE(0, -12)', annotated)
+        from spiceowl.rnl_design import split_export, Design
+        root, children = split_export(annotated, {})
+        self.assertNotIn('subckt InvBlock', root)
+        self.assertIn('# @SET-SYMBOL %block_symbol', children['cells/InvBlock.scs'])
+        self.assertEqual(Design(root, children, external=['nch']).target(instance_path='I0'), 'cells/InvBlock.scs')
+        from spiceowl.domain.common import DomainError
+        with self.assertRaisesRegex(DomainError, "terminals"):
+            Design(
+                root,
+                {"cells/InvBlock.scs": children["cells/InvBlock.scs"].replace("terminal=3", 'terminal="bad"')},
+                external=['nch'],
+            )
 
     def test_failed_oa_geometry_returns_original_netlist(self):
         from spiceowl.onboarding.virtuoso_rnl import inject_rnl_geometry
@@ -486,6 +532,128 @@ class TestVirtuosoRnlInjection(unittest.TestCase):
         out, stats = inject_rnl_geometry(src, {"ok": False})
         self.assertEqual(out, src)
         self.assertFalse(stats["applied"])
+
+    def test_vector_bus_pins_wires_and_ports_keep_scalar_spectre_names(self):
+        from spiceowl.onboarding.virtuoso_rnl import (
+            _indexed_terminal_members,
+            inject_rnl_geometry,
+        )
+
+        self.assertEqual(
+            _indexed_terminal_members("VIN<1:0>"),
+            ["VIN_1", "VIN_0"],
+        )
+        self.assertEqual(
+            _indexed_terminal_members("SLCT<0:1>"),
+            ["SLCT_0", "SLCT_1"],
+        )
+        self.assertEqual(
+            _indexed_terminal_members("VREF<3>"),
+            ["VREF_3"],
+        )
+        netlist = "\n".join([
+            "// Generated for: spectre",
+            "simulator lang=spectre",
+            "global 0",
+            "subckt BusBlock VIN_1 VIN_0 VOUT VSS",
+            "    R0 (VIN_0 VOUT) resistor r=1k",
+            "    R1 (VIN_1 VOUT) resistor r=1k",
+            "    R2 (VOUT VSS) resistor r=1k",
+            "ends BusBlock",
+            "I0 (A_1 A_0 OUT 0) BusBlock",
+            "RTOP (OUT 0) resistor r=1k",
+        ]) + "\n"
+        res_shape = {
+            "type": "rect", "layer": "device", "purpose": "drawing",
+            "bBox": [-0.5, -0.1, 0.5, 0.1],
+        }
+        oa_geom = {
+            "ok": True,
+            "top": {"lib": "demo_lib", "cell": "tb_top", "view": "schematic"},
+            "cells": [
+                {
+                    "lib": "demo_lib", "cell": "BusBlock", "view": "schematic", "dbu": 160.0,
+                    "instances": [
+                        {"name": "R0", "lib": "analogLib", "cell": "res", "view": "symbol", "purpose": "",
+                         "xy": [4.0, 2.0], "orient": "R0", "nlAction": "",
+                         "instTerms": [["PLUS", "VIN_1"], ["MINUS", "VOUT"]]},
+                        {"name": "R1", "lib": "analogLib", "cell": "res", "view": "symbol", "purpose": "",
+                         "xy": [4.0, 4.0], "orient": "R0", "nlAction": "",
+                         "instTerms": [["PLUS", "VIN_0"], ["MINUS", "VOUT"]]},
+                        {"name": "R2", "lib": "analogLib", "cell": "res", "view": "symbol", "purpose": "",
+                         "xy": [4.0, 0.0], "orient": "R0", "nlAction": "",
+                         "instTerms": [["PLUS", "VOUT"], ["MINUS", "VSS"]]},
+                    ],
+                    "terminals": [
+                        {"name": "VIN<0:1>", "dir": "input", "xy": [0.0, 4.0], "bBox": None, "orient": "R0"},
+                        {"name": "VOUT", "dir": "output", "xy": [8.0, 4.0], "bBox": None, "orient": "R0"},
+                        {"name": "VSS", "dir": "input", "xy": [4.0, -2.0], "bBox": None, "orient": "R0"},
+                    ],
+                    "wires": [
+                        {"net": "VIN<0:1>", "pts": [[0.0, 4.0], [1.0, 4.0], [1.0, 2.0], [4.0, 2.0]]},
+                        {"net": "VOUT", "pts": [[0.0, 7.0], [8.0, 7.0]]},
+                    ],
+                    "labels": [],
+                },
+                {
+                    "lib": "demo_lib", "cell": "tb_top", "view": "schematic", "dbu": 160.0,
+                    "instances": [
+                        {"name": "I0", "lib": "demo_lib", "cell": "BusBlock", "view": "symbol", "purpose": "",
+                         "xy": [0.0, 0.0], "orient": "R0", "nlAction": "",
+                         "instTerms": [["VIN<1:0>", "A_1,A_0"], ["VOUT", "OUT"], ["VSS", "0"]]},
+                        {"name": "RTOP", "lib": "analogLib", "cell": "res", "view": "symbol", "purpose": "",
+                         "xy": [6.0, 0.0], "orient": "R0", "nlAction": "",
+                         "instTerms": [["PLUS", "OUT"], ["MINUS", "0"]]},
+                    ],
+                    "terminals": [],
+                    "wires": [{"net": "A_1,A_0", "pts": [[0.0, 2.0], [2.0, 2.0]]}],
+                    "labels": [],
+                },
+            ],
+            "symbols": {
+                "demo_lib/BusBlock/symbol": {
+                    "lib": "demo_lib", "cell": "BusBlock", "view": "symbol", "dbu": 160.0,
+                    "bBox": [-0.5, -1.0, 0.5, 1.0], "termOrder": [],
+                    "terms": [
+                        {"name": "VIN<1:0>", "dir": "input", "bBox": [-0.55, 0.05, -0.45, 0.15]},
+                        {"name": "VOUT", "dir": "output", "bBox": [0.45, 0.45, 0.55, 0.55]},
+                        {"name": "VSS", "dir": "input", "bBox": [0.45, -0.55, 0.55, -0.45]},
+                    ],
+                    "shapes": [{
+                        "type": "rect", "layer": "device", "purpose": "drawing",
+                        "bBox": [-0.5, -1.0, 0.5, 1.0],
+                    }],
+                },
+                "analogLib/res/symbol": {
+                    "lib": "analogLib", "cell": "res", "view": "symbol", "dbu": 160.0,
+                    "bBox": [-0.5, -0.1, 0.5, 0.1], "termOrder": ["PLUS", "MINUS"],
+                    "terms": [
+                        {"name": "PLUS", "dir": "inputOutput", "bBox": [-0.55, -0.05, -0.45, 0.05]},
+                        {"name": "MINUS", "dir": "inputOutput", "bBox": [0.45, -0.05, 0.55, 0.05]},
+                    ],
+                    "shapes": [res_shape],
+                },
+            },
+        }
+        annotated, stats = inject_rnl_geometry(netlist, oa_geom)
+
+        self.assertTrue(stats["applied"])
+        # The vector symbol pin bundles its two flattened subcircuit ports and
+        # exposes both terminal ids.  No synthetic fill-port remains for them.
+        self.assertIn('@PIN(terminal=[1, 2], label="VIN<1:0>");', annotated)
+        # A vector pin is one visible tag at its OA anchor. Other flattened
+        # bits remain subcircuit ports but are excluded from automatic fill,
+        # so a wide bus does not become a wall of generated arrowheads.
+        self.assertIn('$IO_PORT @ATTACH &"VIN_0"', annotated)
+        self.assertIn('@TEXT("VIN<0:1>", key="name")', annotated)
+        self.assertIn('{&"VIN_1"} @REMOVE-FROM $PORT_FILL_SET', annotated)
+        self.assertNotIn('$IO_PORT @ATTACH &"VIN_1"', annotated)
+        # Bus wire uses a set of the actual Spectre scalar nets.  The OA
+        # low-to-high bus and comma-joined top-level net are both resolved.
+        self.assertIn('{&"VIN_0" &"VIN_1"} @WIRE(mode="straight")', annotated)
+        self.assertIn('{&"A_1" &"A_0"} @WIRE(mode="straight")', annotated)
+        self.assertNotIn('&"VIN<0:1>"', annotated)
+        self.assertEqual(stats["ports"], 3)  # VIN<0:1> (one bus tag), VOUT, VSS
 
 
 class TestCircuitGitEntryContractAndHttp(unittest.TestCase):
@@ -1409,7 +1577,8 @@ class TestCircuitGitEntryContractAndHttp(unittest.TestCase):
                     },
                 })
                 self.assertTrue(loaded["applied"])
-                self.assertTrue(loaded["synced_to_ui"])
+                self.assertTrue(loaded["ui_queued"])
+                self.assertFalse(loaded["synced_to_ui"])
                 self.assertEqual(loaded["cell_name"], "tb_const_gain_amplifier")
                 self.assertEqual(entry_box["entry"]["cell_name"], "tb_const_gain_amplifier")
                 self.assertEqual(patches[-1][0], "chipdock_action")
@@ -1470,7 +1639,7 @@ class TestCircuitGitEntryContractAndHttp(unittest.TestCase):
                 st = disp.dispatch("chipdock_workbench", {"operation": "read_state", "arguments": {}})
                 self.assertEqual(st["active_circuit"]["cell_name"], "tb_const_gain_amplifier")
                 self.assertTrue(st["circuitgit_entry_active"])
-                self.assertEqual(len(st["builtin_projects"]), 3)
+                self.assertEqual([p["project"] for p in st["builtin_projects"]], ["5t-ota", "1g-adc"])
 
                 # Invalid edit_design_vars rejected
                 with self.assertRaises(DomainError):
@@ -1544,7 +1713,8 @@ class TestCircuitGitEntryContractAndHttp(unittest.TestCase):
                 self.assertEqual(created["operation"], "new_project")
                 self.assertEqual(created["cell_name"], "ldo_core")
                 self.assertFalse(created["rnl_applied"])
-                self.assertTrue(created["auto_layout_expected"])
+                self.assertFalse(created["auto_layout_expected"])
+                self.assertTrue(created["iteration_draft"])
                 self.assertIsNone(source_box["ssh_target"])
                 self.assertIsNone(source_box["remote_path"])
                 self.assertEqual(source_box["support_files"], {})
@@ -1577,7 +1747,8 @@ class TestCircuitGitEntryContractAndHttp(unittest.TestCase):
                 })
                 self.assertTrue(loaded_plain["fresh_project"])
                 self.assertFalse(loaded_plain["rnl_applied"])
-                self.assertTrue(loaded_plain["auto_layout_expected"])
+                self.assertFalse(loaded_plain["auto_layout_expected"])
+                self.assertTrue(loaded_plain["iteration_draft"])
                 self.assertIsNone(source_box["ssh_target"])
                 self.assertEqual(source_box["support_files"], {})
                 self.assertFalse(source_box["maestro_applied"])
@@ -1637,7 +1808,8 @@ class TestCircuitGitEntryContractAndHttp(unittest.TestCase):
                     },
                 })
                 t.join(timeout=2.0)
-                self.assertTrue(with_receipt["render_verified"])
+                self.assertTrue(with_receipt["receipt_received"])
+                self.assertFalse(with_receipt["render_verified"])  # browser supplied no source hash
                 self.assertEqual(with_receipt["render_receipt"]["status"], "ready")
                 self.assertEqual(with_receipt["render_receipt"]["stats"]["placed_instances"], 3)
 
@@ -1817,6 +1989,216 @@ class TestCircuitGitEntryContractAndHttp(unittest.TestCase):
                     disp.dispatch("chipdock_workbench", {"operation": "manage_panels", "arguments": {"preset": "unknown"}})
             finally:
                 ctrl.close()
+
+
+class TestOaEscapedCdsLibNames(unittest.TestCase):
+    """Verify Cadence OpenAccess #XX name decoding/encoding across browse, find, si export, and shadow check."""
+
+    def _load_remote_ns(self, payload: dict | None = None) -> dict:
+        from spiceowl.onboarding import ssh_import
+
+        src = ssh_import._REMOTE_PY
+        cutoff = src.index("\naction = PAYLOAD['action']\n")
+        body = src[:cutoff]
+        default_payload = {
+            "action": "browse",
+            "path": ".",
+            "query": "",
+            "max_entries": 200,
+            "max_file_bytes": ssh_import.MAX_FILE_BYTES,
+            "max_total_bytes": ssh_import.MAX_TOTAL_IMPORT_BYTES,
+            "max_support_files": ssh_import.MAX_SUPPORT_FILES,
+            "allowed_exts": sorted(ssh_import.ALLOWED_CIRCUIT_EXTS),
+            "sensitive_exact": sorted(ssh_import._SENSITIVE_EXACT),
+            "sensitive_suffixes": list(ssh_import._SENSITIVE_SUFFIXES),
+            "sensitive_substrings": list(ssh_import._SENSITIVE_SUBSTRINGS),
+            "include_maestro": False,
+            "preserve_rnl": False,
+        }
+        if payload:
+            default_payload.update(payload)
+        encoded = base64.b64encode(json.dumps(default_payload).encode("utf-8")).decode("ascii")
+        code = body.replace("__PAYLOAD_B64__", encoded)
+        ns: dict = {}
+        exec(compile(code, "<ssh_import_remote_py>", "exec"), ns)
+        return ns
+
+    def test_oa_decode_and_encode_roundtrip(self):
+        ns = self._load_remote_ns()
+        decode = ns["oa_decode_name"]
+        encode = ns["oa_encode_cds_name"]
+
+        self.assertEqual(decode("LLM4ADC#2dTest#2d2026#2d10#2d22"), "LLM4ADC-Test-2026-10-22")
+        self.assertEqual(decode("my#20lib#23v1"), "my lib#v1")
+        self.assertEqual(decode("plain_lib.1"), "plain_lib.1")
+        # Non-printable escapes are left intact
+        self.assertEqual(decode("bad#0alib"), "bad#0alib")
+
+        self.assertEqual(encode("LLM4ADC-Test-2026-10-22"), "LLM4ADC#2dTest#2d2026#2d10#2d22")
+        # Idempotent when given an already OA-escaped disk/cds.lib token
+        self.assertEqual(encode("LLM4ADC#2dTest#2d2026#2d10#2d22"), "LLM4ADC#2dTest#2d2026#2d10#2d22")
+        self.assertEqual(encode("my lib"), "my#20lib")
+
+    def test_parse_cds_lib_find_and_browse_oa_escaped_library(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            lib_dir = root / "LLM4ADC#2dTest#2d2026#2d10#2d22"
+            sch_dir = lib_dir / "ADC#2dCMP" / "schematic"
+            sch_dir.mkdir(parents=True)
+            (sch_dir / "sch.oa").write_bytes(b"OA_STUB")
+            cds_path = root / "cds.lib"
+            cds_path.write_text(
+                f"DEFINE LLM4ADC#2dTest#2d2026#2d10#2d22 {lib_dir}\n",
+                encoding="utf-8",
+            )
+
+            ns = self._load_remote_ns({"action": "browse", "path": str(root)})
+            libs = ns["parse_cds_lib"](str(root))
+            self.assertEqual(
+                libs,
+                [{
+                    "name": "LLM4ADC-Test-2026-10-22",
+                    "cds_name": "LLM4ADC#2dTest#2d2026#2d10#2d22",
+                    "path": str(lib_dir),
+                }],
+            )
+
+            found_cds, found_name, defined = ns["find_cds_lib_for_library"](str(lib_dir))
+            self.assertEqual(found_cds, str(cds_path))
+            self.assertEqual(found_name, "LLM4ADC-Test-2026-10-22")
+            self.assertTrue(defined)
+
+            browse_root = ns["do_browse"]()
+            self.assertTrue(browse_root["ok"])
+            self.assertEqual(
+                browse_root["cds_libraries"],
+                [{"name": "LLM4ADC-Test-2026-10-22", "cds_name": "LLM4ADC#2dTest#2d2026#2d10#2d22", "path": str(lib_dir)}],
+            )
+
+            ns_cell = self._load_remote_ns({"action": "browse", "path": str(lib_dir / "ADC#2dCMP")})
+            browse_cell = ns_cell["do_browse"]()
+            vctx = browse_cell["virtuoso_context"]
+            self.assertEqual(vctx["lib_name"], "LLM4ADC-Test-2026-10-22")
+            self.assertEqual(vctx["cell_name"], "ADC-CMP")
+            self.assertEqual(vctx["view_name"], "schematic")
+
+            ns_find = self._load_remote_ns({"action": "find", "path": str(root), "query": "LLM4ADC-Test ADC-CMP"})
+            found = ns_find["do_find"]()
+            self.assertTrue(found["ok"])
+            sch_matches = [m for m in found["matches"] if m["kind"] == "schematic"]
+            self.assertEqual(len(sch_matches), 1)
+            self.assertEqual(sch_matches[0]["lib_name"], "LLM4ADC-Test-2026-10-22")
+            self.assertEqual(sch_matches[0]["cell_name"], "ADC-CMP")
+
+            # Fallback when no cds.lib defines the library directory
+            cds_path.unlink()
+            fallback_cds, fallback_name, fallback_defined = ns["find_cds_lib_for_library"](str(lib_dir))
+            self.assertIsNone(fallback_cds)
+            self.assertEqual(fallback_name, "LLM4ADC-Test-2026-10-22")
+            self.assertFalse(fallback_defined)
+
+    def test_export_schematic_uses_decoded_si_env_and_encoded_cds_lib(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            lib_dir = root / "LLM4ADC#2dTest#2d2026#2d10#2d22"
+            sch_dir = lib_dir / "ADC#2dCMP" / "schematic"
+            sch_dir.mkdir(parents=True)
+            (sch_dir / "sch.oa").write_bytes(b"OA_STUB")
+            cds_path = root / "cds.lib"
+            cds_path.write_text(
+                f"DEFINE LLM4ADC#2dTest#2d2026#2d10#2d22 {lib_dir}\n",
+                encoding="utf-8",
+            )
+
+            recorded: list[dict] = []
+
+            def fake_run_si(work_dir, forced_env=None):
+                wd = Path(work_dir)
+                recorded.append({
+                    "cds_lib": (wd / "cds.lib").read_text(encoding="utf-8"),
+                    "si_env": (wd / "si.env").read_text(encoding="utf-8"),
+                })
+                (wd / "netlistHeader").write_text("simulator lang=spectre\nglobal 0\n", encoding="utf-8")
+                (wd / "netlist").write_text("R0 (IN OUT) resistor r=1k\n", encoding="utf-8")
+                return "si", None, None, ""
+
+            ns = self._load_remote_ns({"action": "export_schematic", "path": str(sch_dir)})
+            ns["_run_si_netlist"] = fake_run_si
+            res = ns["do_export_schematic"]()
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(res["lib_name"], "LLM4ADC-Test-2026-10-22")
+            self.assertEqual(res["cell_name"], "ADC-CMP")
+            self.assertIn('simLibName = "LLM4ADC-Test-2026-10-22"', recorded[0]["si_env"])
+            self.assertIn('simCellName = "ADC-CMP"', recorded[0]["si_env"])
+            self.assertIn(f"SOFTINCLUDE {cds_path}", recorded[0]["cds_lib"])
+            self.assertNotIn("DEFINE ", recorded[0]["cds_lib"])
+
+            # Without cds.lib defining the library, cds.lib must emit OA-encoded DEFINE token
+            cds_path.unlink()
+            recorded.clear()
+            ns2 = self._load_remote_ns({"action": "export_schematic", "path": str(sch_dir)})
+            ns2["_run_si_netlist"] = fake_run_si
+            res2 = ns2["do_export_schematic"]()
+            self.assertTrue(res2["ok"], res2)
+            self.assertIn('simLibName = "LLM4ADC-Test-2026-10-22"', recorded[0]["si_env"])
+            self.assertIn(f"DEFINE LLM4ADC#2dTest#2d2026#2d10#2d22 {lib_dir}", recorded[0]["cds_lib"])
+
+    def test_shadow_check_and_extract_cadence_error_with_oa_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            lib_dir = root / "LLM4ADC#2dTest#2d2026#2d10#2d22"
+            sch_dir = lib_dir / "ADC#2dCMP" / "schematic"
+            work_dir = root / "work"
+            sch_dir.mkdir(parents=True)
+            work_dir.mkdir()
+            (sch_dir / "sch.oa").write_bytes(b"OA_STUB")
+            cds_path = root / "cds.lib"
+            cds_path.write_text(
+                f"DEFINE LLM4ADC#2dTest#2d2026#2d10#2d22 {lib_dir}\n",
+                encoding="utf-8",
+            )
+
+            ns = self._load_remote_ns()
+            err_text = ns["_extract_cadence_error"](
+                "ERROR (OSSHNL-103): Unable to open the design, library 'LLM4ADC#2dTest#2d2026#2d10#2d22'.\n"
+                "*WARNING* (DB-270210): dbOpenCellViewByType: library 'LLM4ADC#2dTest#2d2026#2d10#2d22' does not exist\n",
+                "",
+                255,
+            )
+            self.assertIn("OSSHNL-103", err_text)
+            self.assertIn("DB-270210", err_text)
+
+            ns["_find_on_path"] = lambda exe: "/fake/virtuoso" if exe == "virtuoso" else None
+
+            class _FakeProc:
+                returncode = 0
+
+                def communicate(self):
+                    (work_dir / "shadow_check.ok").write_text("OK\n", encoding="utf-8")
+                    return b"", b""
+
+            import types
+
+            ns["subprocess"] = types.SimpleNamespace(
+                Popen=lambda *a, **kw: _FakeProc(),
+                PIPE=subprocess.PIPE,
+                DEVNULL=subprocess.DEVNULL,
+            )
+            ok, msg = ns["_shadow_check_and_save"](
+                str(work_dir),
+                str(cds_path),
+                "LLM4ADC-Test-2026-10-22",
+                str(lib_dir),
+                [("LLM4ADC-Test-2026-10-22", "ADC-CMP", "schematic")],
+                None,
+            )
+            self.assertTrue(ok, msg)
+            shadow_cds = (work_dir / "cds.lib").read_text(encoding="utf-8")
+            shadow_il = (work_dir / "shadow_check.il").read_text(encoding="utf-8")
+            self.assertIn("UNDEFINE LLM4ADC#2dTest#2d2026#2d10#2d22", shadow_cds)
+            self.assertIn("DEFINE LLM4ADC#2dTest#2d2026#2d10#2d22", shadow_cds)
+            self.assertIn('list("LLM4ADC-Test-2026-10-22" "ADC-CMP" "schematic")', shadow_il)
+            self.assertTrue((work_dir / "shadow_libs" / "LLM4ADC#2dTest#2d2026#2d10#2d22" / "ADC#2dCMP" / "schematic" / "sch.oa").is_file())
 
 
 if __name__ == "__main__":

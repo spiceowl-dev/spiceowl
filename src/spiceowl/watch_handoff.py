@@ -206,8 +206,11 @@ def build_agent_handoff_prompt(event: dict, policy: dict) -> str:
         "请按以下步骤使用 SpiceOwl 工具自主排查并处理（人类正在休息，处理完后请把结论记录回网页端）：",
         "1. 调用 `spiceowl_scan_resources` / `spiceowl_recommend_hosts` 检查已注册主机的实时 CPU、内存与负载余量；",
         "2. 调用 `spiceowl_direct_read`（`inspect` / `report` / `log_tail`）核实故障证据与当前参数；",
-        "3. 若在授权边界内（如排队超时换空闲节点/队列、OOM 扩内存或换大内存主机、调整运行选项），使用 `spiceowl_direct_control` 取消卡死任务并通过 `operation='submit'` 一键提交可追溯的新尝试；若涉及修改网表或超出边界，请不要强行提交，留待早起人工审阅；",
-        f"4. 最后调用 `spiceowl_direct_control(operation='watch_record_decision', arguments={{'event_id': '{event['event_id']}', ...}})`，把查到的资源情况、决策理由与新 `run_id` 写入网页值守记录。",
+        "3. 以原 run_id 的冻结输入为准，核对完整引用依赖、模型绑定、配置与量测定义。入口哈希相同仍需核对子 Cell。"
+        "无法保持一致时留待人工审阅，禁止用当前工作树替换。仅在授权和预算内使用 `spiceowl_direct_control` 处理原任务或提交可追溯的新尝试。",
+        f"4. 调用 `spiceowl_direct_control` 的 `watch_record_decision`，arguments 必填 `event_id={event['event_id']}`、"
+        "`outcome`（agent_investigating、resolved_resubmitted、awaiting_morning_review 或 dismissed）和 `rationale`。"
+        "有资源评估或新运行时附上 `resource_assessment`、`new_run_id`。",
     ])
     return "\n".join(lines)
 
@@ -891,7 +894,7 @@ def build_watch_script_edit_prompt(
         "  （一步同步修改 `night_watch.py` 与运行策略并实时刷新网页；**无需读取完整脚本、无需调用 `save_watch_script`、也无需跑 Dry-Run**，完成后直接一句话回复即可！）",
         "- **🛠 规则编程通道（仅新增/修改 `rule_*` 逻辑时使用，遵循 `spiceowl-night-watch` Skill）**：",
         '  1. 调用 `spiceowl_direct_read(operation="watch_script")` 阅读当前规则与顺序；',
-        '  2. 用局部补丁 `spiceowl_direct_control(operation="save_watch_script", arguments={"edits": [{"find": "...", "replace": "..."}], "note": "..."})` 更新规则并严守科学红线（保持 `protect_netlist_and_spec=True`）；',
+        '  2. 用局部补丁 `spiceowl_direct_control(operation="save_watch_script", arguments={"edits": [{"find": "...", "replace": "..."}], "note": "..."})` 更新规则并严守科学红线（保持 `protect_netlist_and_spec=True`），重试时核对原运行冻结的完整依赖、配置、模型和量测定义。',
         '  3. 调用 `spiceowl_direct_control(operation="test_watch_script", arguments={"scenario": "..."})` 试运行验证后简明回复。',
     ])
     return "\n".join(lines)
@@ -937,6 +940,7 @@ def build_completion_report_prompt(
 
     lines = [
         f"[SpiceOwl 仿真完成自动汇报 · {run_id}] {mode_badge}",
+        "按 run_id 核对冻结输入和全部引用依赖。区分工作树草稿、正式提交和独立网表，不能用当前画布或基线提交代替运行版本。",
         f"任务 ID: {run_id} | 项目: {project} | Library: {library} | Testbench: {testbench} | View: {view}",
         f"执行环境: host={host_id} | backend={backend} | simulator={simulator} | 资源配额: CPU={cpu_str}, 内存={mem_str}",
         f"终态信息: state={state} | raw_remote_state={raw_remote_state} | simulator_exit_code={exit_str}",
@@ -1098,7 +1102,7 @@ def build_scope_report_prompt(
             f"报告范围: Project 级（项目={proj_label} | 涵盖 Testbench 数={len(tb_names)} | 关联任务数={len(run_list)}）"
         )
 
-    lines = [header, scope_desc]
+    lines = [header, scope_desc, "按各 run_id 核对冻结设计、配置、模型和量测定义。区分同名 TB 的不同版本，历史分数不能作为当前 CI 证据。"]
     if run_list:
         lines.append(f"纳入汇总的仿真任务清单（展示前 {min(len(run_list), 40)} 条）：")
         for r in run_list[:40]:
