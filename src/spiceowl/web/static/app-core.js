@@ -384,6 +384,8 @@ function applyCircuitGitEntry(entry, {silent = false} = {}) {
   simSourceState.sshTarget = String(entry.ssh_target || entry.sshTarget || '');
   simSourceState.remotePath = String(entry.remote_path || entry.remotePath || '');
   simSourceState.remoteDir = String(entry.remote_dir || entry.remoteDir || '');
+  simSourceState.workspaceRef=entry.workspace_ref||null;
+  simSourceState.workingText=entry.netlist_text;
   simSourceState.supportFiles = (entry.support_files && typeof entry.support_files === 'object') ? {...entry.support_files} : {};
   simSourceState.skipped = [];
   simSourceState.sourceCommit = String(entry.source_commit || entry.sourceCommit || '');

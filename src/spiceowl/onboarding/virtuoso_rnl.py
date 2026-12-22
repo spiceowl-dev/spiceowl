@@ -267,12 +267,20 @@ let((visitedCells visitedSyms queue cellJsons symJsons maxCells
             when(inst~>nlAction nlAct = sprintf(nil "%L" inst~>nlAction))
             nil
           )
-          master = inst~>master
-          when(master
+          ; Reading inst~>master here can make Cadence reuse the outer `cv`
+          ; binding for the master symbol.  The instances have already been
+          ; collected, but the wires and terminals below still belong to the
+          ; schematic.  Read the symbol through a dedicated view handle instead.
+          when(ilib != "" && icell != "" && iview != ""
             mkey = strcat(ilib "/" icell "/" iview)
             when(!visitedSyms[mkey]
-              visitedSyms[mkey] = t
-              symJsons = cons(strcat(soJsonStr(mkey) ":" soDumpSymbolJson(master ilib icell iview)) symJsons)
+              master = nil
+              errset(master = dbOpenCellViewByType(ilib icell iview "" "r") nil)
+              when(master
+                visitedSyms[mkey] = t
+                symJsons = cons(strcat(soJsonStr(mkey) ":" soDumpSymbolJson(master ilib icell iview)) symJsons)
+                dbClose(master)
+              )
             )
           )
           when(!first cjson = strcat(cjson ","))
@@ -570,7 +578,7 @@ def _build_symbol_definition(
     sym_data: dict[str, Any],
     sym_var: str,
     *,
-    terminal_binding: dict[str, int | str],
+    terminal_binding: dict[str, int | str | list[int | str]],
     is_block_symbol: bool = False,
     emit_labels: bool = True,
 ) -> tuple[str, dict[int | str, tuple[float, float]]]:
@@ -580,7 +588,7 @@ def _build_symbol_definition(
     shapes = sym_data.get("shapes") or []
     terms = sym_data.get("terms") or []
 
-    # Compute visual bounding box from device/instance shapes (excluding verbose annotate labels)
+    # Compute visual bounding box from drawable device shapes (excluding verbose annotate labels).
     xs: list[float] = []
     ys: list[float] = []
     stmts: list[str] = []
@@ -596,7 +604,14 @@ def _build_symbol_definition(
         layer = sh.get("layer") or ""
         pts = sh.get("pts") or []
         bb = sh.get("bBox")
-        if stype in ("line", "path", "polygon") and layer in ("device", "instance", "wire") and len(pts) >= 2:
+        # The OA "instance" layer stores the symbol's selection box
+        # (schHiCreateInstBox). It defines the clickable region in Virtuoso and
+        # is not visible artwork; exporting it would add stray boxes around
+        # every symbol. Keep its metadata labels below: cdsName/partName there
+        # are still used to place the exported name/model text.
+        if layer == "instance" and stype != "label":
+            continue
+        if stype in ("line", "path", "polygon") and layer in ("device", "wire") and len(pts) >= 2:
             spts = [(_scale_val(p[0], scale), _scale_val(p[1], scale)) for p in pts if isinstance(p, list) and len(p) >= 2]
             if stype == "polygon" and len(spts) >= 3 and spts[0] != spts[-1]:
                 spts.append(spts[0])
@@ -604,19 +619,19 @@ def _build_symbol_definition(
                 for x, y in spts:
                     add_xy(x, y)
                 stmts.append("    @LINE {" + " ".join(_fmt_pt(x, y) for x, y in spts) + "}")
-        elif stype == "rect" and layer in ("device", "instance") and isinstance(bb, list) and len(bb) >= 4:
+        elif stype == "rect" and layer == "device" and isinstance(bb, list) and len(bb) >= 4:
             x1, y1, x2, y2 = [_scale_val(c, scale) for c in bb[:4]]
             add_xy(x1, y1)
             add_xy(x2, y2)
             stmts.append(f"    @RECTANGLE {{{_fmt_pt(x1, y1)} {_fmt_pt(x2, y2)}}}")
-        elif stype == "ellipse" and layer in ("device", "instance") and isinstance(bb, list) and len(bb) >= 4:
+        elif stype == "ellipse" and layer == "device" and isinstance(bb, list) and len(bb) >= 4:
             x1, y1, x2, y2 = [_scale_val(c, scale) for c in bb[:4]]
             cx, cy = (x1 + x2) * 0.5, (y1 + y2) * 0.5
             r = max(0.15, (abs(x2 - x1) + abs(y2 - y1)) * 0.25)
             add_xy(cx - r, cy - r)
             add_xy(cx + r, cy + r)
             stmts.append(f"    {_fmt_pt(cx, cy)} @CIRCLE(radius={_fmt_num(r)})")
-        elif stype == "arc" and layer in ("device", "instance"):
+        elif stype == "arc" and layer == "device":
             arc_pts = _arc_three_points(sh, scale)
             if arc_pts:
                 for x, y in arc_pts:
@@ -646,6 +661,26 @@ def _build_symbol_definition(
         if not tname or tname not in terminal_binding:
             continue
         bound = terminal_binding[tname]
+        if isinstance(bound, list):
+            members = [m for m in bound if m not in emitted_terminals]
+            if not members:
+                continue
+            ctr = _box_center(tm.get("bBox"))
+            if ctr is None:
+                continue
+            px, py = _scale_val(ctr[0], scale), _scale_val(ctr[1], scale)
+            add_xy(px, py)
+            for member in members:
+                emitted_terminals.add(member)
+                pin_local_coords[member] = (px, py)
+            values = ", ".join(
+                str(member) if isinstance(member, int) else _rnl_quote(member)
+                for member in members
+            )
+            stmts.append(
+                f"    {_fmt_pt(px, py)} @PIN(terminal=[{values}], label={_rnl_quote(tname)})"
+            )
+            continue
         if bound in emitted_terminals:
             continue
         ctr = _box_center(tm.get("bBox"))
@@ -700,26 +735,74 @@ def _canonical_term_sort(terms: list[str]) -> list[str]:
     )
 
 
+_INDEXED_TERMINAL_RE = re.compile(r"^(.*?)[<\[](\d+):(\d+)(?::(\d+))?[>\]]$")
+_INDEXED_TERMINAL_SINGLE_RE = re.compile(r"^(.*?)[<\[](\d+)[>\]]$")
+
+
+def _indexed_terminal_members(name: str) -> list[str] | None:
+    """Expand a Virtuoso vector name to the scalar names used in Spectre.
+
+    A symbol/schematic pin such as ``VIN<6:0>`` represents seven scalar
+    subcircuit ports (``VIN_6`` ... ``VIN_0``) after Spectre flattening.
+    Keep the original bracket direction when expanding so that bus wires and
+    pin arrays preserve the bus order from Virtuoso.
+    """
+    match = _INDEXED_TERMINAL_RE.match(name)
+    if not match:
+        single = _INDEXED_TERMINAL_SINGLE_RE.match(name)
+        if not single or not single.group(1):
+            return None
+        return [f"{single.group(1)}_{int(single.group(2))}"]
+    base, hi_text, lo_text, step_text = match.groups()
+    if not base:
+        return None
+    hi, lo = int(hi_text), int(lo_text)
+    step = int(step_text) if step_text else 1
+    if step <= 0:
+        return None
+    if hi >= lo:
+        bits = range(hi, lo - 1, -step)
+    else:
+        bits = range(hi, lo + 1, step)
+    return [f"{base}_{bit}" for bit in bits]
+
+
+def _bind_subckt_terminals(
+    sym_terms: list[dict[str, Any]],
+    ports: list[str],
+) -> dict[str, int | str | list[int | str]]:
+    """Bind symbol terminals to subcircuit ports, including bus pins."""
+    by_name: dict[str, int | str] = {p: idx for idx, p in enumerate(ports, start=1)}
+    lower_ports = {p.lower(): bound for p, bound in by_name.items()}
+    result = dict(by_name)
+    for tm in sym_terms:
+        tname = str(tm.get("name") or "").strip()
+        if tname and tname not in result and tname.lower() in lower_ports:
+            result[tname] = lower_ports[tname.lower()]
+    for tm in sym_terms:
+        tname = str(tm.get("name") or "").strip()
+        if not tname or tname in result:
+            continue
+        members = _indexed_terminal_members(tname)
+        if not members:
+            continue
+        bound = [lower_ports[m.lower()] for m in members if m.lower() in lower_ports]
+        if bound:
+            result[tname] = bound
+    return result
+
+
 def _resolve_terminal_binding(
     inst: dict[str, Any],
     sym_data: dict[str, Any],
     netlist_inst: dict[str, Any],
     subckt_ports: dict[str, list[str]],
-) -> dict[str, int | str]:
+) -> dict[str, int | str | list[int | str]]:
     """Map OA symbol terminal names -> RNL terminal index (1..N) or subckt port name."""
     model = netlist_inst.get("model") or ""
     if model in subckt_ports and subckt_ports[model]:
         ports = subckt_ports[model]
-        mapping: dict[str, int | str] = {}
-        for idx, pname in enumerate(ports, start=1):
-            mapping[pname] = idx
-        # Also match by case-insensitive fallback
-        lower_map = {p.lower(): idx for idx, p in enumerate(ports, start=1)}
-        for tm in sym_data.get("terms") or []:
-            tn = str(tm.get("name") or "").strip()
-            if tn and tn not in mapping and tn.lower() in lower_map:
-                mapping[tn] = lower_map[tn.lower()]
-        return mapping
+        return _bind_subckt_terminals(sym_data.get("terms") or [], ports)
 
     # 1. Try CDF spectre termOrder directly
     term_order = [str(t).strip() for t in (sym_data.get("termOrder") or []) if str(t).strip()]
@@ -787,6 +870,7 @@ def _build_cell_rnl_block(
     for nl_inst in scope_instances.values():
         for nn in nl_inst.get("nets") or []:
             known_nets.add(nn)
+    lower_known_nets = {n.lower(): n for n in known_nets}
 
     def normalize_net(raw_net: str) -> str:
         n = raw_net.strip()
@@ -798,18 +882,34 @@ def _build_cell_rnl_block(
             return n[:-1]
         return ""
 
+    def resolve_net_members(raw_net: str) -> tuple[str, ...]:
+        """Map OA scalar/bus net expressions to Spectre's scalar host nets."""
+        raw = str(raw_net or "").strip()
+        if not raw:
+            return ()
+        members: list[str] = []
+        # OA also emits comma-joined properties for wires touching several
+        # members of a bus. Every member is an ordinary host net here.
+        for part in raw.split(","):
+            token = part.strip()
+            scalar = normalize_net(token)
+            if scalar:
+                if scalar not in members:
+                    members.append(scalar)
+                continue
+            for expanded in _indexed_terminal_members(token) or []:
+                actual = lower_known_nets.get(expanded.lower())
+                if actual and actual not in members:
+                    members.append(actual)
+        return tuple(members)
+
     # 1. If this cell is a subcircuit and has its own symbol view, emit %block_symbol
     if not is_top:
         self_sym_key = f"{cell_data.get('lib')}/{cell_data.get('cell')}/symbol"
         self_sym = symbols_by_key.get(self_sym_key)
         ports = scope.get("ports") or []
         if self_sym and ports:
-            port_binding: dict[str, int | str] = {p: p for p in ports}
-            low_ports = {p.lower(): p for p in ports}
-            for tm in self_sym.get("terms") or []:
-                tn = str(tm.get("name") or "").strip()
-                if tn and tn not in port_binding and tn.lower() in low_ports:
-                    port_binding[tn] = low_ports[tn.lower()]
+            port_binding = _bind_subckt_terminals(self_sym.get("terms") or [], ports)
             blk_def, _ = _build_symbol_definition(
                 self_sym,
                 "%block_symbol",
@@ -820,7 +920,7 @@ def _build_cell_rnl_block(
             statements.append("  # @SET-SYMBOL %block_symbol")
 
     # 2. Emit symbols and placements for every electrical instance matching the Spectre netlist
-    sym_cache: dict[tuple[str, tuple[tuple[str, int | str], ...]], tuple[str, dict[int | str, tuple[float, float]]]] = {}
+    sym_cache: dict[Any, tuple[str, dict[int | str, tuple[float, float]]]] = {}
     pin_world_lookup: dict[tuple[int, int], list[tuple[str, int | str, str]]] = defaultdict(list)
     # Also map bus instances like I0<3:0> -> [I0_3, I0_2, I0_1, I0_0]
     bus_prefix_map: dict[str, list[str]] = defaultdict(list)
@@ -931,7 +1031,13 @@ def _build_cell_rnl_block(
 
         if sym_data:
             binding = _resolve_terminal_binding(inst, sym_data, primary_nl, subckt_ports)
-            cache_key = (mkey, tuple(sorted(binding.items())))
+            cache_key = (
+                mkey,
+                tuple(
+                    (name, tuple(value) if isinstance(value, list) else value)
+                    for name, value in sorted(binding.items())
+                ),
+            )
             if cache_key not in sym_cache:
                 sym_var = f"%symbol_{len(sym_cache)}"
                 sym_def, pin_locals = _build_symbol_definition(
@@ -987,8 +1093,15 @@ def _build_cell_rnl_block(
         out_sym_emitted = False
         allowed_ports = set(scope.get("ports") or []) if not is_top else known_nets
         for idx, tm in enumerate(cell_data.get("terminals") or []):
-            tname = normalize_net(str(tm.get("name") or "").strip())
-            if not tname or tname not in allowed_ports:
+            raw_tname = str(tm.get("name") or "").strip()
+            port_names = list(resolve_net_members(raw_tname))
+            allowed_lower = {p.lower(): p for p in allowed_ports}
+            port_names = [
+                allowed_lower[name.lower()]
+                for name in port_names
+                if name.lower() in allowed_lower
+            ]
+            if not port_names:
                 continue
             xy = tm.get("xy")
             if not isinstance(xy, list) or len(xy) < 2:
@@ -1002,7 +1115,6 @@ def _build_cell_rnl_block(
             orient = str(tm.get("orient") or "R0")
             if orient not in VALID_ORIENTS:
                 orient = "R0"
-            pvar = f"%port_{idx}"
             if tdir == "output":
                 if not out_sym_emitted:
                     statements.append(
@@ -1025,43 +1137,56 @@ def _build_cell_rnl_block(
                     )
                     in_sym_emitted = True
                 psym = "%input_port_symbol"
+            # Spectre flattens a bus into scalar ports, but drawing one tag for
+            # every bit turns a 56-bit pin into a wall of arrowheads and makes
+            # the circuit unreadable. Keep one tag on the first bit at the
+            # original OA anchor, labelled with the schematic's bus name.
+            # Exclude the remaining scalar nets from RNL's automatic fill;
+            # they stay ports of the subcircuit and remain electrically
+            # connected through the bus wires and symbol pin arrays.
+            display_name = port_names[0]
+            hidden_members = port_names[1:]
+            if hidden_members:
+                hidden_set = " ".join(f"&{_rnl_quote(name)}" for name in hidden_members)
+                statements.append(f"  {{{hidden_set}}} @REMOVE-FROM $PORT_FILL_SET")
+            pvar = f"%port_{idx}"
             statements.append(
-                f"  {pvar} = $IO_PORT @ATTACH &{_rnl_quote(tname)} => @PLACE({_fmt_num(px)}, {_fmt_num(py)}) => @ORIENT({_rnl_quote(orient)})"
+                f"  {pvar} = $IO_PORT @ATTACH &{_rnl_quote(display_name)} => @PLACE({_fmt_num(px)}, {_fmt_num(py)}) => @ORIENT({_rnl_quote(orient)})"
             )
             statements.append(f"  {pvar} @SET-SYMBOL {psym}")
-            statements.append(f"  {pvar} @TEXT({_rnl_quote(tname)}, key=\"name\")")
-            port_world_lookup[_snap_key(px, py)] = (pvar, tname)
+            statements.append(f"  {pvar} @TEXT({_rnl_quote(raw_tname)}, key=\"name\")")
+            port_world_lookup[_snap_key(px, py)] = (pvar, display_name)
             stats["ports"] += 1
 
     # 4. Emit wires snapped to exact instance pins & shared points, with junctions and net labels
-    raw_segments: list[tuple[str, tuple[float, float], tuple[float, float]]] = []
+    raw_segments: list[tuple[tuple[str, ...], tuple[float, float], tuple[float, float]]] = []
     pt_degree: dict[tuple[int, int], int] = defaultdict(int)
     for w in cell_data.get("wires") or []:
-        net = normalize_net(str(w.get("net") or ""))
-        if not net:
+        nets = resolve_net_members(str(w.get("net") or ""))
+        if not nets:
             continue
         pts = w.get("pts") or []
         spts = [(_scale_val(p[0], scale), _scale_val(p[1], scale)) for p in pts if isinstance(p, list) and len(p) >= 2]
         for a, b in zip(spts, spts[1:]):
             if _snap_key(a[0], a[1]) == _snap_key(b[0], b[1]):
                 continue
-            raw_segments.append((net, a, b))
+            raw_segments.append((nets, a, b))
             pt_degree[_snap_key(a[0], a[1])] += 1
             pt_degree[_snap_key(b[0], b[1])] += 1
 
     point_vars: dict[tuple[int, int], str] = {}
     point_coords: dict[tuple[int, int], tuple[float, float]] = {}
 
-    def endpoint_token(net: str, x: float, y: float) -> str:
+    def endpoint_token(nets: tuple[str, ...], x: float, y: float) -> str:
         sk = _snap_key(x, y)
         # Prefer snapping to an instance pin on the same net
         candidates = pin_world_lookup.get(sk) or []
         for iname, tid, nhint in candidates:
-            if not nhint or nhint == net or (nhint == "0" and net in ("0", "gnd!")):
+            if not nhint or nhint in nets or (nhint == "0" and "0" in nets):
                 if isinstance(tid, int):
                     return f"#{_rnl_quote(iname)}:{tid}"
                 return f"#{_rnl_quote(iname)}:{_rnl_quote(tid)}"
-        if sk in port_world_lookup and port_world_lookup[sk][1] == net:
+        if sk in port_world_lookup and port_world_lookup[sk][1] in nets:
             return f"{port_world_lookup[sk][0]}:1"
         if sk not in point_vars:
             pvar = f"%p{len(point_vars)}"
@@ -1070,29 +1195,33 @@ def _build_cell_rnl_block(
             statements.append(f"  {pvar} = {_fmt_pt(x, y)}")
         return point_vars[sk]
 
-    wire_records: list[tuple[str, str, tuple[float, float], tuple[float, float]]] = []
-    for idx, (net, a, b) in enumerate(raw_segments):
-        tok_a = endpoint_token(net, a[0], a[1])
-        tok_b = endpoint_token(net, b[0], b[1])
+    wire_records: list[tuple[str, tuple[str, ...], tuple[float, float], tuple[float, float]]] = []
+    for idx, (nets, a, b) in enumerate(raw_segments):
+        tok_a = endpoint_token(nets, a[0], a[1])
+        tok_b = endpoint_token(nets, b[0], b[1])
         if tok_a == tok_b:
             continue
         wvar = f"%wire_{idx}"
-        statements.append(f"  {wvar} = &{_rnl_quote(net)} @WIRE(mode=\"straight\") {{{tok_a} {tok_b}}}")
-        wire_records.append((wvar, net, a, b))
+        if len(nets) == 1:
+            net_expr = f"&{_rnl_quote(nets[0])}"
+        else:
+            net_expr = "{" + " ".join(f"&{_rnl_quote(n)}" for n in nets) + "}"
+        statements.append(f"  {wvar} = {net_expr} @WIRE(mode=\"straight\") {{{tok_a} {tok_b}}}")
+        wire_records.append((wvar, nets, a, b))
         stats["wires"] += 1
 
     # Attach wire labels to nearest wire segment of the same net
     for lb in cell_data.get("labels") or []:
-        net = normalize_net(str(lb.get("net") or lb.get("text") or ""))
+        nets = resolve_net_members(str(lb.get("net") or lb.get("text") or ""))
         txt = str(lb.get("text") or "").strip()
         xy = lb.get("xy")
-        if not net or not txt or not isinstance(xy, list) or len(xy) < 2:
+        if not nets or not txt or not isinstance(xy, list) or len(xy) < 2:
             continue
         lx, ly = _scale_val(xy[0], scale), _scale_val(xy[1], scale)
         best_w = None
         best_d2 = float("inf")
-        for wvar, wnet, a, b in wire_records:
-            if wnet != net:
+        for wvar, wnets, a, b in wire_records:
+            if set(wnets) != set(nets):
                 continue
             mx, my = (a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5
             d2 = (lx - mx) ** 2 + (ly - my) ** 2

@@ -13,7 +13,7 @@ from spiceowl._platform import default_state_dir, windows_no_window_kwargs
 from spiceowl.local_library_deps import (
     DELETE_SCOPES,
     collect_view_removable_paths,
-    find_dependents,
+    find_dependents, clone_text, plan_import, resolve_design, save_design,
 )
 from spiceowl.local_library_templates import (
     CATALOG_SCHEMA,
@@ -53,7 +53,12 @@ class LocalLibraryWorkflow:
         self.managed = bool(managed)
         self.git_bin = shutil.which("git") or "git"
         self._lock = threading.RLock()
-        self._receipts_dir = self.state / "local-library-receipts"
+        self.workspace_id = digest(str(self.root).encode())
+        self._receipts_dir = self.state / "local-library-receipts" / self.workspace_id
+        self.journal = self.state / "workspace-journals" / self.workspace_id
+        from .circuit_vcs import CircuitVcsStore
+        self.records = CircuitVcsStore(self.state/'circuit_vcs')
+        self._impact_cache = {}
         self._assert_repository()
 
     def _safe_repo_path(self, target: Path) -> None:
@@ -66,13 +71,16 @@ class LocalLibraryWorkflow:
                 break
             cur = cur.parent
 
-    def _git(self, *args: str, check: bool = True, identity: dict | None = None, read_user_config: bool = False) -> subprocess.CompletedProcess:
+    def _git(self, *args: str, check: bool = True, identity: dict | None = None, read_user_config: bool = False, stdin_bytes=None, index=None) -> subprocess.CompletedProcess:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         env.update(
             GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0",
             GIT_NO_REPLACE_OBJECTS="1", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
             GIT_ATTR_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="", GIT_PROTOCOL_FROM_USER="0", LC_ALL="C",
         )
+        env["GIT_LITERAL_PATHSPECS"]="1"
+        if index is not None:
+            env["GIT_INDEX_FILE"]=str(index)
         if read_user_config:
             env.pop("GIT_CONFIG_GLOBAL", None)
         if identity:
@@ -81,7 +89,7 @@ class LocalLibraryWorkflow:
                 GIT_COMMITTER_NAME=identity["name"], GIT_COMMITTER_EMAIL=identity["email"],
             )
         cmd = [self.git_bin, "-C", str(self.root), "-c", "core.autocrlf=false", *args]
-        res = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30, **windows_no_window_kwargs())
+        res = subprocess.run(cmd, env=env, input=stdin_bytes, stdin=None if stdin_bytes is not None else subprocess.DEVNULL, capture_output=True, timeout=30, **windows_no_window_kwargs())
         if check and res.returncode != 0:
             err = res.stderr.decode("utf-8", errors="replace").strip() or "Git library operation failed"
             raise LocalLibraryError("git_error", err, 409)
@@ -91,10 +99,12 @@ class LocalLibraryWorkflow:
         require((self.root / ".git").exists(), "Library workspace must be a Git repository")
         inside = self._git("rev-parse", "--is-inside-work-tree").stdout.decode("utf-8", errors="replace").strip()
         require(inside == "true", "Library workspace is not a Git work tree")
-        self._json_blob(self._head(), "lib/catalog.json")
+        self._head()
 
     def _head(self) -> str:
-        head = self._git("rev-parse", "--verify", "HEAD").stdout.decode("utf-8", errors="replace").strip()
+        head = self._git("rev-parse", "--verify", "HEAD",check=False).stdout.decode("utf-8", errors="replace").strip()
+        if not head and self._branch() and not self._git('show-ref','--heads',check=False).stdout:
+            return '0'*40
         require(bool(SHA_RE.fullmatch(head)), "Invalid HEAD commit")
         return head
 
@@ -119,8 +129,8 @@ class LocalLibraryWorkflow:
         return res.stdout
 
     def _json_blob(self, commit: str, rel: str) -> tuple[dict, str]:
-        raw = self._blob(commit, rel)
-        require(raw is not None, f"Missing committed manifest: {rel}", "not_found", 404)
+        raw = self._file(rel)
+        require(raw is not None, f"Missing manifest: {rel}", "not_found", 404)
         try:
             data = json.loads(raw.decode("utf-8"))
         except (UnicodeError, ValueError):
@@ -138,37 +148,6 @@ class LocalLibraryWorkflow:
         require(len(raw) <= MAX_FILE, f"File exceeds {MAX_FILE} byte limit", "too_large", 413)
         return raw
 
-    def _write_repo_file(self, rel: str, text: str) -> None:
-        rel = relative_path(rel)
-        target = self.root / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        self._safe_repo_path(target)
-        target.write_bytes(text.replace("\r\n", "\n").encode("utf-8"))
-
-    def _commit_files(self, files: list[str], message: str, expected_head: str) -> str:
-        rel_files = [relative_path(p) for p in files]
-        require(self._head() == expected_head, "Repository HEAD changed before commit", "conflict", 409)
-        self._git("add", "-A", "--", *rel_files)
-        self._git("commit", "--only", "-m", message, "--", *rel_files, identity=self._identity())
-        return self._head()
-
-    def _tracked_files_under(self, commit: str, prefix: str) -> list[str]:
-        base = relative_path(prefix.rstrip("/"))
-        res = self._git("ls-tree", "-r", "--name-only", commit, "--", base, check=False)
-        if res.returncode != 0:
-            return []
-        want = base + "/"
-        out = res.stdout.decode("utf-8", errors="replace")
-        files: list[str] = []
-        for raw in out.splitlines():
-            ln = raw.strip()
-            if not ln:
-                continue
-            rel = relative_path(ln)
-            if rel.startswith(want):
-                files.append(rel)
-        return sorted(set(files))
-
     def _load_all_manifests(self, commit: str) -> tuple[dict, dict[str, dict]]:
         catalog, _ = self._json_blob(commit, "lib/catalog.json")
         require(catalog.get("schema") == CATALOG_SCHEMA and isinstance(catalog.get("libraries"), list), "Invalid library catalog")
@@ -183,37 +162,8 @@ class LocalLibraryWorkflow:
                     manifests[lid] = manifest
             except LocalLibraryError:
                 continue
+        require(len(manifests) == len(catalog['libraries']), 'Incomplete library index', 'conflict', 409)
         return catalog, manifests
-
-    def _remove_repo_files(self, rel_files: list[str], *, stop_dir: str, prune_dir: str | None = None) -> None:
-        stop = (self.root / relative_path(stop_dir.rstrip("/"))).resolve()
-        for rel in rel_files:
-            target = self.root / relative_path(rel)
-            self._safe_repo_path(target)
-            if target.is_file():
-                target.unlink()
-            cur = target.parent
-            while True:
-                resolved = cur.resolve()
-                if resolved == stop or resolved == self.root or not resolved.is_relative_to(stop):
-                    break
-                try:
-                    cur.rmdir()
-                except OSError:
-                    break
-                cur = cur.parent
-        if prune_dir:
-            base = self.root / relative_path(prune_dir.rstrip("/"))
-            if base.is_dir() and not base.is_symlink():
-                for child in sorted((p for p in base.rglob("*") if p.is_dir() and not p.is_symlink()), key=lambda p: len(p.parts), reverse=True):
-                    try:
-                        child.rmdir()
-                    except OSError:
-                        pass
-                try:
-                    base.rmdir()
-                except OSError:
-                    pass
 
     def _resolve_delete_plan(self, commit: str, scope: str, library_id: str, cell_id: str | None = None, view_id: str | None = None) -> dict:
         require(isinstance(scope, str) and scope in DELETE_SCOPES, f"Unsupported delete scope: {scope}")
@@ -234,7 +184,7 @@ class LocalLibraryWorkflow:
         preserved_shared: list[str] = []
         if scope == "library":
             tracked = self._tracked_files_under(commit, f"lib/{lid}")
-            files_to_delete = sorted({manifest_path, *tracked})
+            files_to_delete = sorted({manifest_path, *(p for cell in manifest["cells"] for p in self._cell_paths(cell) if p in tracked)})
             affected_cells = len([c for c in manifest["cells"] if isinstance(c, dict)])
         elif scope == "cell":
             cell = next((c for c in manifest["cells"] if isinstance(c, dict) and c.get("id") == cid), None)
@@ -243,7 +193,7 @@ class LocalLibraryWorkflow:
             require(cell_dir.startswith(f"lib/{lid}/") and cell_dir != f"lib/{lid}", f"Unsafe cell directory: {cell_dir}")
             tracked_set = set(self._tracked_files_under(commit, cell_dir))
             owned_declared = {p for p in self._cell_paths(cell) if p.startswith(cell_dir + "/") and p in tracked_set}
-            files_to_delete = sorted(tracked_set | owned_declared)
+            files_to_delete = sorted(owned_declared)
             affected_cells = 1
         else:
             cell = next((c for c in manifest["cells"] if isinstance(c, dict) and c.get("id") == cid), None)
@@ -259,7 +209,7 @@ class LocalLibraryWorkflow:
             affected_cells = 1
 
         deps = find_dependents(
-            catalog, manifests, lambda p: self._blob(commit, p),
+            catalog, manifests, self._file,
             scope=scope, library_id=lid, cell_id=cid, view_id=vid,
             cell_dir=cell_dir, files_to_delete=files_to_delete,
             target_view_kind=(view.get("kind") if isinstance(view, dict) else None),
@@ -326,7 +276,7 @@ class LocalLibraryWorkflow:
         with self._lock:
             head, branch = self._head(), self._branch()
             catalog, _ = self._json_blob(head, "lib/catalog.json")
-            require(catalog.get("schema") == CATALOG_SCHEMA and isinstance(catalog.get("libraries"), list), "Invalid committed catalog")
+            require(catalog.get("schema") == CATALOG_SCHEMA and isinstance(catalog.get("libraries"), list), "Invalid workspace catalog")
             libraries, seen = [], set()
             for item in catalog["libraries"]:
                 require(isinstance(item, dict), "Invalid catalog library entry")
@@ -360,8 +310,8 @@ class LocalLibraryWorkflow:
             lid, cid, rel = identifier(library_id), identifier(cell_id), relative_path(path)
             head = self._head()
             _, _, _, _, cell = self._resolve_cell(head, lid, cid)
-            require(rel in self._cell_paths(cell), "File is not in this cell's committed inventory", "out_of_scope", 403)
-            raw = self._file(rel) or self._blob(head, rel)
+            require(rel in self._cell_paths(cell), "File is not in this cell's working inventory", "out_of_scope", 403)
+            raw = self._file(rel)
             require(raw is not None, "Source file is missing", "not_found", 404)
             try:
                 content = raw.decode("utf-8")
@@ -405,7 +355,16 @@ class LocalLibraryWorkflow:
                 "warning": plan["warning"],
             }
 
-    def read(self, operation: str, args: dict | None = None) -> dict:
+    def read(self, operation, args=None):
+        from .workspace_tree import read
+        require(isinstance(operation,str) and operation in READ_OPERATIONS, "Unsupported library read operation")
+        require(args is None or isinstance(args,dict), "Expected object")
+        with self._lock:
+            if operation in ("branches","receipt","capability"):
+                return self._read(operation,args)
+            return read(self,operation,args or {})
+
+    def _read(self, operation: str, args: dict | None = None) -> dict:
         require(isinstance(operation, str) and operation in READ_OPERATIONS, f"Unsupported library read operation: {operation}")
         payload = {} if args is None else args
         require(isinstance(payload, dict), "Operation arguments must be a JSON object")
@@ -417,15 +376,14 @@ class LocalLibraryWorkflow:
             return self.branches()
         if operation == "describe":
             return self.describe(payload.get("library_id"), payload.get("cell_id"))
+        if operation == "read_design":
+            with self._lock:
+                return resolve_design(self, payload)
         if operation == "read_file":
             return self.read_file(payload.get("library_id"), payload.get("cell_id"), payload.get("path"))
         if operation == "delete_preview":
             return self.delete_preview(payload.get("scope"), payload.get("library_id"), payload.get("cell_id"), payload.get("view_id"))
         return self.receipt(payload.get("idempotency_key"))
-
-    def _require_clean_manifest(self, head: str, rel: str) -> None:
-        blob, cur = norm_lf(self._blob(head, rel)), norm_lf(self._file(rel))
-        require(blob is not None and cur == blob, f"{rel} has uncommitted edits; commit or revert first", "conflict", 409)
 
     def _create_library_impl(self, args: dict) -> dict:
         lid, base_commit = identifier(args.get("library_id")), args.get("base_commit")
@@ -435,18 +393,16 @@ class LocalLibraryWorkflow:
         require(isinstance(name, str) and 0 < len(name.strip()) <= 120 and not any(ord(c) < 32 for c in name), "Invalid library name")
         require(isinstance(description, str) and len(description) <= 2000 and "\0" not in description and not PRIVATE_RE.search(name + "\n" + description), "Invalid library description")
         catalog, _ = self._json_blob(head, "lib/catalog.json")
-        require(catalog.get("schema") == CATALOG_SCHEMA and isinstance(catalog.get("libraries"), list), "Invalid committed catalog")
+        require(catalog.get("schema") == CATALOG_SCHEMA and isinstance(catalog.get("libraries"), list), "Invalid workspace catalog")
         require(not any(isinstance(item, dict) and item.get("id") == lid for item in catalog["libraries"]), "Library already exists", "conflict", 409)
         manifest_path = f"lib/{lid}/library.json"
-        require(self._blob(head, manifest_path) is None and self._file(manifest_path) is None, "Library manifest already exists", "conflict", 409)
-        self._require_clean_manifest(head, "lib/catalog.json")
+        require(self._file(manifest_path) is None, "Library manifest already exists", "conflict", 409)
 
         updated_catalog = {**catalog, "libraries": [*catalog["libraries"], {"id": lid, "name": name.strip(), "description": description.strip(), "manifest": manifest_path}]}
         new_manifest = {"schema": LIBRARY_SCHEMA, "id": lid, "name": name.strip(), "description": description.strip(), "cells": []}
         self._write_repo_file("lib/catalog.json", json.dumps(updated_catalog, indent=2, ensure_ascii=False) + "\n")
         self._write_repo_file(manifest_path, json.dumps(new_manifest, indent=2, ensure_ascii=False) + "\n")
-        new_head = self._commit_files(["lib/catalog.json", manifest_path], f"Create library {lid}", head)
-        return {"schema": SCHEMA, "state": "complete", "status": "complete", "operation": "create_library", "library_id": lid, "base_commit": head, "commit": new_head, "files": ["lib/catalog.json", manifest_path]}
+        return {"schema": SCHEMA, "state": "complete", "status": "complete", "operation": "create_library", "library_id": lid, "base_commit": head,  "files": ["lib/catalog.json", manifest_path]}
 
     def _create_cell_impl(self, args: dict) -> dict:
         lid, cid, base_commit = identifier(args.get("library_id")), identifier(args.get("cell_id")), args.get("base_commit")
@@ -466,33 +422,43 @@ class LocalLibraryWorkflow:
         manifest, _ = self._json_blob(head, manifest_path)
         require(manifest.get("schema") == LIBRARY_SCHEMA and manifest.get("id") == lid and isinstance(manifest.get("cells"), list), "Invalid library manifest")
         require(not any(isinstance(c, dict) and c.get("id") == cid for c in manifest["cells"]), "Cell already exists in library", "conflict", 409)
-        self._require_clean_manifest(head, manifest_path)
 
         directory = f"lib/{lid}/{cid}"
         scs_path, readme_path = f"{directory}/schematic/{cid}.scs", f"{directory}/README.md"
         for fp in (scs_path, readme_path):
-            require(self._blob(head, fp) is None and self._file(fp) is None, f"Target cell file already exists: {fp}", "conflict", 409)
+            require(self._file(fp) is None, f"Target cell file already exists: {fp}", "conflict", 409)
 
         scs_text = default_cell_netlist(cid) if content is None else content
         readme_text = f"# {cell_name}\n\n{description.strip() or 'Circuit cell created in ChipDock.'}\n" if readme is None else readme
         validate_text_content(scs_path, scs_text)
+        children, dependencies, attachments = [], {}, []
+        if args.get("support_files"):
+            scs_text, children, dependencies, attachments = plan_import(
+                self, head, manifest, cid, scs_path, scs_text, args["support_files"])
+        from spiceowl.rnl_design import scan
+        from spiceowl.domain.common import DomainError
+        try:
+            definition = scan(scs_path, scs_text)
+        except DomainError as exc:
+            raise LocalLibraryError("invalid_design", str(exc), 409) from exc
         validate_text_content(readme_path, readme_text)
 
-        schematic_view: dict = {"id": "schematic", "label": "Schematic", "kind": "rnl", "entry": scs_path, "files": [scs_path]}
-        if content is None:
-            schematic_view["level"] = safe_subckt_id(cid)
+        schematic_view: dict = {"id": "schematic", "label": "Schematic", "kind": "rnl", "entry": scs_path, "files": [scs_path, *attachments]}
+        if definition.name:
+            schematic_view["level"] = definition.name
         new_cell = {
             "id": cid, "name": cell_name, "description": description.strip(), "directory": directory,
             "kind": kind, "readme": readme_path, "project_id": None, "requires_external_models": req_ext,
             "views": [schematic_view, {"id": "docs", "label": "Documentation", "kind": "markdown", "entry": readme_path, "files": [readme_path]}],
         }
-        updated_manifest = {**manifest, "cells": [*manifest["cells"], new_cell]}
+        updated_manifest = {**manifest, "cells": [*manifest["cells"], new_cell, *children]}
         self._write_repo_file(manifest_path, json.dumps(updated_manifest, indent=2, ensure_ascii=False) + "\n")
         self._write_repo_file(scs_path, scs_text)
         self._write_repo_file(readme_path, readme_text)
-        files = [manifest_path, scs_path, readme_path]
-        new_head = self._commit_files(files, f"Create cell {lid}/{cid}", head)
-        return {"schema": SCHEMA, "state": "complete", "status": "complete", "operation": "create_cell", "library_id": lid, "cell_id": cid, "directory": directory, "entry": scs_path, "base_commit": head, "commit": new_head, "files": files}
+        for path, body in dependencies.items():
+            self._write_repo_file(path, body)
+        files = [manifest_path, scs_path, readme_path, *dependencies]
+        return {"schema": SCHEMA, "state": "complete", "status": "complete", "operation": "create_cell", "library_id": lid, "cell_id": cid, "directory": directory, "entry": scs_path, "base_commit": head,  "files": files}
 
     def _clone_cell_impl(self, args: dict) -> dict:
         src_lid, src_cid = identifier(args.get("source_library_id")), identifier(args.get("source_cell_id"))
@@ -505,7 +471,6 @@ class LocalLibraryWorkflow:
         require(any(isinstance(item, dict) and item.get("id") == dst_lid and item.get("manifest") == manifest_path for item in catalog.get("libraries", [])), "Target library is not registered", "not_found", 404)
         manifest, _ = self._json_blob(head, manifest_path)
         require(not any(isinstance(c, dict) and c.get("id") == dst_cid for c in manifest.get("cells", [])), "Target cell already exists", "conflict", 409)
-        self._require_clean_manifest(head, manifest_path)
 
         src_dir, dst_dir = str(src_cell.get("directory") or f"lib/{src_lid}/{src_cid}"), f"lib/{dst_lid}/{dst_cid}"
         owned = sorted(p for p in self._cell_paths(src_cell) if p.startswith(src_dir + "/") and not p.endswith(("/docs/provenance.json", "/provenance.json")))
@@ -514,10 +479,10 @@ class LocalLibraryWorkflow:
         path_map, written = {}, [manifest_path]
         for old_path in owned:
             new_path = relative_path(f"{dst_dir}/{old_path[len(src_dir) + 1:]}")
-            require(self._blob(head, new_path) is None and self._file(new_path) is None, f"Target file already exists: {new_path}", "conflict", 409)
-            raw = self._blob(head, old_path)
+            require(self._file(new_path) is None, f"Target file already exists: {new_path}", "conflict", 409)
+            raw = self._file(old_path)
             require(raw is not None, f"Source cell file missing at HEAD: {old_path}", "not_found", 404)
-            text = raw.decode("utf-8")
+            text = clone_text(raw.decode("utf-8"), old_path, new_path, src_dir, dst_dir, src_cid, dst_cid)
             validate_text_content(new_path, text)
             self._write_repo_file(new_path, text)
             path_map[old_path] = new_path
@@ -532,8 +497,11 @@ class LocalLibraryWorkflow:
                 continue
             entry = path_map.get(view["entry"], view["entry"])
             cloned = {**view, "entry": entry if entry in mapped else mapped[0], "files": mapped}
+            if cloned.get("level") == safe_subckt_id(src_cid):
+                cloned["level"] = safe_subckt_id(dst_cid)
             if isinstance(cloned.get("aliases"), dict):
-                cloned["aliases"] = {k: path_map.get(v, v) for k, v in cloned["aliases"].items()}
+                cloned["aliases"] = {(dst_dir + k[len(src_dir):] if k.startswith(src_dir + "/") else k):
+                                     path_map.get(v, v) for k, v in cloned["aliases"].items()}
             new_views.append(cloned)
 
         raw_name, raw_desc = args.get("name"), args.get("description")
@@ -557,8 +525,7 @@ class LocalLibraryWorkflow:
         }
         updated_manifest = {**manifest, "cells": [*manifest["cells"], new_cell]}
         self._write_repo_file(manifest_path, json.dumps(updated_manifest, indent=2, ensure_ascii=False) + "\n")
-        new_head = self._commit_files(written, f"Clone cell {src_lid}/{src_cid} to {dst_lid}/{dst_cid}", head)
-        return {"schema": SCHEMA, "state": "complete", "status": "complete", "operation": "clone_cell", "source_library_id": src_lid, "source_cell_id": src_cid, "library_id": dst_lid, "cell_id": dst_cid, "directory": dst_dir, "base_commit": head, "commit": new_head, "files": written}
+        return {"schema": SCHEMA, "state": "complete", "status": "complete", "operation": "clone_cell", "source_library_id": src_lid, "source_cell_id": src_cid, "library_id": dst_lid, "cell_id": dst_cid, "directory": dst_dir, "base_commit": head,  "files": written}
 
     def _create_view_impl(self, args: dict) -> dict:
         lid, cid, vid = identifier(args.get("library_id")), identifier(args.get("cell_id")), identifier(args.get("view_id"))
@@ -583,7 +550,6 @@ class LocalLibraryWorkflow:
         require(base_commit == head and self._branch() is not None, "Base commit changed or checkout is detached", "conflict", 409)
         _, _, manifest, _, cell = self._resolve_cell(head, lid, cid)
         manifest_path = f"lib/{lid}/library.json"
-        self._require_clean_manifest(head, manifest_path)
 
         cell_idx = next(idx for idx, item in enumerate(manifest["cells"]) if isinstance(item, dict) and item.get("id") == cid)
         views = cell.get("views", [])
@@ -600,7 +566,7 @@ class LocalLibraryWorkflow:
 
         directory = str(cell.get("directory") or f"lib/{lid}/{cid}")
         entry_path = relative_path(f"{directory}/{spec['subdir']}/{resolved_filename}")
-        require(self._blob(head, entry_path) is None and self._file(entry_path) is None, f"Target view file already exists: {entry_path}", "conflict", 409)
+        require(self._file(entry_path) is None, f"Target view file already exists: {entry_path}", "conflict", 409)
 
         content = args.get("content")
         view_text = default_view_content(lid, cid, cell.get("name") or cid, vid) if content is None else content
@@ -624,17 +590,16 @@ class LocalLibraryWorkflow:
         self._write_repo_file(manifest_path, json.dumps(updated_manifest, indent=2, ensure_ascii=False) + "\n")
         self._write_repo_file(entry_path, view_text)
         files = [manifest_path, entry_path]
-        new_head = self._commit_files(files, f"Create view {vid} in {lid}/{cid}", head)
-        return {"schema": SCHEMA, "state": "complete", "status": "complete", "operation": "create_view", "library_id": lid, "cell_id": cid, "view_id": vid, "view_kind": resolved_kind, "view": new_view, "entry": entry_path, "base_commit": head, "commit": new_head, "files": files}
+        return {"schema": SCHEMA, "state": "complete", "status": "complete", "operation": "create_view", "library_id": lid, "cell_id": cid, "view_id": vid, "view_kind": resolved_kind, "view": new_view, "entry": entry_path, "base_commit": head,  "files": files}
 
     def _finalize_delete(self, operation: str, head: str, plan: dict, manifest_rel: str, manifest_data: dict, stop_dir: str, prune_dir: str | None, msg: str, extra: dict) -> dict:
+        require(not plan["total_dependents"], plan["warning"], "referenced_object", 409)
         self._write_repo_file(manifest_rel, json.dumps(manifest_data, indent=2, ensure_ascii=False) + "\n")
         self._remove_repo_files(plan["files_to_delete"], stop_dir=stop_dir, prune_dir=prune_dir)
         commit_files = [manifest_rel, *plan["files_to_delete"]]
-        new_head = self._commit_files(commit_files, msg, head)
         return {
             "schema": SCHEMA, "state": "complete", "status": "complete", "operation": operation,
-            "library_id": plan["library_id"], "base_commit": head, "commit": new_head,
+            "library_id": plan["library_id"], "base_commit": head,
             "deleted_files": plan["files_to_delete"], "dependents": plan["dependents"],
             "total_dependents": plan["total_dependents"], "truncated": plan["truncated"], "warning": plan["warning"], "files": commit_files,
             **extra,
@@ -645,8 +610,6 @@ class LocalLibraryWorkflow:
         require(base_commit == head and self._branch() is not None, "Base commit changed or checkout is detached", "conflict", 409)
         plan = self._resolve_delete_plan(head, "library", args.get("library_id"))
         lid, manifest_path = plan["library_id"], plan["manifest_path"]
-        self._require_clean_manifest(head, "lib/catalog.json")
-        self._require_clean_manifest(head, manifest_path)
         updated_catalog = {**plan["catalog"], "libraries": [item for item in plan["catalog"]["libraries"] if not (isinstance(item, dict) and item.get("id") == lid)]}
         return self._finalize_delete("delete_library", head, plan, "lib/catalog.json", updated_catalog, "lib", f"lib/{lid}", f"Delete library {lid}", {"affected_cells_count": plan["affected_cells_count"]})
 
@@ -655,7 +618,6 @@ class LocalLibraryWorkflow:
         require(base_commit == head and self._branch() is not None, "Base commit changed or checkout is detached", "conflict", 409)
         plan = self._resolve_delete_plan(head, "cell", args.get("library_id"), args.get("cell_id"))
         lid, cid, manifest_path = plan["library_id"], plan["cell_id"], plan["manifest_path"]
-        self._require_clean_manifest(head, manifest_path)
         updated_manifest = {**plan["manifest"], "cells": [c for c in plan["manifest"]["cells"] if not (isinstance(c, dict) and c.get("id") == cid)]}
         return self._finalize_delete("delete_cell", head, plan, manifest_path, updated_manifest, f"lib/{lid}", plan["cell_dir"], f"Delete cell {lid}/{cid}", {"cell_id": cid})
 
@@ -665,7 +627,6 @@ class LocalLibraryWorkflow:
         plan = self._resolve_delete_plan(head, "view", args.get("library_id"), args.get("cell_id"), args.get("view_id"))
         lid, cid, vid, manifest_path = plan["library_id"], plan["cell_id"], plan["view_id"], plan["manifest_path"]
         manifest, cell = plan["manifest"], plan["cell"]
-        self._require_clean_manifest(head, manifest_path)
         cell_idx = next(idx for idx, item in enumerate(manifest["cells"]) if isinstance(item, dict) and item.get("id") == cid)
         updated_cell = {**cell, "views": [v for v in cell["views"] if not (isinstance(v, dict) and v.get("id") == vid)]}
         updated_manifest = {**manifest, "cells": [*manifest["cells"][:cell_idx], updated_cell, *manifest["cells"][cell_idx + 1 :]]}
@@ -676,26 +637,22 @@ class LocalLibraryWorkflow:
         require(isinstance(args, dict), "Write operation arguments must be a JSON object")
         require(isinstance(idempotency_key, str) and 8 <= len(idempotency_key) <= 160 and idempotency_key.isprintable(), "A printable idempotency_key (8-160 chars) is required")
 
-        fingerprint = digest({"operation": operation, "args": args})
+        fingerprint = digest({"workspace":self.workspace_id,"operation": operation, "args": args})
         receipt_path = self._receipt_path(idempotency_key)
-        with self._lock:
+        from .workspace_tree import transaction, execute
+        with self._lock,transaction(self):
             if receipt_path.is_file():
                 saved = json.loads(receipt_path.read_text(encoding="utf-8"))
                 if saved.get("fingerprint") != fingerprint:
                     raise LocalLibraryError("conflict", "Idempotency key already used with different library arguments", 409)
                 return saved["response"]
-            handlers = {
-                "create_library": self._create_library_impl,
-                "create_cell": self._create_cell_impl,
-                "clone_cell": self._clone_cell_impl,
-                "create_view": self._create_view_impl,
-                "delete_library": self._delete_library_impl,
-                "delete_cell": self._delete_cell_impl,
-                "delete_view": self._delete_view_impl,
-            }
-            response = handlers[operation](args)
+            response = execute(self,operation,args)
             atomic_write_json(receipt_path, {"fingerprint": fingerprint, "operation": operation, "response": response})
             return response
+
+
+    def _execute_draft(self, operation, args):
+        return getattr(self, "_"+operation+"_impl")(args)
 
 
 class LocalLibraryManager:
@@ -725,16 +682,13 @@ class LocalLibraryManager:
         git_bin = shutil.which("git") or "git"
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         env.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_AUTHOR_NAME="ChipDock", GIT_AUTHOR_EMAIL="local@chipdock.invalid", GIT_COMMITTER_NAME="ChipDock", GIT_COMMITTER_EMAIL="local@chipdock.invalid", LC_ALL="C")
-        if not (repo_dir / ".git").exists():
-            subprocess.run([git_bin, "init", "--initial-branch=main", str(repo_dir)], env=env, stdin=subprocess.DEVNULL, capture_output=True, check=True, **windows_no_window_kwargs())
+        if (repo_dir / ".git").exists():
+            return self._validate_workspace_dir(repo_dir)
+        subprocess.run([git_bin, "init", "--initial-branch=main", str(repo_dir)], env=env, stdin=subprocess.DEVNULL, capture_output=True, check=True, **windows_no_window_kwargs())
         cat_path = repo_dir / "lib" / "catalog.json"
         if not cat_path.is_file():
             cat_path.parent.mkdir(parents=True, exist_ok=True)
             cat_path.write_bytes((json.dumps({"schema": CATALOG_SCHEMA, "libraries": []}, indent=2) + "\n").encode("utf-8"))
-        has_head = subprocess.run([git_bin, "-C", str(repo_dir), "rev-parse", "--verify", "HEAD"], env=env, stdin=subprocess.DEVNULL, capture_output=True, **windows_no_window_kwargs()).returncode == 0
-        if not has_head:
-            subprocess.run([git_bin, "-C", str(repo_dir), "-c", "core.autocrlf=false", "add", "--", "lib/catalog.json"], env=env, stdin=subprocess.DEVNULL, capture_output=True, check=True, **windows_no_window_kwargs())
-            subprocess.run([git_bin, "-C", str(repo_dir), "commit", "-m", "Initialize local circuit library workspace"], env=env, stdin=subprocess.DEVNULL, capture_output=True, check=True, **windows_no_window_kwargs())
         return repo_dir
 
     def _resolve_workflow(self) -> LocalLibraryWorkflow:
@@ -753,8 +707,8 @@ class LocalLibraryManager:
                         if self._workflow is None or self._workflow.root != root or self._workflow.managed:
                             self._workflow = LocalLibraryWorkflow(root, self.data_dir, managed=False)
                         return self._workflow
-                except (LocalLibraryError, OSError, ValueError):
-                    pass
+                except (OSError, ValueError) as exc:
+                    raise LocalLibraryError("conflict","Selected library unavailable: "+str(exc),409) from exc
             root = self._ensure_default_workspace()
             if self._workflow is None or self._workflow.root != root or not self._workflow.managed:
                 self._workflow = LocalLibraryWorkflow(root, self.data_dir, managed=True)
@@ -783,4 +737,7 @@ class LocalLibraryManager:
         return self._resolve_workflow().read(operation, args)
 
     def execute(self, operation: str, args: dict, idempotency_key: str) -> dict:
-        return self._resolve_workflow().execute(operation, args, idempotency_key)
+        workflow=self._resolve_workflow()
+        workflow.pdk_lut_path=getattr(self,'pdk_lut_path',None)
+        workflow.direct_manager=getattr(self,'direct_manager',None)
+        return workflow.execute(operation, args, idempotency_key)

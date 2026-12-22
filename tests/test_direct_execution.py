@@ -383,6 +383,38 @@ class DirectManagerMonitorAndCliTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_shared_definition_frozen_once_and_reopened_without_projection_edits(self):
+        from spiceowl.rnl_design import Design
+        root = 'include "A.scs"\ninclude "B.scs"\nX1 (a b) A\nX2 (a b) B\n'
+        children = {n+'.scs': f'include "C.scs"\nsubckt {n} p n\nXC (p n) C\nends {n}\n' for n in 'AB'}
+        children['C.scs'] = 'subckt C p n\nR1 (p n) resistor r=1k\nends C\n'
+        for bad in [dict(children, **{'C.scs':'include "A.scs"\n'}),
+                    dict(children, **{'C.scs':'subckt C p n b\nends C\n'}),
+                    {'A.scs':children['A.scs']}, dict(children, **{'c.scs':'collision'})]:
+            with self.assertRaises(DomainError):
+                Design(root, bad)
+        with self.assertRaisesRegex(DomainError, "viewer-only"):
+            Design(root, {**children, 'C.scs': '// VIEWER-ONLY external interface\n' + children['C.scs']})
+        spice = Design('* top\n.include "a/A.inc"\nXA in out A\n',
+                       {'a/A.inc':'.include "../b/C.inc"\n.subckt A p n\nXC p n C\n.ends A\n',
+                        'b/C.inc':'.subckt C p n\nR1 p n 10k\n.ends C\n'})
+        spice.rebase_spice_includes()
+        self.assertIn('.include "b/C.inc"', spice.projected['a/A.inc'])
+        self.assertIn('../b/C.inc', spice.sources['a/A.inc'])
+        args = dict(run_key='frozen-tree', host_id='sim-node-01', netlist_text=root, support_files=children)
+        run = self.manager.prepare(**args)
+        plan = self.manager._load_plan('frozen-tree')
+        self.assertEqual(run['design_sha256'], plan['manifest']['design_sha256'])
+        self.assertTrue(base64.b64decode(plan['files']['B.scs']).startswith(b'//include'))
+        inputs = self.manager.read_inputs('frozen-tree')
+        self.assertEqual(inputs['support_files'], children)
+        for owner in ('A.scs', 'B.scs'):
+            self.assertEqual(inputs['bindings'][owner]['children']['XC'], 'C.scs')
+        children['C.scs'] = children['C.scs'].replace('1k','2k')
+        with self.assertRaises(DomainError):
+            self.manager.prepare(**args)
+        self.assertIn('1k', self.manager.read_inputs('frozen-tree')['support_files']['C.scs'])
+
     def test_pool_prepare_unknown_launch_reconcile_monitor_and_five_dim_report(self):
         run = self.manager.prepare(
             run_key="direct-inv-01",

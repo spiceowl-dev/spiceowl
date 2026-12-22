@@ -477,6 +477,15 @@ assert(detailOvHtml.includes('data-action="overview-handoff-agent"'), 'Detail pa
 assert(detailOvHtml.includes('data-action="overview-delete-run"'), 'Detail panel exposes safe delete for non-active records');
 assert(detailOvHtml.includes('ov-prepared-hint'), 'Prepared run displays clear explanation banner');
 ex.setDirectState(st => { st.agentLinkedRunId = 'sar-single-01'; });
+const previousSource = {...ex.getSimSource()};
+ex.setSimSource(s => Object.assign(s, {origin:'circuitgit', workspaceRef:{
+  library_id:'analog', cell_id:'tbPair', view_id:'schematic', design_sha256:'library-digest',
+}}));
+const boundContext = ex.buildSimAgentWorkspaceContext();
+assert.match(boundContext, /tbPair/);
+assert.match(boundContext, /library-digest/);
+assert.match(boundContext, /read_design/);
+ex.setSimSource(s => { delete s.workspaceRef; Object.assign(s, previousSource); });
 const ctxWithRun = ex.buildSimAgentWorkspaceContext();
 assert(ctxWithRun.includes('run_id=sar-single-01'), 'Agent context includes linked historical/prepared run');
 assert(ctxWithRun.includes('已有本地仿真任务列表'), 'Agent context includes recent local runs summary');

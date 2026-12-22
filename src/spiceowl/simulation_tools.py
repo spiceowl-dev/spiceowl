@@ -38,7 +38,7 @@ def _definition(name, description, schema, effect='read'):
 _PURE = [
     _definition('spiceowl_inspect_agent_source', 'Inspect supplied Spectre/Verilog-A source bytes and explicit helpers. Never reads a path or runs a solver.',
         _object({'source': _TEXT, 'source_id': {'type': 'string', 'maxLength': 512}, 'support_files': _SUPPORT}, ('source',))),
-    _definition('spiceowl_netlist_requirements', 'Extract exact unresolved model requirements; never infer a private device polarity, corner or legal dimensions.',
+    _definition('spiceowl_netlist_requirements', 'Inspect supplied netlist for model requirements. For managed hierarchies check read_design dependencies and model_status. Never infer binding from an instance prefix, symbol or cache hit.',
         _object({'source': _TEXT, 'mode': {'type': 'string', 'enum': ['model-discovery', 'agent-tb']}, 'support_files': _SUPPORT}, ('source',))),
     _definition('spiceowl_validate_agent_tb', 'Statically validate authored DUT/TB, dependencies and complete criteria. static_ready grants no simulation authority.',
         _object({'source': _TEXT, 'testbench': _TEXT, 'criteria': _JSON, 'pdk_binding': _JSON, 'support_files': _SUPPORT}, ('source', 'testbench', 'criteria', 'pdk_binding'))),
@@ -85,7 +85,7 @@ _OWNER = [
     _definition('spiceowl_direct_read', 'Read saved direct runs and local waveforms, or guides. skills {} lists guides; skill {name,if_sha256?} reads one. Use rnl-syntax only if absent from context. inspect/inputs/report {run_id}; waveform_query {run_id,dataset,signals:[...]}, waveform_measure {run_id,dataset,signal}. For paged JSON repeat with arguments.page=next_page.',
         _object({'operation': {'type': 'string', 'enum': ['list', 'inspect', 'inputs', 'lookup', 'report', 'ai_report', 'scope_reports', 'scope_report', 'waveform_index', 'waveform_query', 'waveform_cycles', 'waveform_measure', 'recovery_reports', 'log_tail', 'watch_events', 'watch_policy', 'watch_script', 'batch_list', 'batch_inspect', 'batch_report', 'skills', 'skill']},
                  'arguments': _JSON}, ('operation', 'arguments'))),
-    _definition('spiceowl_direct_control', 'Direct simulation, reports and watch settings. submit {host_id} reuses synced text and dependencies; explicit netlist_text needs its support_files. Returns run_id. stage_and_launch/status/collect/cancel/delete {run_id}. Check permission and existing submission before retrying. For arguments use chipdock_workbench help {name:"submit"}.',
+    _definition('spiceowl_direct_control', 'Direct simulation, reports and watch settings. For managed submit verify active TB workspace_ref via read_state, pass host_id and active design_sha256, omit netlist overrides. Connector freezes disk inputs. For managed batch_prepare supply workspace_ref explicitly. Standalone decks need their support_files. submit returns run_id. stage_and_launch/status/collect/cancel/delete take run_id. Check authorization and reconcile uncertain submissions. Use chipdock_workbench help {name:"submit"}.',
         _object({'operation': {'type': 'string', 'enum': ['submit', 'stage_and_launch', 'prepare', 'stage', 'launch', 'status', 'cancel', 'collect', 'delete', 'render_fast_report', 'render_fast_scope_report', 'save_ai_report', 'save_scope_report', 'update_watch_config', 'save_watch_script', 'test_watch_script', 'watch_record_decision', 'batch_prepare', 'batch_dispatch', 'batch_refresh', 'batch_cancel']},
                  'arguments': _JSON}, ('operation', 'arguments')), 'approval'),
     _definition('spiceowl_library_browse', 'Read-only browse or search remote SSH directories, Cadence cds.lib libraries, Virtuoso schematic/maestro views, and circuit netlists on a registered host. Runs immediately without human approval. Use operation="find" with query (e.g. "2026_pipeline research4 tb_amp") to locate libraries/schematics quickly.',
@@ -96,7 +96,7 @@ _OWNER = [
             'query': {'type': 'string', 'minLength': 1, 'maxLength': 512},
             'max_depth': {'type': 'integer', 'minimum': 1, 'maximum': 6},
         }), 'read'),
-    _definition('spiceowl_library_open', 'Read-only open a remote netlist or export a Virtuoso OA schematic (with Maestro simulation setup and RNL 0.3 geometry) directly into the user webpage editor and Library Manager state. Never modifies remote design files and never launches a simulation; runs immediately without human approval.',
+    _definition('spiceowl_library_open', 'Read-only open a remote netlist or export a Virtuoso OA schematic (with Maestro simulation setup and RNL 0.3 geometry) directly into the user webpage editor and Library Manager state. Remote import only. Use chipdock_workbench read_design for local managed Cells. Does not write remote files or launch simulation.',
         _object({
             'host_id': _ID,
             'mode': {'type': 'string', 'enum': ['schematic', 'netlist']},
@@ -106,7 +106,7 @@ _OWNER = [
             'preserve_rnl': {'type': 'boolean'},
             'cds_lib': {'type': 'string', 'maxLength': 2048},
         }, ('mode', 'remote_path')), 'read'),
-    _definition('spiceowl_ui_configure', 'Update any option on the active SpiceOwl webpage immediately (target server, simulator, backend, CPUs, memory, wall time, output format, run name, netlist text, surgical netlist_edits, or appended statements, include dirs, remote env, LSF/Slurm scheduler, overnight recovery policy, or active page/tab: setup, recovery on direct; overview for run history & control). Only updates UI drafts and view options; never launches a simulation; runs immediately without human approval.',
+    _definition('spiceowl_ui_configure', 'Update any option on the active SpiceOwl webpage immediately (target server, simulator, backend, CPUs, memory, wall time, output format, run name, netlist text, surgical netlist_edits, or appended statements, include dirs, remote env, LSF/Slurm scheduler, overnight recovery policy, or active page/tab: setup, recovery on direct; overview for run history & control). Only updates UI drafts and view options. For managed source edits use chipdock_workbench. This tool neither writes library files nor launches simulation.',
         _object({
             'page': {'type': 'string', 'enum': ['quickstart', 'hosts', 'direct', 'overview', 'agents']},
             'direct_tab': {'type': 'string', 'enum': ['setup', 'runs', 'recovery', 'watch', 'monitor', 'waveforms', 'batch']},
@@ -147,9 +147,9 @@ _OWNER = [
             'run_id': _ID,
             'open_browser': {'type': 'boolean'},
         }), 'read'),
-    _definition('chipdock_workbench', 'AInalog active circuit, UI, local revisions and TB CI. Always pass arguments. read_state {} for summary; read_source {} for exact main text or {view:"manifest"} then {file,offset,limit,sha256} for dependencies. For operation inputs use help {name:"operation",tool?:full_name}. Iterate with optional semantic RNL marks, no layout overhead. Preserve existing geometry. Before circuit delivery save placements and wiring, check_delivery {} and review the canvas. See rnl-syntax once if needed.',
+    _definition('chipdock_workbench', 'AInalog circuit, canvas, working tree, Git, reviews and TB CI. Always pass arguments ({} if empty). help {name:"operation",tool?:full_name} gives inputs. read_state shows active_circuit.workspace_ref when bound. For managed roots use workspace_status and read_design (working by default). Active read_source view=manifest or summary locates a child. Read raw by instance_path, file or cell and pass the same target, sha256 and design_sha256 to load_rnl/edit_design_vars. For apply_changes use library read_source with library_id + cell_id and canonical hashes. Disk edits affect all parents. Check impact, diff and check_delivery. Commit only with authorization after commit_preview. Use matched run evidence for CI.',
         _object({
-            'operation': {'type': 'string', 'enum': ['help', 'read_source', 'check_delivery', 'read_state', 'new_project', 'switch_project', 'load_rnl', 'edit_design_vars', 'sync_to_sim', 'open_waveforms', 'set_dc_annotation', 'focus_panel', 'manage_panels', 'log_milestone', 'submit_pr', 'list_versions', 'rollback_version', 'save_tb_ci', 'run_tb_ci']},
+            'operation': {'type': 'string', 'enum': ['help', 'read_source', 'check_delivery', 'read_state', 'new_project', 'switch_project', 'load_rnl', 'edit_design_vars', 'sync_to_sim', 'open_waveforms', 'set_dc_annotation', 'focus_panel', 'manage_panels', 'log_milestone', 'submit_pr', 'list_versions', 'rollback_version', 'save_tb_ci', 'run_tb_ci', 'workspace_status', 'read_design', 'apply_changes', 'impact', 'diff', 'commit_preview', 'commit', 'restore_preview', 'restore', 'create_branch', 'switch_branch', 'history', 'register_cell', 'rename_cell', 'restore_checkpoint', 'preview_unregistered']},
             'arguments': _JSON,
         }, ('operation', 'arguments')), 'read'),
 ]

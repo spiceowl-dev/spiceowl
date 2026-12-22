@@ -1,0 +1,29 @@
+# Working-tree libraries
+
+AInalog sends requests over the existing paired Connector. The machine-readable operation list is in [library-workspace.v1.json](contracts/library-workspace.v1.json). The public UI has no repository or PDK credentials.
+
+## Open and edit
+
+POST /api/library/read with {"operation":"read_design","args":{"library_id":"analog","cell_id":"tb","view_id":"schematic"}}. Default source_mode is working. A commit read requires a full commit object ID. A run read requires a run_id created with a matching workspace. These two modes are read-only. A new empty repository has a zero base_commit until the first explicit commit.
+
+Keep the returned workspace_id, workspace_revision, branch, base_commit, root fields and design_sha256 together as workspace_ref. The revision is a content digest of branch, base and library paths and bytes. It is opaque, not a sequence number. The raw library identity differs from the design_sha256 after rebasing the entry to input.scs. Agent read_source on the active canvas uses the transport identity. Library read_source with library_id and cell_id returns canonical library bytes.
+
+POST /api/library/execute with operation, args and a unique idempotency_key. For apply_changes spread workspace_ref into args and include changes and hashes keyed by exact paths. A new include also requires the old hash of its target. Use allow_invalid only in the raw source editor. Check valid and issues before proceeding. To repair a broken reference, read_file still accepts the registered owner and path. Checkpoints are local to the Connector and refuse to overwrite subsequent edits. Interrupted writes are replayed backwards if every file still matches either side of the journal.
+
+Monitor workspace_changed UI patches. The optional watchfiles package adds native notifications to periodic reconciliation. Without it the Connector polls. After external edits obtain a fresh revision and merge any unsaved text manually.
+
+## Git and review
+
+Use workspace_status, impact and diff. For staged changes choose versions[path] equal to working or index. Call commit_preview with paths, then commit with the same arguments plus preview_id and message. Check error.details.related_paths before including any suggested files. A commit advances the current branch only. Branch switches require a clean repository or explicit stash=true. A restore_preview takes target, library_id, cell_id, view_id and scope cell or design. Submit restore with matching preview_id. Keep the checkpoint to undo the write.
+
+A local submit_pr records the exact base_commit_for_review and current base_commit as target. Explicit publish=true and base_branch invoke git push and gh pr create using the operator's configured remote. An interrupted remote operation can leave the branch pushed. Check GitHub before retrying. No push is part of a local review.
+
+## Simulation and evidence
+
+For direct prepare/submit pass run_key, workspace_ref and host selection. For PVT/MC pass workspace_ref in place of the template. The Connector reads the registered sources again and stores original files, projection, configuration and model bindings alongside the immutable plan. Archive the whole run directory. A managed design with a declared external model requires private verification on the selected host.
+
+Public library.json model_bindings are keyed by exact master. Each entry describes kind, library, section, port_count and fingerprint. A null fingerprint leaves the choice to a verified host receipt. The private state file model-bindings/<host_id>.json maps each master to its audited declaration, verified flag, fingerprint and absolute simulator include path. For indexed entries set lut_scope to the exact server_identity, roots, required_masters and content_fingerprint from discovery, plus candidate_id on the receipt. The configured LUT must yield a unique matching candidate. Receipts are operator-maintained. Re-audit if the installation changes. The Connector cannot independently detect changed remote bytes between audits.
+
+Use a measurement object containing specs with name, signal, metric, min or max, and unit. It may be part of the root simulation view JSON or explicit in the request. The managed evaluator uses locally collected exact waveform measurements. Submit run_tb_ci with the same workspace reference fields and run_id to associate a result. An explicit submit_sim=true, unique run_key and selected host_id request a new run when direct execution is enabled. After collection, associate the run again. Passing manual scores is rejected. Git commits alone do not change the electrical identity. A standalone run is never managed evidence.
+
+The current implementation supports single-definition RNL and Spectre hierarchy, explicit include and package paths, selected local Verilog-A sources and direct-run waveform specs. Simulation configuration is frozen with the netlist. Analysis statements and stimulus must be present in the executable deck. This version does not compile arbitrary simulator setup JSON, select alternate views from configuration, or infer missing PDK bindings.

@@ -63,8 +63,9 @@ _ACP_FAST_PATH_ADDENDUM = (
     "If a call fails with `Tool not found`, retry with the `mcp__spiceowl__` prefix. A failed tool call never means the ChipDock "
     "integration is missing, so NEVER tell the user to switch to another session.\n"
     "\nUse the attached spiceowl MCP tools. 1-Shot Library Open Fast Path: "
-    "open a clear exact library match directly. Clarify ambiguous targets.\n"
+    "for remote OA or netlists open a clear exact match directly. For managed local Cells use read_design. Clarify ambiguous targets.\n"
 )
+
 
 def _acp_system_guidance(permission_mode: str) -> str:
     if permission_mode == "full_access":
