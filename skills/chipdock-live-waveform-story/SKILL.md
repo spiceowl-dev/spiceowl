@@ -5,6 +5,8 @@ description: Real-time live waveform synchronization & final gallery curation SO
 
 # AInalog / ChipDock 实时调试波形同步与终版选图 SOP（Live Waveform Story）
 
+按 `run_id` 对齐冻结设计与完整依赖、几何、端子和实例路径。共享 Cell 改动后重新核对。版本不匹配仍可查看历史波形，但不可用于当前探针、工作点回标或 CI 验收。
+
 **核心理念：让用户在波形窗口实时看到 Agent 正在排查的真实物理波形，而不是只能干瞪眼看固定不变的几张旧图或纯文字总结！**
 
 `chipdock_workbench(operation="open_waveforms", ...)` 是**零审批、毫秒级**的实时画布推送工具。它支持两种工作模式：

@@ -107,6 +107,11 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
     from spiceowl.waveform_stage import WaveformStageStore
     from spiceowl.circuit_vcs import CircuitVcsStore
     direct_manager = DirectExecutionManager(controller.store.directory, hosts=getattr(controller, "hosts", None))
+    direct_manager.pdk_lut_path = pdk_lut_path
+    local_library.pdk_lut_path = pdk_lut_path
+    local_library.direct_manager = direct_manager if enable_direct_exec else None
+    direct_manager.local_library = local_library
+    controller.local_library = local_library
     batch_manager = DirectBatchManager(controller.store.directory, direct_manager)
     handoff_manager = WatchHandoffManager(controller.store.directory)
     waveform_stage_store = WaveformStageStore(controller.store.directory / "waveform_stage.json")
@@ -146,6 +151,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
             "library_name": lib_name,
             "cell_name": cell_name,
             "view_name": view_name,
+            "workspace_ref":res.get("workspace_ref"),"external_models":res.get("external_models",{}),
             "source_origin": resolved_origin,
         })
 
@@ -178,7 +184,9 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
         bridge_obj = getattr(controller, "codex", None)
         if bridge_obj is not None and hasattr(bridge_obj, "emit_ui_patch"):
             meta = {"revision": rev, "kind": kind}
-            if kind == "ui_configure" and isinstance(payload, dict):
+            if kind=="workspace_changed":
+                meta.update(payload)
+            elif kind == "ui_configure" and isinstance(payload, dict):
                 meta["changed_fields"] = sorted(payload.keys())[:32]
             elif kind == "library_open" and isinstance(payload, dict):
                 p = payload.get("payload") if isinstance(payload.get("payload"), dict) else {}
@@ -1362,9 +1370,27 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     return self.reply({"active": entry is not None, "entry": entry})
                 if self.command == "POST":
                     from spiceowl.onboarding.ssh_import import validate_circuitgit_entry
-                    entry = validate_circuitgit_entry(self.body(max_bytes=2 * 1024 * 1024 + 65536))
-                    circuitgit_entry_box["entry"] = entry
-                    _sync_workspace_source(entry, source_origin="circuitgit")
+                    body=self.body(max_bytes=2 * 1024 * 1024 + 65536)
+                    ref=body.pop("workspace_ref",None)
+                    data={}
+                    if ref is not None:
+                        from spiceowl.workspace_sim import bind
+                        from spiceowl.workspace_tree import conflict
+                        _,data=bind(local_library,ref)
+                        for k in ("netlist_text","support_files"):
+                            conflict(k not in body or body[k]==data[k],"Disk and canvas differ. Refresh.")
+                            body[k]=data[k]
+                    entry = {**validate_circuitgit_entry(body),**data}
+                    from spiceowl.rnl_design import DESIGN_LOCK, Design, design_sha
+                    design = Design(entry["netlist_text"], entry["support_files"], strict=False,external=entry.get("external_models",{}))
+                    entry["design_sha256"] = design.digest
+                    with DESIGN_LOCK:
+                        expected = entry.pop("base_design_sha256", None)
+                        if expected and expected != design_sha(workspace_source_box.get("netlist_text", ""),
+                                                               workspace_source_box.get("support_files")):
+                            raise DomainError("Design changed. Refresh the workspace.", "source_changed")
+                        circuitgit_entry_box["entry"] = entry
+                        _sync_workspace_source(entry, source_origin="circuitgit")
                     return self.reply({"active": True, "entry": entry})
                 if self.command == "DELETE":
                     circuitgit_entry_box["entry"] = None
@@ -1406,6 +1432,9 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 if self.command == "DELETE":
                     waveform_stage_store.clear()
                     return self.reply({"active": False, "revision": waveform_stage_store.get()["revision"], "stage": None})
+            if (path.startswith("/api/chipdock/vcs/") and self.command=="POST"
+                    and not path.endswith("/state") and workspace_source_box.get("workspace_ref")):
+                raise DomainError("Managed designs use the library Git and CI operations.","invalid_state")
             if path == "/api/chipdock/vcs/state" and self.command == "GET":
                 q = parse_qs(url.query, keep_blank_values=True)
                 lib_key = (q.get("lib_key") or [None])[0] or "workspace"
@@ -1494,6 +1523,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     tb_cell=str(req.get("tb_cell") or ""),
                     tb_file=str(req.get("tb_file") or ""),
                     tb_netlist=str(req.get("tb_netlist") or ""),
+                    support_files=req.get("support_files"),
                     simulator=str(req.get("simulator") or "spectre"),
                     host_id=str(req.get("host_id") or ""),
                     analyses=req.get("analyses") if isinstance(req.get("analyses"), list) else None,
@@ -1649,7 +1679,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
             if path == "/api/direct/batches/prepare" and self.command == "POST":
                 req = self.body(max_bytes=1024 * 1024 + 65536)
                 allowed = {
-                    "batch_id", "netlist_template", "kind", "title",
+                    "workspace_ref", "batch_id", "netlist_template", "support_files", "kind", "title",
                     "process_corners", "voltages", "temperatures", "voltage_param",
                     "mc_samples", "mc_base_seed", "mc_variation", "mc_seeds",
                     "specs", "max_concurrency", "host_id", "host_ids",
@@ -1658,7 +1688,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     "scheduler", "include_dirs", "remote_python", "remote_root", "recovery_policy",
                     "project_name", "library_name", "cell_name", "view_name", "source_origin",
                 }
-                if set(req) - allowed or not {"batch_id", "netlist_template"} <= set(req):
+                if set(req) - allowed or "batch_id" not in req or not ("workspace_ref" in req or "netlist_template" in req):
                     raise DomainError("Batch prepare requires batch_id, netlist_template, and supported batch fields only.")
                 cpus = req.get("cpus", 1)
                 memory_gib = req.get("memory_gib", 4.0)
@@ -1678,7 +1708,8 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 }
                 created = batch_manager.prepare(
                     batch_id=req["batch_id"],
-                    netlist_template=req["netlist_template"],
+                    workspace_ref=req.get("workspace_ref"),netlist_template=req.get("netlist_template"),
+                    support_files=req.get("support_files"),
                     kind=req.get("kind", "pvt"),
                     title=req.get("title"),
                     process_corners=req.get("process_corners"),
@@ -2398,8 +2429,11 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
     server.circuit_vcs_store = circuit_vcs_store
     server.workspace_source_box = workspace_source_box
     server.local_library = local_library
+    from spiceowl.workspace_tree import watch
+    stop_watch=watch(local_library,record_ui_patch)
     original_close = server.server_close
     def close_with_monitor():
+        stop_watch()
         try:
             if remote_tunnel_manager is not None:
                 remote_tunnel_manager.close_all()

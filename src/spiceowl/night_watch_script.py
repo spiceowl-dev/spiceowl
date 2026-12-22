@@ -211,7 +211,7 @@ def rule_queue_timeout(run, report, log_tail, host_pool, config):
             "rule": "rule_queue_timeout",
             "reason": "检测到队列排队超时，但当前主机池暂无更空闲的备选节点，交由 Agent 实时扫描资源后再决策。",
             "overrides": {},
-            "agent_instruction": "先调用 spiceowl_scan_resources 刷新主机池负载；若发现空闲节点且在预算内则取消原任务并迁移重提，否则记录结论留待人工审阅。",
+            "agent_instruction": "先调用 spiceowl_scan_resources 刷新主机池负载；若原任务仍排队且在授权预算内，确认目标主机能复用完整冻结输入与模型绑定后再取消并迁移重提，否则记录结论留待人工审阅。",
         }
 
     return {
@@ -223,7 +223,7 @@ def rule_queue_timeout(run, report, log_tail, host_pool, config):
         ),
         "overrides": {"host_id": best["host_id"]},
         "agent_instruction": (
-            f"核实原排队任务仍未开始后取消原任务，保持原始网表与 Spec 完全不变，"
+            f"核实原排队任务仍未开始后取消原任务，保持原运行冻结的网表、全部依赖、模型和 Spec 完全不变，"
             f"迁移至 {best['host_id']} 重新提交并将决策写入网页值守记录。"
         ),
     }
@@ -295,7 +295,7 @@ def rule_confirmed_oom(run, report, log_tail, host_pool, config):
         "reason": f"检测到确认 OOM（原配额 {current_gib} GiB），在上限 {max_gib} GiB 内扩配至 {target_gib} GiB {host_note}后重提。",
         "overrides": overrides,
         "agent_instruction": (
-            f"保持原始网表与验收标准 100% 不变，将内存扩配至 {target_gib} GiB"
+            f"保持原运行冻结的网表、全部依赖、模型与验收标准 100% 不变，将内存扩配至 {target_gib} GiB"
             + (f"（目标主机 {best['host_id']}）" if best is not None else "")
             + "后提交新尝试并记录值守决策。"
         ),
@@ -336,7 +336,7 @@ def rule_license_unavailable(run, report, log_tail, host_pool, config):
         "delay_seconds": delay,
         "reason": f"检测到仿真器 License 暂时不可用或并发已满，计划退避 {delay} 秒后原参数重试。",
         "overrides": {},
-        "agent_instruction": f"等待 {delay} 秒退避窗口后使用完全一致的原始网表与参数重新提交，避免高峰期连续空转。",
+        "agent_instruction": f"等待 {delay} 秒退避窗口后使用原运行冻结的完整网表、依赖、模型与参数重新提交，避免高峰期连续空转。",
     }
 
 
@@ -371,7 +371,7 @@ def rule_disk_or_nfs_transient(run, report, log_tail, host_pool, config):
             ),
             "overrides": {"host_id": alt_host["host_id"]},
             "agent_instruction": (
-                f"确认目标主机 {alt_host['host_id']} 磁盘与挂载正常后，保持原始网表不变迁移重提，"
+                f"确认目标主机 {alt_host['host_id']} 磁盘与挂载正常后，保持冻结网表、全部依赖及模型不变迁移重提，"
                 "并在值守记录中注明原主机存在磁盘/NFS 异常。"
             ),
         }
