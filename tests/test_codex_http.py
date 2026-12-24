@@ -3,8 +3,8 @@ import http.client
 import json
 from pathlib import Path
 import tempfile
-import threading
 import unittest
+from tests.support import start_server
 from unittest.mock import patch
 
 from spiceowl.service import Controller
@@ -16,7 +16,7 @@ class CodexHttpTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.app = Controller(self.temp.name, agent_mode='standalone')
         self.server = make_server(self.app)
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True); self.thread.start()
+        self.thread = start_server(self.server)
         self.port = self.server.server_address[1]
         self.token = self.request('GET', '/api/state')[1]['csrf_token']
 

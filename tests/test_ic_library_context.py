@@ -16,7 +16,7 @@ from spiceowl.integrations.ic_workbench import (
 )
 from spiceowl.mcp.views import ReadViews
 from spiceowl.storage.readonly import ReadStore
-from test_ic_workbench import CONFIG, Response, lookup_fixture, run_fixture, snapshot_fixture
+from tests.test_ic_workbench import CONFIG, Response, lookup_fixture, run_fixture, snapshot_fixture
 
 
 ROOT = Path(__file__).resolve().parents[1]

@@ -12,7 +12,7 @@ from spiceowl.domain.common import DomainError
 from spiceowl.integrations.ic_workbench import ICGatewayBackend, LoopbackGatewayClient, validate_submission, validate_supervision
 from spiceowl.mcp.views import ReadViews
 from spiceowl.storage.readonly import ReadStore
-from test_ic_workbench import CONFIG, OBSERVED, lookup_fixture, run_fixture, snapshot_fixture
+from tests.test_ic_workbench import CONFIG, OBSERVED, lookup_fixture, run_fixture, snapshot_fixture
 
 
 ROOT = Path(__file__).resolve().parents[1]

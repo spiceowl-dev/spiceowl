@@ -226,7 +226,7 @@ Treat a simulation integration change as one deliverable across SpiceOwl and Cir
 For the historical compatibility check of producer → loopback HTTP → cache → MCP/JS, use the explicitly selected CircuitGit checkout:
 
 ```bash
-CIRCUITGIT_ROOT=/absolute/CircuitGit PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_circuitgit_supervision_contract.py'
+CIRCUITGIT_ROOT=/absolute/CircuitGit PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'legacy_supervision_contract.py'
 ```
 
 This test uses synthetic saved records and the real producer/consumer modules; it performs no SSH, remote submission or license checkout.

@@ -1,11 +1,26 @@
 import http.client
 import json
 import tempfile
-import threading
 import unittest
+from tests.support import start_server
 
 from spiceowl.service import Controller
 from spiceowl.web.server import make_server
+
+
+class FixtureConnection(http.client.HTTPConnection):
+    """Send small fixture headers and body together.
+
+    The server can reject a request before reading its body. A second send
+    racing the close can reset the Windows socket before we read the 403.
+    """
+    def request(self, *args, **kwargs):
+        self.pending = bytearray()
+        super().request(*args, **kwargs)
+        super().send(bytes(self.pending))
+
+    def send(self, data):
+        self.pending.extend(data)
 
 
 class HttpTests(unittest.TestCase):
@@ -14,8 +29,7 @@ class HttpTests(unittest.TestCase):
         self.app = Controller(self.temp.name)
         self.server = make_server(self.app)
         self.port = self.server.server_address[1]
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
+        self.thread = start_server(self.server)
         status, data, _ = self.request("GET", "/api/state")
         self.assertEqual(status, 200)
         self.token = data["csrf_token"]
@@ -28,7 +42,7 @@ class HttpTests(unittest.TestCase):
         self.temp.cleanup()
 
     def request(self, method, path, body=None, headers=None):
-        client = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        client = FixtureConnection("127.0.0.1", self.port, timeout=5)
         try:
             hdrs = {"Content-Type": "application/json"} | (headers or {})
             encoded = json.dumps(body) if isinstance(body, dict) else body

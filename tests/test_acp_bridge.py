@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+from tests.support import start_server
 from unittest.mock import patch
 
 from spiceowl.acp_bridge import (
@@ -679,8 +680,7 @@ class AcpHttpIntegrationTests(unittest.TestCase):
         self.custom_cmd = f"{shlex.quote(sys.executable)} {shlex.quote(str(self.script))}"
         self.app = Controller(self.root / "data", agent_mode="standalone")
         self.server = make_server(self.app, acp_custom_command=self.custom_cmd)
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
+        self.thread = start_server(self.server)
         self.port = self.server.server_address[1]
         self.token = self.req("GET", "/api/state")[1]["csrf_token"]
 

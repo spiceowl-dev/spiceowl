@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {createHash} from 'node:crypto';
 import {mkdir, readFile, readdir, lstat, writeFile} from 'node:fs/promises';
-import {resolve, relative, join, extname, dirname} from 'node:path';
+import {resolve, relative, join, sep, extname, dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -109,7 +109,7 @@ async function staticServer(directory, report) {
       if (!['GET', 'HEAD'].includes(req.method) || !path.startsWith(PREFIX)) return send(404, 'Not in Pages project');
       const suffix = decodeURIComponent(path.slice(PREFIX.length));
       const filename = resolve(directory, suffix || 'index.html');
-      if (filename !== directory && !filename.startsWith(directory + '/')) return send(404, 'Not found');
+      if (filename !== directory && !filename.startsWith(directory + sep)) return send(404, 'Not found');
       const stat = await lstat(filename);
       if (!stat.isFile() || stat.isSymbolicLink()) return send(404, 'Not found');
       const raw = await readFile(filename);
@@ -355,7 +355,19 @@ async function main() {
     for (const [label, viewport] of [['desktop', {width: 1440, height: 1000}], ['mobile', {width: 390, height: 844}]]) {
       const current = await context(viewport);
       const page = await current.newPage();
-      try { await exercise(page, origin, report, label); }
+      try {
+        await exercise(page, origin, report, label);
+        await page.goto(origin + PREFIX + 'workflow.html', {waitUntil: 'networkidle'});
+        await page.locator('#so-overview').waitFor();
+        const chapters = await page.locator('[data-toc-link]').evaluateAll(links =>
+          links.map(link => [link.hash, Boolean(document.getElementById(link.dataset.tocLink))]));
+        assert.equal(chapters.length, 9);
+        assert.ok(chapters.every(([hash, exists]) => hash && exists));
+        assert.equal(await page.locator('video[src], video source[src]').count(), 0);
+        assert.ok(await page.locator('#film-stage').getAttribute('data-video-file'));
+        await noOverflow(page, report, label + '-guide');
+        report.checks.push(label + ': guide chapters and on-demand media');
+      }
       catch (error) {
         try { await page.screenshot({path: join(OUTPUT, `${label}-failure.png`), fullPage: true}); report.screenshots.push(`${label}-failure.png`); } catch {}
         throw error;

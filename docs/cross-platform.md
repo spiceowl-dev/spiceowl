@@ -83,7 +83,7 @@ single command that works identically on **macOS, Linux, and Windows**:
 # macOS / Linux (full verification across all modules, UI, extras, links & pages)
 .venv/bin/python scripts/run_full_tests.py
 
-# Fast smoke + core + cross-platform guard (~15s)
+# Fast smoke + core + cross-platform guard
 .venv/bin/python scripts/run_full_tests.py --quick
 ```
 
@@ -99,7 +99,7 @@ What `scripts/run_full_tests.py` covers automatically (no real SSH hosts,
 simulators, or credentials required):
 
 1. **Cross-platform primitives & AST static POSIX guardrail** (`tests/test_cross_platform.py`)
-2. **Full Python unit test suite** (`unittest discover -s tests`: CLI, HTTP console,
+2. **Full Python unit test suite** (`scripts/suites.py`: CLI, HTTP console,
    SQLite store, SSH onboarding & pool placement, Direct SSH/LSF/Slurm execution,
    M4 Bounded Recovery & searchable reports, `RuntimeMonitor`, Codex bridge,
    Standalone/Embedded Agent, CircuitGit/IC Workbench/Live client, PDK
@@ -107,20 +107,17 @@ simulators, or credentials required):
    diagnostics/reports/datasets)
 3. **CLI & live loopback web console smoke** (`/` + `/api/state` + `/api/direct/runs` + `/api/direct/recovery-reports`)
 4. **Optional extras** (`[adctools]` numerical/ADCToolbox 0.9.3 tests and `[mcp]` stdio protocol tests; use `--require-extras` to enforce)
-5. **Offline frontend JS & static demo pages** (`ui-host-onboarding.mjs`, `ui-agent-channel.mjs`, `workflow-page.mjs`, `build_pages.py`, `pages-demo.mjs`; use `--require-node` to enforce)
+5. **Offline frontend JS & static demo pages** (`ui-host-onboarding.mjs`, `ui-agent-channel.mjs`, `ui-library-manager.mjs`, `workflow-page.mjs`, `build_pages.py`, `pages-demo.mjs`; use `--require-node` to enforce)
 6. **Documentation relative link check** (`scripts/check_links.py`)
 7. **Structured JSON report** written to `.spiceowl/test-report.json`
 
 ### GitHub Actions matrix
 
-[`.github/workflows/tests.yml`](../.github/workflows/tests.yml) runs on every
-`push`, `pull_request`, and manual `workflow_dispatch` across:
-
-- **`test`**: `ubuntu-latest` (Python 3.11/3.12/3.13), `macos-latest` (3.12), `windows-latest` (3.12)
-- **`ui`**: `ubuntu-latest`, `macos-latest`, `windows-latest` (Node 24 + Pages build/verify)
-- **`mcp`**: `ubuntu-latest`, `macos-latest`, `windows-latest`
-- **`adctools`**: `ubuntu-latest`, `macos-latest`, `windows-latest`
-- **`developer-setup`**: `ubuntu-latest`, `macos-latest`, `windows-latest` (bootstraps `.venv` via `scripts/setup_dev.py`, runs `scripts/run_full_tests.py --quick --require-extras --require-node`, uploads `test-report-<os>` artifact)
+The [test workflow](../.github/workflows/tests.yml) routes PRs by changed path.
+A main push runs the Linux Python 3.12 shards and OS parity checks.
+The daily schedule and manual full mode add Python 3.11/3.13 and full Windows
+and macOS suites. See the [test guide](../tests/README.md) for local commands,
+optional dependencies, routing and legacy checks.
 
 ### Ongoing compatibility maintenance checklist
 
@@ -161,6 +158,6 @@ SpiceOwl 的**本地控制端**（CLI、网页控制台、SQLite 状态库、Ope
 Web 控制台烟雾检查、`[adctools]` / `[mcp]` 可选扩展、前端离线 JS / 静态页构建检查与
 文档断链检查，并在 `.spiceowl/test-report.json` 输出结构化报告。
 
-同时，[`.github/workflows/tests.yml`](../.github/workflows/tests.yml) 在每次提交、PR
-以及手动触发（`workflow_dispatch`）时自动在 **Ubuntu、macOS、Windows** 三端运行完整
-测试矩阵并归档每端测试报告，持续守卫后续功能的跨平台兼容性。
+[CI 工作流](../.github/workflows/tests.yml) 按 PR 变更路径分组。main 推送运行 Linux Python 3.12
+全套测试与 Windows、macOS 专项检查。每日及手动 full 模式增加 Python 3.11、3.13 和
+Windows、macOS 全量测试。详见[测试指南](../tests/README.md)。
