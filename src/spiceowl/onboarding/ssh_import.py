@@ -1872,8 +1872,33 @@ def do_find():
     }
 
 
+def do_symbols():
+    catalog = resolve_user_path(PAYLOAD['cds_lib'])
+    if not os.path.isfile(catalog) or sensitive_path(catalog) or os.path.basename(catalog) != 'cds.lib':
+        return {'ok': False, 'error': 'Select an existing cds.lib'}
+    work = tempfile.mkdtemp(prefix='spiceowl-oa-')
+    try:
+        if not re.match(r'^/[A-Za-z0-9_./+-]+$',catalog):
+            return {'ok': False, 'error': 'Unsupported cds.lib path'}
+        with io.open(os.path.join(work, 'cds.lib'), 'w', encoding='utf-8') as fh:
+            fh.write(u'INCLUDE %s\n' % catalog)
+        out = os.path.join(work, 'oa_geometry.json')
+        skill = PAYLOAD['skill'].replace('__OUT_JSON__', out.replace('\\', '\\\\').replace('"', '\\"'))
+        hints = [None] + [(k,p) for _,k,p in _discover_cadence_setup_scripts()
+                          if re.match(r'^/[A-Za-z0-9_./+-]+$',p)][:3]
+        for hint in hints:
+            result, tool, error = _run_oa_geometry_dump(work, hint, skill)
+            if result:
+                result['tool'] = tool
+                return result
+        return {'ok': False, 'error': error or 'OA read failed'}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
 action = PAYLOAD['action']
-if action == 'browse':
+if action == 'oa_symbols':
+    result = do_symbols()
+elif action == 'browse':
     result = do_browse()
 elif action == 'find':
     result = do_find()

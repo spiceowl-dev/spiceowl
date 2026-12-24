@@ -116,7 +116,9 @@ Use `chipdock_workbench` with `read_source` and `{"view":"summary","instance_pat
 
 Existing libraries and historical runs are left intact. A managed file containing multiple Cell definitions must be separated before editing. Missing definitions, include cycles and conflicting definitions block preparation. Historical signals remain viewable when the design hash differs, with schematic probing disabled.
 
-MCP and ACP share operation help. Call `chipdock_workbench(operation="help", arguments={"name":"read_source"})` for the exact source and dependency options. For unfamiliar syntax, request the [RNL 0.3 reference](skills/rnl-syntax/SKILL.md) once with `spiceowl_direct_read(operation="skill", arguments={"name":"rnl-syntax"})`. Reuse it in context. An optional `if_sha256` suppresses unchanged content on revalidation.
+Before placement and routing, use [single-entry OA symbol sync](docs/oa-symbols.md) with explicitly registered masters. No automatic mapping or child edits.
+
+MCP and ACP share operation help. Call `chipdock_workbench(operation="help", arguments={"name":"read_source"})` for the exact source and dependency options. For unfamiliar syntax, request the [RNL 0.4 reference](skills/rnl-syntax/SKILL.md) once with `spiceowl_direct_read(operation="skill", arguments={"name":"rnl-syntax"})`. Reuse it in context. An optional `if_sha256` suppresses unchanged content on revalidation.
 
 Iterate on simulation-ready drafts with optional semantic RNL comments. Keep existing authored geometry. Before delivery save placement and wiring, then call `chipdock_workbench(operation="check_delivery", arguments={})` and review every level. `ui_queued` only acknowledges dispatch. `render_ok` requires a matching compiled canvas. The preflight cannot verify every connection or label.
 

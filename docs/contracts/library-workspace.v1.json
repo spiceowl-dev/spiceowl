@@ -1,6 +1,6 @@
 {
   "schema": "spiceowl.library-workspace.v1",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "read": {
     "endpoint": "/api/library/read",
     "operations": [
@@ -11,8 +11,10 @@
       "delete_preview",
       "describe",
       "diff",
+      "find_symbol",
       "history",
       "impact",
+      "inspect_symbol",
       "preview_unregistered",
       "read_design",
       "read_file",
@@ -36,13 +38,15 @@
       "delete_library",
       "delete_view",
       "register_cell",
+      "register_model_symbols",
       "rename_cell",
       "restore",
       "restore_checkpoint",
       "run_tb_ci",
       "save_design",
       "submit_pr",
-      "switch_branch"
+      "switch_branch",
+      "sync_pdk_symbols"
     ],
     "idempotency_key": "8..160 printable characters"
   },

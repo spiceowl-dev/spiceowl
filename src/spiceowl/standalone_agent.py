@@ -772,7 +772,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
         params = args.get('arguments') if isinstance(args.get('arguments'), dict) else {}
         library=getattr(controller,'local_library',None)
         bound=source_box.get('workspace_ref')
-        if op in ['workspace_status', 'read_design', 'apply_changes', 'impact', 'diff', 'commit_preview', 'commit', 'restore_preview', 'restore', 'create_branch', 'switch_branch', 'history', 'register_cell', 'rename_cell', 'restore_checkpoint', 'preview_unregistered'] or ((bound or params.get('workspace_id')) and op in ('submit_pr','list_versions','run_tb_ci','rollback_version','save_tb_ci')):
+        if op in ['find_symbol', 'inspect_symbol', 'register_model_symbols', 'sync_pdk_symbols', 'workspace_status', 'read_design', 'apply_changes', 'impact', 'diff', 'commit_preview', 'commit', 'restore_preview', 'restore', 'create_branch', 'switch_branch', 'history', 'register_cell', 'rename_cell', 'restore_checkpoint', 'preview_unregistered'] or ((bound or params.get('workspace_id')) and op in ('submit_pr','list_versions','run_tb_ci','rollback_version','save_tb_ci')):
             from spiceowl.local_library_templates import READ_OPERATIONS
             from uuid import uuid4
             if not library:

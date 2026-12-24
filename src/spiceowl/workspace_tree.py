@@ -352,7 +352,10 @@ def execute(w, op, a):
         from .workspace_sim import evaluate
 
         return {"state": "complete", "operation": op, "ci_run": evaluate(s, a)}
-    if op in (
+    if op in ("register_model_symbols", "sync_pdk_symbols"):
+        from .workspace_symbols import execute as symbol_action
+        out = symbol_action(s, op, a)
+    elif op in (
         "commit",
         "create_branch",
         "switch_branch",

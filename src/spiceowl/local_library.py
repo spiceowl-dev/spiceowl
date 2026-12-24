@@ -359,6 +359,9 @@ class LocalLibraryWorkflow:
         from .workspace_tree import read
         require(isinstance(operation,str) and operation in READ_OPERATIONS, "Unsupported library read operation")
         require(args is None or isinstance(args,dict), "Expected object")
+        if operation in ("find_symbol", "inspect_symbol"):
+            require(callable(getattr(self, "oa_request", None)), "OA Connector unavailable")
+            return self.oa_request(operation, args or {})
         with self._lock:
             if operation in ("branches","receipt","capability"):
                 return self._read(operation,args)
@@ -734,10 +737,14 @@ class LocalLibraryManager:
             return self.get_workspace_info()
 
     def read(self, operation: str, args: dict | None = None) -> dict:
+        if operation in ("find_symbol", "inspect_symbol"):
+            require(callable(getattr(self, "oa_request", None)), "OA Connector unavailable")
+            return self.oa_request(operation, args or {})
         return self._resolve_workflow().read(operation, args)
 
     def execute(self, operation: str, args: dict, idempotency_key: str) -> dict:
         workflow=self._resolve_workflow()
+        workflow.oa_request = getattr(self, "oa_request", None)
         workflow.pdk_lut_path=getattr(self,'pdk_lut_path',None)
         workflow.direct_manager=getattr(self,'direct_manager',None)
         return workflow.execute(operation, args, idempotency_key)
