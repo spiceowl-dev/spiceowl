@@ -782,11 +782,21 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             op='history' if op=='list_versions' else op
             arguments=dict(params)
             key=arguments.pop('idempotency_key',uuid4().hex)
+            page = arguments.pop("page", None) if op == "read_design" else None
             if op in READ_OPERATIONS:
-                return library.read(op,arguments)
-            if op in ('run_tb_ci','submit_pr') and bound:
-                arguments={**bound,**arguments}
-            return library.execute(op,arguments,key)
+                result = library.read(op, arguments)
+            else:
+                if op in ('run_tb_ci', 'submit_pr') and bound:
+                    arguments = {**bound, **arguments}
+                result = library.execute(op, arguments, key)
+            # Keep hashable ownership pairs inside the SDK and JSON arrays on the wire.
+            if isinstance(result, dict) and isinstance(result.get('owners'), dict):
+                result = {**result, 'owners': {
+                    path: list(owner) if owner else None for path, owner in result['owners'].items()
+                }}
+            if op == 'read_design':
+                return bounded_read(result, page, op, arguments)
+            return result
         builtin_projects = [
             {'project': '5t-ota', 'library_id': 'basics', 'cell_id': 'five-t-ota', 'label': '5T-OTA · 五管跨导运放'},
             {'project': '1g-adc', 'library_id': 'pipetisar-real', 'cell_id': 'TB_PIPE_RS9_N06', 'label': '1G 12-bit Pipeline-SAR ADC'},
