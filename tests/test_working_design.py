@@ -164,20 +164,16 @@ class WorkingDesign(unittest.TestCase):
         self.do("switch_branch", name="main")
 
     def test_edit_shared_child_and_conflict(self):
-        from spiceowl.workspace_sim import write_agent, reference, wire
-
+        from spiceowl.workspace_tree import reference, digest
         d = self.tree()
-        pair = wire(d)
-        self.assertIn(self.c, pair["netlist_text"])
-        payload = {
-            "text": pair["netlist_text"],
-            "support_files": {self.c: d["sources"][self.c].replace("1k", "2k")},
-        }
-        write_agent(self.w, reference(d), payload)
+        before = d["sources"][self.c]
+        change = dict(**reference(d), changes={self.c: before.replace("1k", "2k")},
+                      hashes={self.c: digest(before.encode())})
+        self.w.execute("apply_changes", change, "change-child")
         self.assertEqual(self.design()["sources"][self.p], d["sources"][self.p])
         self.assertIn("2k", self.design()["sources"][self.c])
         with self.assertRaises(LocalLibraryError):
-            write_agent(self.w, reference(d), payload)
+            self.w.execute("apply_changes", change, "stale-child")
 
     def test_interrupted_transaction(self):
         from spiceowl import workspace_tree as tree
@@ -198,8 +194,43 @@ class WorkingDesign(unittest.TestCase):
         self.assertEqual(self.design()["sources"], d["sources"])
         self.assertFalse((self.w.journal / "pending.json").exists())
 
+    def test_managed_canvas_preserves_includes_until_freeze(self):
+        import json
+        import threading
+        from urllib.request import Request, urlopen
+        from spiceowl.service import Controller
+        from spiceowl.web.server import make_server
+        from spiceowl.workspace_tree import reference
+        from spiceowl.workspace_sim import freeze
+
+        d = self.tree()
+        controller = Controller(self.w.state, agent_mode="standalone")
+        self.addCleanup(controller.close)
+        server = self.enterContext(make_server(controller, library_workspace=self.root))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        origin = f"http://127.0.0.1:{server.server_port}"
+        with urlopen(origin + "/api/state", timeout=5) as response:
+            token = json.load(response)["csrf_token"]
+        request = Request(
+            origin + "/api/library/circuitgit-entry",
+            data=json.dumps({"workspace_ref": reference(d), "cell_id": "tb"}).encode(),
+            headers={"Origin": origin, "Content-Type": "application/json", "X-SpiceOwl-Token": token},
+        )
+        with urlopen(request, timeout=10) as response:
+            entry = json.load(response)["entry"]
+        self.assertEqual(entry["entry_path"], self.p)
+        self.assertEqual(entry["netlist_text"], d["sources"][self.p])
+        self.assertEqual(entry["support_files"], {self.c: d["sources"][self.c]})
+        self.assertEqual(entry["design_sha256"], d["design_sha256"])
+        snapshot, execution = freeze(server.local_library, entry["workspace_ref"])
+        self.assertIn(f'include "{self.c}"', execution["netlist_text"])
+        self.assertEqual(snapshot["files"][self.p], entry["netlist_text"])
+        with self.assertRaises((DomainError, LocalLibraryError)):
+            freeze(server.local_library, entry["workspace_ref"], execution["netlist_text"])
+
     def test_managed_dispatcher(self):
-        from spiceowl.workspace_sim import bind, reference
+        from spiceowl.workspace_tree import reference
         from spiceowl.service import Controller
         from spiceowl.standalone_agent import build_standalone_dispatcher
 
@@ -207,10 +238,17 @@ class WorkingDesign(unittest.TestCase):
         controller = Controller(self.w.state, agent_mode="standalone")
         self.addCleanup(controller.close)
         controller.local_library = self.w
-        _, data = bind(self.w, reference(d))
+        from spiceowl.direct import DirectExecutionManager
+        from tests.test_direct_execution import _register_ready_host
+        from unittest.mock import patch
+
+        _register_ready_host(self.w.state)
+        manager = DirectExecutionManager(self.w.state)
+        manager.local_library = self.w
+        data = dict(workspace_ref=reference(d))
         active = dict(**data, file_name="tb.scs", cell_name="tb", library_name="analog")
         dispatcher = build_standalone_dispatcher(
-            controller, active_source_box=active, ui_patch_sink=lambda *_: 1
+            controller, direct_manager=manager, active_source_box=active, ui_patch_sink=lambda *_: 1
         )
 
         def call(op, **params):
@@ -223,17 +261,28 @@ class WorkingDesign(unittest.TestCase):
         self.assertEqual(canonical["design_sha256"], d["design_sha256"])
         src = call("read_source", file=self.c)
         self.assertEqual(src["design_sha256"], state["design_sha256"])
-        self.assertNotEqual(src["design_sha256"], canonical["design_sha256"])
-        call(
-            "load_rnl",
-            file=self.c,
-            design_sha256=src["design_sha256"],
-            sha256=src["sha256"],
-            netlist_text=d["sources"][self.c].replace("1k", "3k"),
-            wait_for_render=False,
-        )
-        self.assertIn("3k", self.design()["sources"][self.c])
+        self.assertEqual(src["design_sha256"], canonical["design_sha256"])
+        self.assertEqual(call("read_source")["text"], d["sources"][self.p])
+        self.assertEqual(state["source_path"], self.p)
+        from spiceowl.domain.common import DomainError
+        with self.assertRaises(DomainError):
+            dispatcher.dispatch("spiceowl_ui_configure", {"netlist_text": "unwanted"})
+        def simulate(op, **params):
+            return dispatcher.dispatch("spiceowl_direct_control", dict(operation=op, arguments=params))
+
+        prepared = simulate("prepare", run_key="agent-tb", host_id="sim-node-01")
+        self.assertTrue(prepared["dirty"])
+        with self.assertRaises(DomainError):
+            simulate("prepare", host_id="sim-node-01", netlist_text="unwanted")
+        with patch("spiceowl.batch.DirectBatchManager.prepare", return_value={}) as batch:
+            simulate("batch_prepare", batch_id="batch-agent")
+            batch.assert_called_once_with(batch_id="batch-agent", workspace_ref=reference(d))
+        call("apply_changes", **reference(d), hashes={self.c: src["sha256"]},
+             changes={self.c: src["text"].replace("1k", "3k")})
+        self.assertIn("3k", call("read_source", file=self.c)["text"])
         self.assertEqual(self.design()["sources"][self.p], d["sources"][self.p])
+        (self.root / self.c).write_bytes(src["text"].encode())
+        self.assertEqual(call("read_source")["design_sha256"], d["design_sha256"])
         self.assertEqual(self.head, self.w._head())
 
     def test_unborn_workspace(self):

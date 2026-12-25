@@ -9,7 +9,8 @@ LIBRARY_GUIDANCE = (
     "Check read_state.active_circuit.workspace_ref. For managed libraries use workspace_status and "
     "read_design on the target root. Disk includes uncommitted additions, changes and deletions. "
     "Keep one Cell per source and relative includes for direct children. Edit the shared definition once. "
-    "Use active read_source raw hashes for canvas edits, canonical library hashes for apply_changes. "
+    "Prefer native file tools on the selected working tree. For registered files without native access "
+    "use read_source canonical hashes and apply_changes. Edit manifests and configs as text. "
     "Applied managed edits write disk. Check impact. Git commit, publication and simulation each need authorization. "
     "For Git use commit_preview then commit. For recovery use restore_preview then restore. "
     "Standalone snapshots stay separate. Only matching frozen runs count for managed CI. "
@@ -20,8 +21,7 @@ WORKFLOW = (
     "Use chipdock_workbench read_state for the current circuit and read_source for exact text. "
     "Always supply arguments ({} for no inputs). Use help with arguments={\"name\":\"read_source\"} for details. "
     + LIBRARY_GUIDANCE +
-    " Locate by full instance_path using view=summary, then read raw and pass the same target, sha256 "
-    "and design_sha256 to load_rnl or edit_design_vars. Re-read on conflict. "
+    " Locate the canonical source by instance_path. Re-read on conflict. "
     "For managed simulations verify the active TB workspace_ref before submit, omit source overrides "
     "and supply workspace_ref explicitly to batch_prepare. "
     "New simulator-ready SPICE/Spectre drafts may omit placement and wiring. "
@@ -46,8 +46,7 @@ COMMON = (
     "Distinguish execution, measurement validity, specs, operating qualification and dependency provenance.\n"
     + WORKFLOW +
     "\nUse the available workbench or [SPICEOWL_CTX] snapshot first. Avoid repeated probes. "
-    "Use chipdock_workbench for UI actions. Change variables with edit_design_vars, "
-    "topology with load_rnl netlist_edits. Respect the user's panel layout. "
+    "Use chipdock_workbench for UI actions. Respect the user's panel layout. "
     "Use only listed tools. Read skills as needed. Use spiceowl-quick-ops for controls, "
     "spiceowl-sim-submit for launches, spiceowl-circuit-vcs-ci for Git and CI, spiceowl-sim-report-fast for reports. "
     "Record design milestones and link measured results by run_id. For requested reports provide "
@@ -63,19 +62,14 @@ SELECT = "[file: exact path | cell: definition | instance_path: X1.X2]"
 SOURCE = (
     "Active: " + SELECT + ", [view: raw|summary|manifest|maestro], [offset: character index=0], "
     "[limit: 1..16384], [find: literal], [sha256, design_sha256] → text, next_offset, workspace_ref. "
-    "Pin both hashes across pages. Only raw returns edit hashes for the active projection. "
+    "Pin both hashes across pages. Raw returns the canonical file hash for managed designs. "
     "Library: " + ROOT + ", " + SELECT + ", [" + MODE + "] → canonical file, text, sha256 and "
     "design_sha256 for apply_changes. Library reads do not switch the canvas."
-)
-EDIT = (
-    "Managed or referenced: use " + SELECT + " and both sha256 and design_sha256 from the same "
-    "active raw read_source without library_id. Managed edits write the shared file to disk. "
-    "Check written_to_disk, re-read and check impact. "
 )
 SUBMIT = (
     "host_id or host_ids[], [run_key, simulator, backend, cpus, memory_gib, wall_seconds, output_format, "
     "project_name, library_name, cell_name, measurement]. Managed: refresh read_state, verify the active TB "
-    "workspace_ref and pass active_circuit.design_sha256 (projection). Omit text, dependencies and inline edits "
+    "workspace_ref and pass active_circuit.design_sha256. Omit text, dependencies and inline edits "
     "so Connector rechecks disk and freezes that root. Standalone: reuse active text or supply netlist_text "
     "with support_files, [netlist_edits: [{find,replace}], append_netlist]. → run_id, state"
 )
@@ -86,20 +80,17 @@ REPORT = "[title, summary, kpis[], spec_table[], plots[], tables[], dimensions, 
 PANELS = "schematic|simulation|waveforms|ai|veriloga|versions"
 HELP = {
     "help": "name: operation, [tool: full tool name to disambiguate]. [] after a field means array.",
-    "read_state": "{} → active_circuit (workspace_ref when managed, projection design_sha256), schematic_status, panels and builtins. Preview omits dependencies.",
+    "read_state": "{} → active_circuit (workspace_ref when managed, canonical source_path and design_sha256), schematic_status, panels and builtins. Preview omits dependencies.",
     "read_source": SOURCE,
     "check_delivery": "{} → workspace_ref, written_to_disk, model_bindings, checks, issues, preflight_passed. Also verify disk readback, canvas and actual run evidence separately.",
-    "new_project": "Standalone only: [project_name, cell_name, file_name, simulator: spectre|ngspice, netlist_text or template: blank|rc|inverter|diffpair, support_files, auto_layout=false, wait_for_render] → replaces active draft without registering a Cell",
-    "load_rnl": EDIT + "netlist_text or netlist_edits: [{find,replace,replace_all?}], [append_netlist, auto_layout=false, wait_for_render, wait_seconds]. Standalone only: [clean, support_files]. ui_queued is dispatch only. Check render_ok and stats.",
     "switch_project": "UI: project (see read_state.builtin_projects), library_id + cell_id or use_cached_remote:true. Verify the resulting workspace_ref before managed edits.",
-    "edit_design_vars": EDIT + "edits: [{name,value}] (1..32 strings, name can be INST.param). Recheck matches and file_sha256.",
     "sync_to_sim": "{} → queues active schematic for simulation UI. Does not run.",
     "open_waveforms": "run_id or view_id for raw. For debug: mode=debug, run_id or runs[], dataset, signals[] or strips[], [title, markers, x_min, x_max]. Gallery: mode=gallery, views[]. See chipdock-live-waveform-story.",
     "set_dc_annotation": "enabled: bool or preset: off|nodes|compact|full, [run_id]",
     "focus_panel": "panel: " + PANELS + "|library_manager|import_local|import_ssh, [spiceowl_page]",
     "manage_panels": "Choose at least one: open[], close[], focus, maximize, restore:true, reset_layout:true, preset: chat_only|schematic|simulate|analyze|waveforms|full. Panels: " + PANELS,
     "workspace_status": "{} or [paths[]] → workspace_id, branch, base_commit, workspace_revision, changes, pending_registration, dependents, testbenches, reviews and ci_runs. No automatic validation run.",
-    "read_design": ROOT + ", [" + MODE + "] → root, sources, manifest, model_status and canonical design_sha256. No HEAD fallback. Declarations alone do not verify host bindings.",
+    "read_design": ROOT + ", [" + MODE + "] → root, sources, manifest, model_status and canonical design_sha256. For json_fragment pass page=next_page and join the text. No HEAD fallback. Declarations alone do not verify host bindings.",
     "apply_changes": REF + ", changes: {canonical_path: full new text}, hashes: {canonical_path: old sha256} including newly referenced dependencies. [file_edit:true for registered config/raw files, allow_invalid:true only for an explicit incomplete draft]. Re-read disk and resolve issues before commit or run.",
     "impact": "[paths: array of exact lib/... paths, default all working changes] → dependents and affected testbenches across old and new graphs. Pending does not launch runs.",
     "diff": "[paths: array of exact lib/... paths, default all working changes] → classified files and text diff against HEAD.",
@@ -111,14 +102,9 @@ HELP = {
     "restore_checkpoint": BASE + ", checkpoint: token from prior write → undo that transaction on disk only if still applicable",
     "create_branch": BASE + ", name → create and switch Git branch carrying current edits. Re-read workspace_status.",
     "switch_branch": BASE + ", name, [stash:true only if expressly authorized, includes untracked files]. Otherwise use a clean tree. Refresh all identities.",
-    "preview_unregistered": "directory: exact path from workspace_status.pending_registration, [path: file within directory] → file hashes and optional text",
-    "register_cell": BASE + ", library_id, cell_id, cell: complete library.json record with matching id, directory, views and existing files. Explicit registration only.",
     "rename_cell": BASE + ", library_id, cell_id, new_cell_id → rename on disk. Inspect affected references and diff before committing.",
     "log_milestone": "title, [version, status: in_progress|iterating|pass|fail|done, steps[], metrics, run_id, reason_unmet, circuit_changes]. Progress note only. submit_pr:true is standalone only.",
     "submit_pr": "Managed: " + BASE + ", title, base_commit_for_review: distinct full SHA → local review targeting current HEAD. Only with explicit remote authorization add publish:true, base_branch, [body] to push and create GitHub PR. Standalone: title, [version, labels[], metrics, run_id, netlist_text, support_files] → local snapshot and review.",
-    "list_versions": "Managed: {} on bound project or workspace_id → Git history. Standalone: [library_id, cell_id] → local revisions and PRs.",
-    "rollback_version": "Standalone only: target: explicit rev_id, version, pr_number or full design_sha256, [reason]. Resolve ambiguous source hashes. Managed: use restore_preview then restore.",
-    "save_tb_ci": "Standalone only: specs[], [name, tb_netlist, analyses[], corners[], simulator, host_id]. Managed: edit registered simulation config with apply_changes and file_edit:true.",
     "run_tb_ci": "Managed: " + REF + ", run_id of collected run, [measurement, simulator, output_format]. No manual metrics. To request a new authorized run use submit_sim:true, host_id, unique run_key instead of run_id, then associate after collection. Standalone: run_id or explicit metrics, [corner, pr_number].",
     "list": "[limit: 1..500, project_name, cell_name, host_id, state] → saved direct runs",
     "inspect": "run_id → stored direct record, not a remote poll",

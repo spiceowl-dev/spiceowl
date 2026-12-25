@@ -8,7 +8,7 @@ from spiceowl.rnl_design import Design, design_sha
 
 
 def active_design(active, strict=False):
-    return Design(active['text'], active.get('support_files'), entry=active['file_name'], external=active.get('external_models',{}),strict=strict)
+    return Design(active['text'], active.get('support_files'), entry=active.get('entry_path') or active['file_name'], aliases=active.get('aliases'), external=active.get('external_models',{}),strict=strict)
 
 
 def selected_file(design, params):
@@ -52,14 +52,14 @@ def read_source(active, params):
         _require(file in design.units, 'Not a referenced Cell.')
         text = json.dumps(design.units[file].summary(), ensure_ascii=False)
     elif view == 'manifest':
-        data = {**design.manifest(), 'entry': active['file_name'], 'entry_sha256': sha(active['text']),
+        data = {**design.manifest(), 'entry': design.entry, 'entry_sha256': sha(active['text']),
                 'support_files': sorted(support), 'maestro': isinstance(active.get('maestro_config'), dict)}
         text = json.dumps(data, ensure_ascii=False)
     elif view == 'maestro':
         _require(isinstance(active.get('maestro_config'), dict), 'No synced Maestro config.')
         text = json.dumps(active['maestro_config'], ensure_ascii=False, indent=2)
     else:
-        text = active['text'] if file == active['file_name'] else support.get(file)
+        text = active['text'] if file == design.entry else support.get(file)
         _require(isinstance(text, str), 'Unknown text file. Read view=manifest for exact file names.')
     digest = sha(text)
     if 'sha256' in params and digest != params['sha256']:

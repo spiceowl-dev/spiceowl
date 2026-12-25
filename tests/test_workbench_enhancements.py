@@ -49,63 +49,14 @@ class WorkbenchEnhancementsTest(unittest.TestCase):
             name = sf.parent.name
             self.assertEqual(sf.read_text(encoding="utf-8"), get_skill(name)["content"], f"Skill drift: {name}")
 
-    def test_edit_design_vars_syncs_backend_netlist_and_whitespace_fallback(self):
-        with tempfile.TemporaryDirectory() as td:
-            ctrl = Controller(Path(td), agent_mode="standalone")
-            try:
-                dm = DirectExecutionManager(ctrl.store.directory, hosts=ctrl.hosts)
-                source_box: dict = {}
-                entry_box: dict = {"entry": None}
-                patches: list[tuple[str, dict]] = []
-
-                def sink(kind, payload):
-                    patches.append((kind, payload))
-                    return len(patches)
-
-                disp = build_standalone_dispatcher(
-                    ctrl,
-                    direct_manager=dm,
-                    ui_patch_sink=sink,
-                    active_source_box=source_box,
-                    circuitgit_entry_box=entry_box,
-                    ui_base_url_box={"url": "http://127.0.0.1:8765"},
-                )
-                netlist = (
-                    "// T28 OTA\n"
-                    "simulator lang=spectre\n"
-                    "parameters W1=40u L1=360n W5=96u NF5=96\n"
-                    "R1 in out resistor r=1k\n"
-                )
-                disp.dispatch("chipdock_workbench", {
-                    "operation": "new_project",
-                    "arguments": {
-                        "project_name": "T28_OTA",
-                        "cell_name": "ota5t_tb",
-                        "netlist_text": netlist,
-                        "wait_for_render": False,
-                    },
-                })
-                # Update design vars via edit_design_vars -> backend netlist must stay in sync
-                disp.dispatch("chipdock_workbench", {
-                    "operation": "edit_design_vars",
-                    "arguments": {"edits": [{"name": "W1", "value": "80u"}, {"name": "NF5", "value": "192"}]},
-                })
-                self.assertIn("W1=80u", source_box["netlist_text"])
-                self.assertIn("NF5=192", source_box["netlist_text"])
-                self.assertIn("W1=80u", entry_box["entry"]["netlist_text"])
-
-                # Follow-up netlist_edits targeting the newly updated values (even with extra spaces) succeeds!
-                res = disp.dispatch("chipdock_workbench", {
-                    "operation": "load_rnl",
-                    "arguments": {
-                        "netlist_edits": [{"find": "W1=80u   L1=360n W5=96u NF5=192", "replace": "W1=100u L1=360n W5=120u NF5=192"}],
-                        "wait_for_render": False,
-                    },
-                })
-                self.assertTrue(res["applied"])
-                self.assertIn("W1=100u", source_box["netlist_text"])
-            finally:
-                ctrl.close()
+    def test_standalone_ui_configure_keeps_literal_edits(self):
+        td = self.enterContext(tempfile.TemporaryDirectory())
+        ctrl = Controller(Path(td), agent_mode="standalone")
+        self.addCleanup(ctrl.close)
+        source = {"netlist_text": "parameters W1=40u L1=360n"}
+        disp = build_standalone_dispatcher(ctrl, active_source_box=source)
+        disp.dispatch("spiceowl_ui_configure", {"netlist_edits":[{"find":"W1=40u","replace":"W1=20u"}]})
+        self.assertEqual(source["netlist_text"], "parameters W1=20u L1=360n")
 
     def test_log_milestone_tool_and_policy(self):
         with tempfile.TemporaryDirectory() as td:

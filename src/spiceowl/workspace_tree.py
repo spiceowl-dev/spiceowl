@@ -283,6 +283,34 @@ def pending(snapshot, libraries):
     )
 
 
+REF_KEYS = ("workspace_id", "workspace_revision", "branch", "base_commit", "design_sha256")
+
+
+def reference(d):
+    return {**d["root"], **{k: d[k] for k in REF_KEYS}}
+
+
+def resolve_workspace(library, ref, *, refresh=False):
+    require(
+        library and isinstance(ref, dict) and all(ref.get(k) for k in REF_KEYS), "Missing workspace identity"
+    )
+    args = {k: ref[k] for k in ("workspace_id", "library_id", "cell_id", "view_id")}
+    if not refresh:
+        args.update({k: ref[k] for k in REF_KEYS})
+    d = library.read("read_design", args)
+    conflict(refresh or ref["design_sha256"] == d["design_sha256"], "Design changed")
+    return d
+
+
+def canonical_source(d):
+    """Preserve the library entry, relative includes and every original source byte."""
+    manifest = d["manifest"]
+    entry = manifest["entry"]
+    return dict(workspace_ref=reference(d), entry_path=entry, netlist_text=d["sources"][entry],
+                support_files={p: t for p, t in d["sources"].items() if p != entry},
+                external_models=manifest["model_bindings"], aliases=manifest.get("aliases", {}))
+
+
 def read(w, op, a):
     from .workspace_git import git_read
 

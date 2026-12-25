@@ -151,6 +151,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
             "library_name": lib_name,
             "cell_name": cell_name,
             "view_name": view_name,
+            "entry_path": res.get("entry_path"), "aliases": res.get("aliases", {}),
             "workspace_ref":res.get("workspace_ref"),"external_models":res.get("external_models",{}),
             "source_origin": resolved_origin,
         })
@@ -233,7 +234,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     for k in ("mode", "stage_revision", "run_id", "active_view_id", "title", "focus_reason", "view_count"):
                         if payload.get(k) is not None:
                             meta[k] = payload.get(k)
-                elif payload.get("operation") in ("rollback_version", "vcs_updated"):
+                elif payload.get("operation") == "vcs_updated":
                     for k in ("lib_key", "cell_key", "target_version", "target_rev_id", "pr_number", "ci_status", "title"):
                         if payload.get(k) is not None:
                             meta[k] = payload.get(k)
@@ -1374,16 +1375,20 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     ref=body.pop("workspace_ref",None)
                     data={}
                     if ref is not None:
-                        from spiceowl.workspace_sim import bind
-                        from spiceowl.workspace_tree import conflict
-                        _,data=bind(local_library,ref)
+                        from spiceowl.workspace_tree import canonical_source, conflict, resolve_workspace
+                        data = canonical_source(resolve_workspace(local_library, ref))
+                        body["entry_path"] = data["entry_path"]
                         for k in ("netlist_text","support_files"):
                             conflict(k not in body or body[k]==data[k],"Disk and canvas differ. Refresh.")
                             body[k]=data[k]
                     entry = {**validate_circuitgit_entry(body),**data}
                     from spiceowl.rnl_design import DESIGN_LOCK, Design, design_sha
-                    design = Design(entry["netlist_text"], entry["support_files"], strict=False,external=entry.get("external_models",{}))
-                    entry["design_sha256"] = design.digest
+                    if ref is not None:
+                        entry["design_sha256"] = data["workspace_ref"]["design_sha256"]
+                    else:
+                        entry["design_sha256"] = Design(
+                            entry["netlist_text"], entry["support_files"], strict=False
+                        ).digest
                     with DESIGN_LOCK:
                         expected = entry.pop("base_design_sha256", None)
                         if expected and expected != design_sha(workspace_source_box.get("netlist_text", ""),

@@ -15,14 +15,14 @@ description: Manage circuit library drafts, explicit Git commits, local reviews,
 
 ## 修改与影响
 
-- 画布编辑使用活动 `read_source` 原文的双哈希。多文件 `apply_changes` 使用库引用与规范路径映射 `changes`、`hashes`，分别为完整新文本和旧文件 SHA-256。新引用目标也需旧哈希。跨层修改端序要同步父实例。已登记的配置文件走 `file_edit:true`。若工具无法读取原文件和旧哈希，使用库源码编辑器，禁止猜测哈希或覆盖内容。仅明确保存未完成源码时用 `allow_invalid:true`，检查 `valid` 和 `issues`。
+- 优先使用原生文件工具。多文件 `apply_changes` 使用库引用与规范路径映射 `changes`、`hashes`，分别为完整新文本和旧文件 SHA-256。新引用目标也需旧哈希。跨层修改端序要同步父实例。已登记的配置文件走 `file_edit:true`。若工具无法读取原文件和旧哈希，使用库源码编辑器，禁止猜测哈希或覆盖内容。仅明确保存未完成源码时用 `allow_invalid:true`，检查 `valid` 和 `issues`。
 - 一个 Cell 独立维护，沿直接相对 include 查找共享定义。`impact` 和 `diff` 接受 `paths` 数组，使用完整 `lib/...` 路径。检查所有父级和待验证 TB。编辑与提交均不启动仿真。
-- 新目录先查 `preview_unregistered`，核实归属与文件后按明确要求 `register_cell`。改名用 `rename_cell`。写盘后经库入口重读，检查变更与画布，保留 `checkpoint` 供 `restore_checkpoint` 使用。
+- 新建 Cell 后检查源文件与视图归属，直接修改 library.json。必要时同步 catalog.json。
 
 ## 正式 Git
 
 - 仅获授权时提交。`commit_preview` 带工作区四项基线和所选 `paths`。暂存和工作树内容不同时，明确选择 `versions[path]` 为 `index` 或 `working`。候选树缺依赖时检查 `related_paths` 及登记文件，确认范围后重新预览。`commit` 原样传入相同参数并增加 `preview_id` 和 `message`。
-- `history` 或受管 `list_versions` 查实际库 Git。`create_branch` 创建并切换分支，保留修改。`switch_branch` 需要干净工作树，明确授权后才能传 `stash:true`（含未跟踪文件）。
+- `history` 查实际库 Git。`create_branch` 创建并切换分支，保留修改。`switch_branch` 需要干净工作树，明确授权后才能传 `stash:true`（含未跟踪文件）。
 - `log_milestone` 仅记进度。`submit_pr` 用当前 `base_commit` 作目标，指定不同的完整 `base_commit_for_review` 和 `title`，默认本地评审。只有明确授权远端发布才传 `publish:true` 和 `base_branch`，会推送并创建 GitHub PR。中断后先核对远端。
 - 恢复先 `restore_preview`，指定根、完整 `target` 提交和 `scope=cell` 或 `design`。核对共享依赖影响后，`restore` 重传参数并加 `preview_id`。恢复写入草稿，分支指针保持不变。
 
@@ -32,4 +32,4 @@ description: Manage circuit library drafts, explicit Git commits, local reviews,
 
 ## 独立项目
 
-仅独立快照使用 `save_tb_ci` 和 `rollback_version`。优先指定明确的 `rev_id` 或完整 `design_sha256`。旧 `source_sha256` 有多个候选时核对依赖，禁止默认挑最新记录。独立项目的本地 PR 与正式库 Git 分开。
+独立项目可在版本面板查看历史快照。受管库恢复使用 restore_preview 和 restore。

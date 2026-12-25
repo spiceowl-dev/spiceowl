@@ -112,11 +112,11 @@ A valid result that misses a design target is a valuable engineering result wort
 
 Keep each reusable Cell in its own file. Use relative `include` or `.include` lines in the parent and place instances there. The root remains the simulation entry when you descend into a child. Editing a shared definition affects all its instances. A repeated pure definition is loaded once in the temporary render and simulation inputs. The source files retain their direct references.
 
-Use `chipdock_workbench` with `read_source` and `{"view":"summary","instance_path":["XA","XC"]}` to inspect a child. Read its raw text by omitting `view`. Supply the same target, raw `sha256` and `design_sha256` to `load_rnl` or `edit_design_vars`. Refresh the source on a version conflict. `prepare` freezes the original sources and the execution plan. `read_inputs` restores the originals.
+Use native file tools to edit managed sources. Locate children with read_source and instance_path. Use apply_changes with canonical hashes for registered files if native access is unavailable. Submit the workspace_ref for simulation. Only execution inputs rebase includes.
 
 Existing libraries and historical runs are left intact. A managed file containing multiple Cell definitions must be separated before editing. Missing definitions, include cycles and conflicting definitions block preparation. Historical signals remain viewable when the design hash differs, with schematic probing disabled.
 
-MCP and ACP share operation help. Call `chipdock_workbench(operation="help", arguments={"name":"read_source"})` for the exact source and dependency options. For unfamiliar syntax, request the [RNL 0.3 reference](skills/rnl-syntax/SKILL.md) once with `spiceowl_direct_read(operation="skill", arguments={"name":"rnl-syntax"})`. Reuse it in context. An optional `if_sha256` suppresses unchanged content on revalidation.
+MCP and ACP share operation help. Call `chipdock_workbench(operation="help", arguments={"name":"read_source"})` for the exact source and dependency options. For unfamiliar syntax, request the [RNL 0.4 reference](skills/rnl-syntax/SKILL.md) once with `spiceowl_direct_read(operation="skill", arguments={"name":"rnl-syntax"})`. Reuse it in context. An optional `if_sha256` suppresses unchanged content on revalidation.
 
 Iterate on simulation-ready drafts with optional semantic RNL comments. Keep existing authored geometry. Before delivery save placement and wiring, then call `chipdock_workbench(operation="check_delivery", arguments={})` and review every level. `ui_queued` only acknowledges dispatch. `render_ok` requires a matching compiled canvas. The preflight cannot verify every connection or label.
 

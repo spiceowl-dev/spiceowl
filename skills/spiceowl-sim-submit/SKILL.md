@@ -6,8 +6,8 @@ description: Submit authorized simulations from managed working trees or standal
 ## 受管电路库优先
 
 1. 在 `chipdock_workbench` 调用 `read_state`、`workspace_status`，按目标 TB 的 `library_id`、`cell_id`、`view_id` 执行 `read_design`。工作树允许未提交改动。等待应用写盘，指出尚未应用的输入。检查直接 include、完整依赖、仿真配置、模型声明与主机验证状态。缺失绑定时停止，保留原始诊断。
-2. 按 `instance_path` 读取目标定义。活动 `read_source` 原文的 `sha256` 和 `design_sha256` 用于 `edit_design_vars` 或 `load_rnl`。多文件改动走 `apply_changes` 的规范路径与库哈希。核对磁盘回读和 `impact`。`spiceowl_ui_configure` 仅调整 UI 草稿。
-3. 单次 `prepare` 或 `submit` 前刷新 `read_state`。核对 `active_circuit.workspace_ref` 与目标 TB 的最新库身份一致，传 `host_id`、唯一 `run_key` 和 `active_circuit.design_sha256`（活动投影哈希）。省略 `netlist_text`、`support_files`、`netlist_edits` 和 `append_netlist`。没有对应活动绑定时，先打开目标或按授权用 `run_tb_ci` 的显式启动路径。禁止用当前其他画布代替。
+2. 用 instance_path 定位规范文件，优先用原生工具编辑工作树。回读后检查 impact。
+3. 单次 prepare 或 submit 用目标 TB 最新 workspace_ref，核对 design_sha256，省略网表、支持文件和临时编辑。只有仿真冻结时才重定位引用。
 4. PVT/MC 的 `batch_prepare` 显式传目标根的 `workspace_ref`，省略模板与依赖覆盖。先确认授权与预算。冻结后用原 `run_id` 或 `batch_id` 跟踪，工作树后续改动不改变运行输入。关联 CI 按 `spiceowl-circuit-vcs-ci` 核对完整证据。`base_commit` 仅标识基线。
 5. 下面的远端打开、网表覆盖和提交示例只用于独立项目。独立运行不自动成为正式库验收证据。
 

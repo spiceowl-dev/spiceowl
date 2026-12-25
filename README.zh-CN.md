@@ -112,11 +112,11 @@ SpiceOwl 把这条脆弱的手工链路变成**可审计、会自己盯盘的工
 
 一个可复用 Cell 对应一个文件。父层用相对路径 `include` 或 `.include` 引用子层，保留各自的实例和摆放。下钻后仿真入口仍是根电路。改动共享定义会影响所有引用它的实例。画布与仿真只在临时输入中合并重复的纯定义，保留源文件里的直接引用。
 
-通过 `chipdock_workbench` 的 `read_source` 传 `{"view":"summary","instance_path":["XA","XC"]}` 查看子层摘要。去掉 `view` 读取原文。调用 `load_rnl` 或 `edit_design_vars` 时带上同一目标、原文 `sha256` 和 `design_sha256`。发生冲突时重新读取。`prepare` 冻结源文件和执行清单，`read_inputs` 还原原文。
+优先用原生文件工具编辑工作树。用 read_source 和 instance_path 定位子层。无法直接访问时，对已登记文件使用 apply_changes 和规范文件哈希。受管仿真提交 workspace_ref，执行输入冻结时才重定位引用。
 
 已有电路库与历史运行保持原样。内嵌多个 Cell 的旧文件需要先拆分。缺失定义、循环引用或重名冲突会阻止仿真准备。设计哈希不匹配时，仍可从历史信号列表查看曲线，原理图探针会停用。
 
-MCP 与 ACP 共用按操作查询的帮助。用 `chipdock_workbench(operation="help", arguments={"name":"read_source"})` 查询原文、依赖与配置的读取方式。对语法不熟时用 `spiceowl_direct_read(operation="skill", arguments={"name":"rnl-syntax"})` 读取一次 [RNL 0.3 参考](skills/rnl-syntax/SKILL.md)，后续直接复用上下文。确需核对版本时，附上 `if_sha256` 即可跳过未变化的正文。
+MCP 与 ACP 共用按操作查询的帮助。用 `chipdock_workbench(operation="help", arguments={"name":"read_source"})` 查询原文、依赖与配置的读取方式。对语法不熟时用 `spiceowl_direct_read(operation="skill", arguments={"name":"rnl-syntax"})` 读取一次 [RNL 0.4 参考](skills/rnl-syntax/SKILL.md)，后续直接复用上下文。确需核对版本时，附上 `if_sha256` 即可跳过未变化的正文。
 
 新设计用可仿真的无布局网表迭代，按需写语义注释。保留已有人工布局。交付前保存布局和走线，执行 `chipdock_workbench(operation="check_delivery", arguments={})`，再逐层检查。`ui_queued` 仅表示动作已排队，`render_ok` 要求同一版本的画布编译成功。预检无法证明每个端点都已连通或文字清晰。
 

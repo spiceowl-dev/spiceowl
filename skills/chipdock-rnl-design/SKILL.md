@@ -11,20 +11,20 @@ description: Design and verify referenced RNL Cells in AInalog from electrical d
 
 ## Step 2　迭代看电气，交付看图
 
-- 新建独立草稿用 `new_project`，以无布局走线的仿真网表迭代。可以在注释里用 `@TEXT` 注明职责、`@AS` 标识差分对与电流镜，无需逐轮绘图。已有电路保留人工坐标与走线，勿为简化上下文删除源记录。
+- 直接创建工作树文件并在 library.json 中登记。迭代电气设计时可暂缓布局，用 @AS 和 @TEXT 标明意图，保留已有人工布局。
 - 只在第一次需要核实写法且当前上下文没有参考时调用 `spiceowl_direct_read(operation="skill", arguments={"name":"rnl-syntax"})`。同一会话复用，不随每次编辑、仿真或交付重读。
-- 读取原文用 `read_source`，依赖清单传 `{"view":"manifest"}`。每个受管电路文件只定义一个 Cell，父层用相对路径 include 直接依赖。禁止把共享定义内嵌到父级。按 `file`、`cell` 或 `instance_path` 读原文，修改时传同一目标和原文的 `sha256`、`design_sha256`。按 `next_offset` 和 `sha256` 续读。改变量用 `edit_design_vars` 并核对命中项，改拓扑用 `load_rnl` 的 `netlist_edits`。修正语法错误。草稿无位置的提示不阻止电气迭代。
-- **交付电路前**，在最终电气版本上补全每层符号、坐标、朝向及走线。用 `load_rnl` 同步，检查 `check_delivery`、实际导出文件和画布。要求版本匹配、无编译错误、无遗漏实例、走线完整，检查镜像对称、标签遮挡及端序。保留电气行。没有画布或验证不全时如实标注，不能把自动预览或纯网表当作已验收的电路图。
+- 用 read_source 的 instance_path 定位定义，优先用原生工具编辑规范源文件。每个文件独立定义一个 Cell，父级保留相对 include。
+- **交付电路前**，在最终电气版本上补全每层符号、坐标、朝向及走线。保存工作树并等待画布刷新，检查 `check_delivery`、实际导出文件和画布。要求版本匹配、无编译错误、无遗漏实例、走线完整，检查镜像对称、标签遮挡及端序。保留电气行。没有画布或验证不全时如实标注，不能把自动预览或纯网表当作已验收的电路图。
 - **统一符号风格铁律（默认 5T-OTA 外观）**：手写模拟原理图必须使用默认 5T-OTA 参考图那套自定义符号——NMOS 用 `%nmos_r` / `%nmos_l`，PMOS 用 `%pmos_r` / `%pmos_l`，电流源/电容/电源用 `%isrc` / `%cap` / `%vsrc_rail`。做法：把**附录 A** 的 `@DEFINE_SYMBOL` 定义原样放进 `// @RNL { ... }` 块开头，再对每个器件写 `@SET-SYMBOL %nmos_r` 等绑定。**不要用 RNL 标准库的 `$NMOS_4TERM` / `$PMOS_4TERM` / `$NMOS` / `$PMOS` 画手写模拟电路**，只有用户明确要求标准库符号或导入大型外部纯网表时才使用标准库符号。
 
-受管编辑先定位共享定义，再用活动 `read_source` 的原文双哈希写入。多文件 `apply_changes` 使用库身份与规范路径。核对磁盘回读、`impact`、所有受影响层级的端子与走线。报告实际写入文件和未验证项。
+受管编辑后回读磁盘文件，检查 impact、父层端子与走线。报告实际写入文件和未验证项。
 
 ## Step 3：按规范配置测试台并一键提交仿真
 - **模拟电路测试台铁律（避免“假波形”）**：
   - **运放/OTA 瞬态阶跃（TRAN）必须接闭环负反馈（如单位增益跟随器）**，并设置合理 `maxstep`（例如 `tranSim tran stop=120n maxstep=0.2n`），才能观测真实大信号压摆（SR）与闭环建立过冲；**严禁对高增益开环运放施加窄脉冲当作瞬态阶跃**（开环时间常数 $\tau_{\text{OL}}=1/(2\pi f_{-3\text{dB}})$ 极大，只会走出锯齿积分斜坡）。
   - **同一原理图兼顾闭环 DC/TRAN 与开环稳定度（Cadence Spectre 黄金标准 `stb` + `iprobe`）**：在单位增益负反馈环路串入 `IP0 (vout vinn) iprobe`，同时跑 `dcOp dc`、`dcOpInfo info what=oppoint where=rawfile`、`tranSim tran stop=120n maxstep=0.2n` 与 `stbSim stb probe=IP0 start=10 stop=1G dec=40`（一次给出精确闭环偏置、真实压摆/建立阶跃波形与完整开环环路增益 $A_0$/UGBW/PM；如需闭环频响可再加 `acSim ac start=10 stop=1G dec=40`）。ngspice 下则可用双实例测试台（开环 AC + 闭环 TRAN）或 `Rfb ... ac=1T`。
   - **一次带齐分析语句**：Spectre 建议同时包含 `dcOp dc`、`dcOpInfo info what=oppoint where=rawfile`、`acSim ac start=10 stop=1G dec=40`、`tranSim tran stop=120n maxstep=0.2n`。
-- 获授权后按 `spiceowl-sim-submit` 提交。受管 TB 先核实最新 `workspace_ref` 与活动根一致。使用活动投影 `design_sha256`，省略文本、依赖与临时替换参数，让 Connector 核对并冻结磁盘输入。
+- 获授权后按 spiceowl-sim-submit 提交。核对最新 workspace_ref 与目标 TB，提交工作树身份，省略文本和依赖覆盖。
 
 ## Step 4：更新迭代大节点 + 自动出可点开 HTML 报告 + 波形加载 + 开启 DC 工作点回标
 - 仿真完成并采集结果后：

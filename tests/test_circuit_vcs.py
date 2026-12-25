@@ -242,7 +242,7 @@ class CircuitVcsUnitTests(unittest.TestCase):
 
 
 class CircuitVcsAgentAndHttpTests(unittest.TestCase):
-    def test_dispatcher_vcs_tools_and_rollback_patch(self) -> None:
+    def test_dispatcher_vcs_review_and_ci(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             ctrl = Controller(Path(td), agent_mode="standalone")
             try:
@@ -257,47 +257,13 @@ class CircuitVcsAgentAndHttpTests(unittest.TestCase):
                     ctrl,
                     ui_patch_sink=sink,
                     vcs_store=vcs_store,
+                    active_source_box=dict(project_name="ota_demo_lib", cell_name="ota5t",
+                                           file_name="ota5t.scs", netlist_text=_NETLIST_V1),
                 )
-                # Ensure all 5 new VCS ops are zero-approval ('read' policy)
-                for op in ("submit_pr", "list_versions", "rollback_version", "save_tb_ci", "run_tb_ci"):
-                    self.assertEqual(
-                        dispatcher.policy("chipdock_workbench", {"operation": op, "arguments": {}}),
-                        "read",
-                    )
-
-                # Load v1 circuit via load_rnl to seed active project
-                dispatcher.dispatch(
-                    "chipdock_workbench",
-                    {
-                        "operation": "new_project",
-                        "arguments": {
-                            "project_name": "ota_demo_lib",
-                            "cell_name": "ota5t",
-                            "file_name": "ota5t.scs",
-                            "netlist_text": _NETLIST_V1,
-                        },
-                    },
-                )
-
-                # 1. Save Testbench CI
-                ci_res = dispatcher.dispatch(
-                    "chipdock_workbench",
-                    {
-                        "operation": "save_tb_ci",
-                        "arguments": {
-                            "name": "OTA 5T CI",
-                            "simulator": "spectre",
-                            "corners": ["TT", "SS", "FF"],
-                            "specs": [
-                                {"metric": "A0", "op": ">=", "target": 45, "unit": "dB"},
-                                {"metric": "GBW", "op": ">=", "target": 60, "unit": "MHz"},
-                            ],
-                        },
-                    },
-                )
-                self.assertTrue(ci_res["applied"])
-                self.assertEqual(len(ci_res["ci_suite"]["specs"]), 2)
-                self.assertEqual(patches[-1][1]["operation"], "vcs_updated")
+                vcs_store.save_tb_ci("ota_demo_lib", "ota5t", name="OTA 5T CI", simulator="spectre",
+                    corners=["TT","SS","FF"], specs=[
+                        {"metric":"A0","op":">=","target":45,"unit":"dB"},
+                        {"metric":"GBW","op":">=","target":60,"unit":"MHz"}])
 
                 # 2. log_milestone with submit_pr=True reuses milestone description
                 m1 = dispatcher.dispatch(
@@ -338,15 +304,6 @@ class CircuitVcsAgentAndHttpTests(unittest.TestCase):
                 self.assertEqual(pr2["pull_request"]["pr_number"], 2)
                 self.assertEqual(pr2["pull_request"]["ci_status"], "passed")
 
-                # 4. list_versions returns both revisions + PRs + CI
-                listing = dispatcher.dispatch(
-                    "chipdock_workbench",
-                    {"operation": "list_versions", "arguments": {}},
-                )
-                self.assertEqual(len(listing["revisions"]), 2)
-                self.assertEqual(len(listing["pull_requests"]), 2)
-                self.assertTrue(listing["ci_suite"]["enabled"])
-
                 # 5. run_tb_ci evaluates explicitly passed corner metrics
                 ci_run = dispatcher.dispatch(
                     "chipdock_workbench",
@@ -363,19 +320,6 @@ class CircuitVcsAgentAndHttpTests(unittest.TestCase):
                 self.assertEqual(ci_run["ci_run"]["status"], "unverified")
                 self.assertEqual(ci_run["ci_run"]["corner"], "SS")
 
-                # 6. rollback_version restores v1 & emits rollback_version UI patch with payload
-                rb = dispatcher.dispatch(
-                    "chipdock_workbench",
-                    {
-                        "operation": "rollback_version",
-                        "arguments": {"target": "v1", "reason": "按用户指令回档测试"},
-                    },
-                )
-                self.assertTrue(rb["applied"])
-                self.assertEqual(rb["restored_version"], "v1")
-                self.assertEqual(rb["rollback_revision"]["version"], "rb-v1")
-                rb_patch = next(p for k, p in reversed(patches) if k == "chipdock_action" and p.get("operation") == "rollback_version")
-                self.assertEqual(rb_patch["payload"]["text"], _NETLIST_V1)
             finally:
                 ctrl.close()
 
@@ -487,9 +431,9 @@ class CircuitVcsAgentAndHttpTests(unittest.TestCase):
     def test_vcs_ci_skill_registered_and_synced(self) -> None:
         self.assertIn("spiceowl-circuit-vcs-ci", BUILTIN_SKILLS)
         sk = get_skill("spiceowl-circuit-vcs-ci")
-        self.assertIn("save_tb_ci", sk["content"])
+        self.assertIn("history", sk["content"])
         self.assertIn("submit_pr", sk["content"])
-        self.assertIn("rollback_version", sk["content"])
+        self.assertIn("restore_preview", sk["content"])
         self.assertEqual(compute_unified_diff("a.scs", "x\n", "y\n")["added"], 1)
 
 
