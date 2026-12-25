@@ -47,6 +47,33 @@ class WorkingDesign(unittest.TestCase):
             "commit"
         ]
 
+    def test_index_check_is_isolated_and_cli_matches(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        import json
+        from spiceowl.cli.main import main
+
+        self.tree()
+        self.w._git("add", "--", "lib")
+        self.w._git("rm", "--cached", "--", self.c)
+        index = self.root / ".git/index"
+        original = index.read_bytes()
+        self.assertTrue(self.w.read("check_library")["valid"])
+        staged = self.w.read("check_library", {"source_mode": "index"})
+        self.assertFalse(staged["valid"])
+        self.assertIn(self.c, [r["file"] for r in staged["diagnostics"]])
+        output = StringIO()
+        with redirect_stdout(output):
+            rc = main(["--data-dir", str(self.w.state), "check", "--workspace", str(self.root), "--staged", "--json"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(json.loads(output.getvalue()), staged)
+        self.assertEqual(index.read_bytes(), original)
+        self.w._git("add", "--", self.c)
+        (self.root / self.p).write_text("// @RNL {", encoding="utf8")
+        self.assertTrue(self.w.read("check_library", {"source_mode": "index"})["valid"])
+        self.assertFalse(self.w.read("check_library")["valid"])
+        self.assertTrue(self.w.read("check_library", {"source_mode": "commit", "commit": self.head})["valid"])
+
     def test_tree_and_commit(self):
         d = self.tree()
         self.assertIn(self.c, d["untracked_files"])
@@ -122,6 +149,7 @@ class WorkingDesign(unittest.TestCase):
         m.local_library = self.w
         measurement = {"specs": [dict(name="peak", signal="out", min=0.5)]}
         r = m.prepare(run_key="tb-1", workspace_ref=ref, host_id="sim-node-01", measurement=measurement)
+        self.assertTrue(self.w.read("check_library", dict(source_mode="run", run_id="tb-1"))["valid"])
         self.assertIsNone(r["source_commit"])
         self.assertTrue(r["dirty"])
         self.assertEqual(m.read_inputs("tb-1")["netlist_text"], wire(d)["netlist_text"])

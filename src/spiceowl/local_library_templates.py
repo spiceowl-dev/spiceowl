@@ -36,7 +36,7 @@ VIEW_SPECS = {
     "docs": {"kind": "markdown", "default_label": "Documentation", "subdir": "docs", "default_ext": ".md", "allowed_exts": {".md", ".txt"}},
 }
 
-READ_OPERATIONS = frozenset({"capability", "catalog", "describe", "read_design", "read_source", "read_file", "receipt", "branches", "delete_preview","workspace_status","impact","history","restore_preview","commit_preview","diff","preview_unregistered"})
+READ_OPERATIONS = frozenset({"check_library", "capability", "catalog", "describe", "read_design", "read_source", "read_file", "receipt", "branches", "delete_preview","workspace_status","impact","history","restore_preview","commit_preview","diff","preview_unregistered"})
 EXECUTE_OPERATIONS = frozenset(
     {"run_tb_ci","apply_changes","register_cell","rename_cell","restore_checkpoint","commit","restore","switch_branch","create_branch","submit_pr","save_design", "create_library", "create_cell", "clone_cell", "create_view", "delete_library", "delete_cell", "delete_view"}
 )

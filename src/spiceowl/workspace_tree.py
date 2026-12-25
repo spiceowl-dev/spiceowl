@@ -91,13 +91,26 @@ def revision(head, branch, files):
     return digest([head, branch, {k: digest(v) for k, v in files.items()}])
 
 
+def index_tree(w):
+    # Git may update cache-tree extensions on write-tree. Work on a private copy.
+    path = Path(w._git("rev-parse", "--path-format=absolute", "--git-path", "index").stdout.decode().strip())
+    source = getattr(w, "_cli_index", None) or path
+    with tempfile.TemporaryDirectory(prefix="spiceowl-index-") as td:
+        index = Path(td) / "index"
+        if source.exists():
+            index.write_bytes(source.read_bytes())
+        result = w._git("write-tree", index=index, check=False)
+        require(not result.returncode, "Cannot read staged tree. Resolve index conflicts first.", "invalid_index")
+        return result.stdout.decode().strip()
+
+
 class WorkspaceSnapshot:
     def __init__(self, wf, args=None, *, files=None, base=None):
         args = args or {}
         self.w = wf
         self.mode = args.get("source_mode", "working")
-        require(self.mode in ("working", "commit", "run"), "Unknown source mode")
-        self.branch = wf._branch() if self.mode == "working" else None
+        require(self.mode in ("working", "commit", "run", "index"), "Unknown source mode")
+        self.branch = wf._branch() if self.mode in ("working", "index") else None
         self.head = args.get("commit") if self.mode == "commit" else wf._head()
         if self.mode == "commit":
             require(
@@ -108,10 +121,13 @@ class WorkspaceSnapshot:
                 wf._git("cat-file", "-t", self.head, check=False).stdout.strip() == b"commit",
                 "Unknown commit",
             )
+        if self.mode == "index":
+            self.tree_id = index_tree(wf)
+            files = git_files(wf, self.tree_id)
         if self.mode == "run":
             from .workspace_sim import run_snapshot
 
-            self.head, files = run_snapshot(wf, args)
+            self.head, files, self.run_root = run_snapshot(wf, args)
         require(isinstance(self.head, str) and SHA_RE.fullmatch(self.head), "Expected full commit hash")
         self.base = base if base is not None else (git_files(wf, self.head) if self.mode != "run" else files)
         self.files = (
@@ -139,6 +155,9 @@ class WorkspaceSnapshot:
             self.files.pop(relative_path(p), None)
 
     def verify(self):
+        if self.mode == "index":
+            conflict(self.head == self.w._head() and self.branch == self.w._branch()
+                     and self.tree_id == index_tree(self.w), "Staged inputs changed during check")
         if self.mode == "working":
             conflict(
                 self.rev == revision(self.w._head(), self.w._branch(), disk(self.w.root)),
@@ -317,6 +336,10 @@ def read(w, op, a):
     if (w.journal / "pending.json").exists():
         with transaction(w):
             pass
+    if op == "check_library":
+        from .library_check import check_library
+        return check_library(w, a)
+    require(a.get("source_mode") != "index" or op == "impact", "Index is for check_library and impact")
     s = WorkspaceSnapshot(w, a)
     s.check(a)
     if op in ("workspace_status", "diff", "impact", "commit_preview", "restore_preview", "history"):

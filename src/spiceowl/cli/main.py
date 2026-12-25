@@ -265,6 +265,8 @@ def parser():
     default = default_state_dir("spiceowl")
     result.add_argument("--data-dir", default=str(default), help="Local persistent state directory (put before the command).")
     commands = result.add_subparsers(dest="command", required=True)
+    from spiceowl.library_check import add_check_parser
+    add_check_parser(commands)
     serve = commands.add_parser("serve", help="Open the standalone Codex/engine console, or explicitly select CircuitGit embedding.")
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument('--agent-mode', choices=('standalone', 'embedded_in_circuitgit'), default='standalone',
@@ -664,6 +666,9 @@ def main(argv=None):
     _ensure_utf8_console_stdio()
     args = parser().parse_args(argv)
     try:
+        if args.command == "check":
+            from spiceowl.library_check import cli_check
+            return cli_check(args)
         if args.command == "server":
             from spiceowl.server_cli import main as server_main
             forwarded = list(args.server_args or [])

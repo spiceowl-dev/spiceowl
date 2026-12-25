@@ -101,7 +101,7 @@ def run_snapshot(w, args):
         and frozen["ref"]["workspace_id"] == w.workspace_id,
         "No verified workspace snapshot for run",
     )
-    return frozen["ref"]["base_commit"], {p: t.encode() for p, t in frozen["files"].items()}
+    return frozen["ref"]["base_commit"], {p: t.encode() for p, t in frozen["files"].items()}, frozen["root"]
 
 
 def proof(state, host, models, lut=None):

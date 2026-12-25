@@ -27,3 +27,9 @@ Public library.json model_bindings are keyed by exact master. Each entry describ
 Use a measurement object containing specs with name, signal, metric, min or max, and unit. It may be part of the root simulation view JSON or explicit in the request. The managed evaluator uses locally collected exact waveform measurements. Submit run_tb_ci with the same workspace reference fields and run_id to associate a result. An explicit submit_sim=true, unique run_key and selected host_id request a new run when direct execution is enabled. After collection, associate the run again. Passing manual scores is rejected. Git commits alone do not change the electrical identity. A standalone run is never managed evidence.
 
 The current implementation supports single-definition RNL and Spectre hierarchy, explicit include and package paths, selected local Verilog-A sources and direct-run waveform specs. Simulation configuration is frozen with the netlist. Analysis statements and stimulus must be present in the executable deck. This version does not compile arbitrary simulator setup JSON, select alternate views from configuration, or infer missing PDK bindings.
+
+## Static checks
+
+Run `spiceowl check` from the repository or pass `--workspace PATH`. Select `--staged`, `--ref HEAD` or `--run ID` to check a fixed input. Optional `--library ID --cell ID` restricts checks to a design. Use `--json` for diagnostics. Exit codes are 0 for no detected errors, 1 for diagnostic errors and 2 for unavailable inputs. Check coverage before signoff. Static RNL checks cover record balance, version and reference checks. Canvas compilation, geometry and licensed host bindings need separate verification.
+
+The equivalent library read is `check_library` with `source_mode` set to `working`, `index`, `commit` (full SHA in `commit`) or `run` (`run_id`). The Git index is read independently of disk edits. Git hooks can pass an alternate index through the CLI environment.
