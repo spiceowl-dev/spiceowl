@@ -288,7 +288,7 @@ def discover_agent_backends(
     for preset in ACP_PRESETS:
         bid = preset["id"]
         if bid == "codex":
-            exe = str(codex_executable) if codex_executable is not None else resolve_codex_executable()
+            exe = str(codex_executable) if codex_executable is not None else resolve_codex_executable(allow_package_query=False)
             installed = bool(exe)
             cmd_preview = f"{Path(exe).name} app-server" if exe else "codex app-server"
             out.append({
