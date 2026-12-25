@@ -4,13 +4,11 @@ from __future__ import annotations
 import json
 import posixpath as posix
 import re
-import uuid
 from .domain.common import DomainError
 from .local_library_templates import digest, require
 from .rnl_design import design_sha
-from .workspace_tree import conflict, WorkspaceSnapshot, CAT
+from .workspace_tree import CAT, WorkspaceSnapshot, conflict, reference, resolve_workspace
 
-REF_KEYS = ("workspace_id", "workspace_revision", "branch", "base_commit", "design_sha256")
 REF = re.compile(
     r"""(^[ \t]*(?:\.?include|\.inc|ahdl_include|\x60include)\s+["']?|@USE-PACKAGE\b[^)\n]*?\bpath\s*=\s*")([^"'\s]+)""",
     re.M | re.I,
@@ -38,53 +36,9 @@ def wire(d):
     return dict(netlist_text=files.pop("input.scs"), support_files=files)
 
 
-def reference(d):
-    return {**d["root"], **{k: d[k] for k in REF_KEYS}}
-
-
-def bind(library, ref, *, refresh=False):
-    require(
-        library and isinstance(ref, dict) and all(ref.get(k) for k in REF_KEYS), "Missing workspace identity"
-    )
-    args = {k: ref[k] for k in ("workspace_id", "library_id", "cell_id", "view_id")}
-    if not refresh:
-        args.update({k: ref[k] for k in REF_KEYS})
-    d = library.read("read_design", args)
-    conflict(refresh or ref["design_sha256"] == d["design_sha256"], "Design changed")
-    return d, dict(**wire(d), workspace_ref=reference(d), external_models=d["manifest"]["model_bindings"])
-
-
-def write_agent(library, ref, payload):
-    d, old = bind(library, ref)
-    entry = d["manifest"]["entry"]
-    before = {**old["support_files"], entry: old["netlist_text"]}
-    after = {**payload["support_files"], entry: payload["text"]}
-    conflict(before.keys() == after.keys(), "Change library membership via apply_changes")
-    changes = {}
-    for p, t in after.items():
-        if before[p] == t:
-            continue
-        refs = {m[2]: src[2] for m, src in zip(REF.finditer(before[p]), REF.finditer(d["sources"][p]))}
-        changes[p] = REF.sub(lambda m: m[1] + refs.get(m[2], m[2]), t)
-    if changes:
-        hashes = {p: digest(d["sources"][p].encode()) for p in changes}
-        library.execute("apply_changes", dict(**ref, changes=changes, hashes=hashes), uuid.uuid4().hex)
-    updated, wire_data = bind(library, ref, refresh=True)
-    conflict(
-        payload["text"] == wire_data["netlist_text"]
-        and payload["support_files"] == wire_data["support_files"],
-        "Workspace changed after write. Reload.",
-    )
-    payload.update(workspace_ref=reference(updated), external_models=wire_data["external_models"])
-
-
 def freeze(library, ref, text=None, support=None):
-    d, data = bind(library, ref)
-    conflict(
-        (text is None or text == data["netlist_text"])
-        and (support is None or support == data["support_files"]),
-        "Canvas differs from disk. Apply edits and refresh before simulation.",
-    )
+    require(text is None and support is None, "Managed simulations accept only a workspace reference")
+    d = resolve_workspace(library, ref)
     w = library._resolve_workflow() if hasattr(library, "_resolve_workflow") else library
     s = WorkspaceSnapshot(w)
     s.check(ref)
@@ -121,6 +75,7 @@ def freeze(library, ref, text=None, support=None):
                     configs[p] = json.loads(s.files[p])
     changes = {p: digest(s.files[p]) if p in s.files else None for p in s.changes_from_base()}
     s.verify()
+    data = dict(**wire(d), workspace_ref=reference(d), external_models=d["manifest"]["model_bindings"])
     return dict(
         ref=reference(d),
         root=d["root"],
@@ -146,7 +101,7 @@ def run_snapshot(w, args):
         and frozen["ref"]["workspace_id"] == w.workspace_id,
         "No verified workspace snapshot for run",
     )
-    return frozen["ref"]["base_commit"], {p: t.encode() for p, t in frozen["files"].items()}
+    return frozen["ref"]["base_commit"], {p: t.encode() for p, t in frozen["files"].items()}, frozen["root"]
 
 
 def proof(state, host, models, lut=None):

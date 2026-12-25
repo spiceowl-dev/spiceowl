@@ -91,13 +91,26 @@ def revision(head, branch, files):
     return digest([head, branch, {k: digest(v) for k, v in files.items()}])
 
 
+def index_tree(w):
+    # Git may update cache-tree extensions on write-tree. Work on a private copy.
+    path = Path(w._git("rev-parse", "--path-format=absolute", "--git-path", "index").stdout.decode().strip())
+    source = getattr(w, "_cli_index", None) or path
+    with tempfile.TemporaryDirectory(prefix="spiceowl-index-") as td:
+        index = Path(td) / "index"
+        if source.exists():
+            index.write_bytes(source.read_bytes())
+        result = w._git("write-tree", index=index, check=False)
+        require(not result.returncode, "Cannot read staged tree. Resolve index conflicts first.", "invalid_index")
+        return result.stdout.decode().strip()
+
+
 class WorkspaceSnapshot:
     def __init__(self, wf, args=None, *, files=None, base=None):
         args = args or {}
         self.w = wf
         self.mode = args.get("source_mode", "working")
-        require(self.mode in ("working", "commit", "run"), "Unknown source mode")
-        self.branch = wf._branch() if self.mode == "working" else None
+        require(self.mode in ("working", "commit", "run", "index"), "Unknown source mode")
+        self.branch = wf._branch() if self.mode in ("working", "index") else None
         self.head = args.get("commit") if self.mode == "commit" else wf._head()
         if self.mode == "commit":
             require(
@@ -108,10 +121,13 @@ class WorkspaceSnapshot:
                 wf._git("cat-file", "-t", self.head, check=False).stdout.strip() == b"commit",
                 "Unknown commit",
             )
+        if self.mode == "index":
+            self.tree_id = index_tree(wf)
+            files = git_files(wf, self.tree_id)
         if self.mode == "run":
             from .workspace_sim import run_snapshot
 
-            self.head, files = run_snapshot(wf, args)
+            self.head, files, self.run_root = run_snapshot(wf, args)
         require(isinstance(self.head, str) and SHA_RE.fullmatch(self.head), "Expected full commit hash")
         self.base = base if base is not None else (git_files(wf, self.head) if self.mode != "run" else files)
         self.files = (
@@ -139,6 +155,9 @@ class WorkspaceSnapshot:
             self.files.pop(relative_path(p), None)
 
     def verify(self):
+        if self.mode == "index":
+            conflict(self.head == self.w._head() and self.branch == self.w._branch()
+                     and self.tree_id == index_tree(self.w), "Staged inputs changed during check")
         if self.mode == "working":
             conflict(
                 self.rev == revision(self.w._head(), self.w._branch(), disk(self.w.root)),
@@ -283,12 +302,44 @@ def pending(snapshot, libraries):
     )
 
 
+REF_KEYS = ("workspace_id", "workspace_revision", "branch", "base_commit", "design_sha256")
+
+
+def reference(d):
+    return {**d["root"], **{k: d[k] for k in REF_KEYS}}
+
+
+def resolve_workspace(library, ref, *, refresh=False):
+    require(
+        library and isinstance(ref, dict) and all(ref.get(k) for k in REF_KEYS), "Missing workspace identity"
+    )
+    args = {k: ref[k] for k in ("workspace_id", "library_id", "cell_id", "view_id")}
+    if not refresh:
+        args.update({k: ref[k] for k in REF_KEYS})
+    d = library.read("read_design", args)
+    conflict(refresh or ref["design_sha256"] == d["design_sha256"], "Design changed")
+    return d
+
+
+def canonical_source(d):
+    """Preserve the library entry, relative includes and every original source byte."""
+    manifest = d["manifest"]
+    entry = manifest["entry"]
+    return dict(workspace_ref=reference(d), entry_path=entry, netlist_text=d["sources"][entry],
+                support_files={p: t for p, t in d["sources"].items() if p != entry},
+                external_models=manifest["model_bindings"], aliases=manifest.get("aliases", {}))
+
+
 def read(w, op, a):
     from .workspace_git import git_read
 
     if (w.journal / "pending.json").exists():
         with transaction(w):
             pass
+    if op == "check_library":
+        from .library_check import check_library
+        return check_library(w, a)
+    require(a.get("source_mode") != "index" or op == "impact", "Index is for check_library and impact")
     s = WorkspaceSnapshot(w, a)
     s.check(a)
     if op in ("workspace_status", "diff", "impact", "commit_preview", "restore_preview", "history"):
@@ -307,9 +358,16 @@ def read(w, op, a):
             external=meta["model_bindings"],
         )
         p = graph.target(file=a.get("file"), cell=a.get("cell"), instance_path=a.get("instance_path"))
-        out = dict(
-            file=p, text=graph.sources[p], sha256=digest(s.files[p]), design_sha256=meta["design_sha256"]
-        )
+        require(a.get("view", "raw") in ("raw", "electrical"), "Expected raw or electrical view")
+        if a.get("view") == "electrical":
+            from .agent_source import source_page
+
+            conflict(a.get("design_sha256", graph.digest) == graph.digest, "Design changed")
+            out = source_page(graph.sources[p], a, p, graph.digest)
+        else:
+            out = dict(
+                file=p, text=graph.sources[p], sha256=digest(s.files[p]), design_sha256=meta["design_sha256"]
+            )
     elif op == "preview_unregistered":
         directory = relative_path(a.get("directory"))
         require(directory in pending(s, s.view.catalog()["libraries"]), "Not an unregistered cell")

@@ -9,9 +9,9 @@ import sys
 import time
 
 from spiceowl.domain.common import DomainError, utcnow
-from spiceowl.agent_source import active_design, selected_file, design_state
+from spiceowl.agent_source import active_design, design_state
 from spiceowl.rnl_design import design_sha, DESIGN_LOCK
-from spiceowl.agent_source import bounded_read, delivery, read_source, render_outcome, sha
+from spiceowl.agent_source import bounded_read, delivery, read_source, sha
 from spiceowl.agent_reference import mcp_tools, operation_help
 from spiceowl.simulation_tools import SimulationToolDispatcher, _validate
 
@@ -96,23 +96,9 @@ def _resolve_library_host(controller, host_id=None):
 
 
 def _strip_rnl_preview(text, limit=12000):
-    # Keep semantic-only blocks visible while omitting bulky layout records.
-    lines, block = [], []
-    depth = 0
-    for line in str(text or '').splitlines():
-        if depth and not re.match(r'^\s*(?://|\*)', line):
-            depth, block = 0, []
-        if depth or re.match(r'^\s*(?://|\*)\s*@RNL\b', line):
-            block.append(line)
-            depth = max(0, depth + _count_rnl_braces(line))
-            if not depth:
-                record = '\n'.join(block)
-                if re.search(r'@(?:AS|TEXT)\b', record) and not _PLACE_OR_WIRE_RE.search(record):
-                    lines.extend(block)
-                block = []
-        else:
-            lines.append(line)
-    clean = '\n'.join(lines).strip()
+    from spiceowl.rnl_electrical import electrical_text
+
+    clean = electrical_text(str(text or '')).strip()
     return clean[:limit] + ('\n... (truncated)' if len(clean) > limit else '')
 
 
@@ -179,244 +165,7 @@ def _apply_netlist_edits(netlist_text: str, edits: list) -> str:
     return updated
 
 
-def _apply_design_var_edits_to_text(netlist_text: str, norm_edits: list[dict], matches=None) -> str:
-    """Mirror frontend edit_design_vars in-place on backend cached netlist text so subsequent netlist_edits stay in sync."""
-    if not isinstance(netlist_text, str) or not netlist_text:
-        return netlist_text
-    eol = '\r\n' if '\r\n' in netlist_text else '\n'
-    lines = re.split(r'\r\n|\n|\r', netlist_text)
-    for item in norm_edits:
-        name = str(item.get('name') or '').strip()
-        value = str(item.get('value') or '').strip()
-        if not name or not value:
-            continue
-        esc = re.escape(name)
-        param_pat = re.compile(rf'(\b{esc}\s*=\s*)([^\s,;()]+)', re.IGNORECASE)
-        applied = False
-        # First pass: update `.param` / `parameters` lines.
-        for idx, line in enumerate(lines):
-            stripped = line.lstrip()
-            if not stripped or stripped.startswith('*') or stripped.startswith('//'):
-                continue
-            if re.match(r'^(?:\.param|parameters)\b', stripped, re.IGNORECASE) and param_pat.search(line):
-                lines[idx] = param_pat.sub(lambda m: f'{m.group(1)}{value}', line, count=1)
-                if matches is not None:
-                    matches.append({'name': name, 'old': param_pat.search(line)[2], 'new': value})
-                applied = True
-                break
-        if applied:
-            continue
-        # Second pass: support `INST.param` notation on device lines.
-        if '.' in name:
-            inst_name, dev_param = name.split('.', 1)
-            dev_pat = re.compile(rf'(\b{re.escape(dev_param)}\s*=\s*)([^\s,;()]+)', re.IGNORECASE)
-            for idx, line in enumerate(lines):
-                stripped = line.lstrip()
-                if not stripped or stripped.startswith('*') or stripped.startswith('//'):
-                    continue
-                first_tok = stripped.split()[0]
-                if first_tok.lower() == inst_name.lower() and dev_pat.search(line):
-                    if matches is not None:
-                        matches.append({'name': name, 'old': dev_pat.search(line)[2], 'new': value})
-                    lines[idx] = dev_pat.sub(lambda m: f'{m.group(1)}{value}', line, count=1)
-                    break
-    return eol.join(lines)
-
-
-_GEN_RNL_HEADER_RE = re.compile(
-    r'^\s*(?://|\*)\s*@RNL\s*\([^)]*(?:'
-    r'author\s*=\s*"chipdock-autolayout"|'
-    r'type\s*=\s*"generated"[^)]*author\s*=\s*"rnl-solver|'
-    r'author\s*=\s*"rnl-solver[^)]*type\s*=\s*"generated"'
-    r')',
-    re.IGNORECASE,
-)
-_VIRTUOSO_RNL_RE = re.compile(r'@RNL\([^)]*author\s*=\s*"(?:spiceowl-virtuoso|rnl-virtuoso)"', re.IGNORECASE)
-_PLACE_OR_WIRE_RE = re.compile(r'@PLACE\s*\(|@WIRE\b')
 _SHA256_HEX_RE = re.compile(r'^[a-f0-9]{64}$')
-_SAFE_CELL_ID_RE = re.compile(r'[^A-Za-z0-9_.-]+')
-
-
-def _count_rnl_braces(line: str) -> int:
-    delta = 0
-    in_str = False
-    i = 0
-    while i < len(line):
-        ch = line[i]
-        if in_str:
-            if ch == '\\':
-                i += 2
-                continue
-            if ch == '"':
-                in_str = False
-        else:
-            if ch == '"':
-                in_str = True
-            elif ch == '{':
-                delta += 1
-            elif ch == '}':
-                delta -= 1
-        i += 1
-    return delta
-
-
-def _strip_generated_rnl_blocks(text: str) -> str:
-    out: list[str] = []
-    skipping = False
-    depth = 0
-    for line in str(text or '').splitlines():
-        if skipping:
-            body = re.sub(r'^\s*(?://|\*)\s?', '', line)
-            depth += _count_rnl_braces(body)
-            if depth <= 0:
-                skipping = False
-                depth = 0
-            continue
-        if _GEN_RNL_HEADER_RE.search(line):
-            body = re.sub(r'^\s*(?://|\*)\s?', '', line)
-            depth = _count_rnl_braces(body)
-            if depth > 0:
-                skipping = True
-            continue
-        out.append(line)
-    return '\n'.join(out)
-
-
-def _has_authored_rnl_geometry(text: str) -> bool:
-    src = str(text or '')
-    if '@RNL' not in src:
-        return False
-    if _VIRTUOSO_RNL_RE.search(src):
-        return True
-    cleaned = _strip_generated_rnl_blocks(src)
-    return bool(_PLACE_OR_WIRE_RE.search(cleaned))
-
-
-def _sanitize_project_token(raw: str, fallback: str) -> str:
-    cleaned = _SAFE_CELL_ID_RE.sub('_', str(raw or '').strip()).strip('._-')[:96]
-    return cleaned or fallback
-
-
-def _build_new_project_template(
-    template: str,
-    *,
-    project_name: str,
-    cell_name: str,
-    simulator: str = 'spectre',
-) -> str:
-    kind = str(template or 'blank').strip().lower()
-    if kind not in ('blank', 'rc', 'inverter', 'diffpair'):
-        raise DomainError(
-            "new_project template must be one of 'blank', 'rc', 'inverter', 'diffpair'.",
-            'invalid_tool_arguments',
-        )
-    if simulator == 'ngspice':
-        if kind == 'rc':
-            return (
-                f'* {project_name} / {cell_name} - RC Low-Pass Starter\n'
-                '.param RVAL=1k CVAL=1p\n'
-                'Vin in 0 dc 0 ac 1 pulse(0 1.8 5n 100p 100p 40n 100n)\n'
-                'R1 in out {RVAL}\n'
-                'C1 out 0 {CVAL}\n'
-                '.op\n'
-                '.ac dec 40 1e3 1e10\n'
-                '.tran 100p 100n\n'
-                '.end\n'
-            )
-        if kind == 'inverter':
-            return (
-                f'* {project_name} / {cell_name} - CMOS Inverter Starter\n'
-                '.param VDD=1.8 WN=1u WP=2u L=180n CL=100f\n'
-                '.model nch nmos level=1 vto=0.45 kp=180u lambda=0.04\n'
-                '.model pch pmos level=1 vto=-0.45 kp=80u lambda=0.04\n'
-                'Vdd vdd 0 {VDD}\n'
-                'Vin in 0 dc 0.9 pulse(0 1.8 5n 100p 100p 20n 50n)\n'
-                'MP1 out in vdd vdd pch w={WP} l={L}\n'
-                'MN1 out in 0 0 nch w={WN} l={L}\n'
-                'CL out 0 {CL}\n'
-                '.op\n'
-                '.dc Vin 0 1.8 0.02\n'
-                '.tran 50p 60n\n'
-                '.end\n'
-            )
-        if kind == 'diffpair':
-            return (
-                f'* {project_name} / {cell_name} - Differential Pair Starter\n'
-                '.param VDD=1.8 VCM=0.9 ITAIL=200u W1=10u L1=360n RD=5k CL=1p\n'
-                '.model nch nmos level=1 vto=0.45 kp=180u lambda=0.04\n'
-                'Vdd vdd 0 {VDD}\n'
-                'Vinp vinp 0 dc {VCM} ac 0.5\n'
-                'Vinn vinn 0 dc {VCM} ac -0.5\n'
-                'R1 vdd voutn {RD}\n'
-                'R2 vdd voutp {RD}\n'
-                'M1 voutn vinp tail 0 nch w={W1} l={L1}\n'
-                'M2 voutp vinn tail 0 nch w={W1} l={L1}\n'
-                'Itail tail 0 dc {ITAIL}\n'
-                'CL1 voutn 0 {CL}\n'
-                'CL2 voutp 0 {CL}\n'
-                '.op\n'
-                '.ac dec 40 1e2 1e9\n'
-                '.end\n'
-            )
-        return (
-            f'* {project_name} / {cell_name} - Blank Schematic\n'
-            '.param VDD=1.8\n'
-            '.end\n'
-        )
-    # Spectre default
-    if kind == 'rc':
-        return (
-            f'// {project_name} / {cell_name} - RC Low-Pass Starter\n'
-            'simulator lang=spectre\n'
-            'parameters RVAL=1k CVAL=1p\n'
-            'Vin (in 0) vsource dc=0 mag=1 type=pulse val0=0 val1=1.8 delay=5n rise=100p fall=100p width=40n period=100n\n'
-            'R1 (in out) resistor r=RVAL\n'
-            'C1 (out 0) capacitor c=CVAL\n'
-            'dcOp dc\n'
-            'acSim ac start=1k stop=10G dec=40\n'
-            'tranSim tran stop=100n\n'
-        )
-    if kind == 'inverter':
-        return (
-            f'// {project_name} / {cell_name} - CMOS Inverter Starter\n'
-            'simulator lang=spectre\n'
-            'parameters VDD=1.8 WN=1u WP=2u L=180n CL=100f\n'
-            'model nch mos1 type=n vto=0.45 kp=180u lambda=0.04\n'
-            'model pch mos1 type=p vto=-0.45 kp=80u lambda=0.04\n'
-            'Vdd (vdd 0) vsource dc=VDD\n'
-            'Vin (in 0) vsource dc=0.9 type=pulse val0=0 val1=VDD delay=5n rise=100p fall=100p width=20n period=50n\n'
-            'MP1 (out in vdd vdd) pch w=WP l=L\n'
-            'MN1 (out in 0 0) nch w=WN l=L\n'
-            'CL (out 0) capacitor c=CL\n'
-            'dcOp dc\n'
-            'dcSweep dc dev=Vin param=dc start=0 stop=1.8 step=0.02\n'
-            'tranSim tran stop=60n\n'
-        )
-    if kind == 'diffpair':
-        return (
-            f'// {project_name} / {cell_name} - Differential Pair Starter\n'
-            'simulator lang=spectre\n'
-            'parameters VDD=1.8 VCM=0.9 ITAIL=200u W1=10u L1=360n RD=5k CL=1p\n'
-            'model nch mos1 type=n vto=0.45 kp=180u lambda=0.04\n'
-            'Vdd (vdd 0) vsource dc=VDD\n'
-            'Vinp (vinp 0) vsource dc=VCM mag=0.5\n'
-            'Vinn (vinn 0) vsource dc=VCM mag=-0.5\n'
-            'R1 (vdd voutn) resistor r=RD\n'
-            'R2 (vdd voutp) resistor r=RD\n'
-            'M1 (voutn vinp tail 0) nch w=W1 l=L1\n'
-            'M2 (voutp vinn tail 0) nch w=W1 l=L1\n'
-            'Itail (tail 0) isource dc=ITAIL\n'
-            'CL1 (voutn 0) capacitor c=CL\n'
-            'CL2 (voutp 0) capacitor c=CL\n'
-            'dcOp dc\n'
-            'acSim ac start=100 stop=1G dec=40\n'
-        )
-    return (
-        f'// {project_name} / {cell_name} - Blank Schematic\n'
-        'simulator lang=spectre\n'
-        'global 0\n'
-        'parameters VDD=1.8\n'
-    )
 
 
 def validate_chipdock_schematic_status(payload: object) -> dict:
@@ -575,7 +324,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                                 waveform_stage_store=None,
                                 vcs_store=None,
                                 on_run_launched=None,
-                                ui_base_url_box=None, browser_opener=None):
+                                ui_base_url_box=None, browser_opener=None, local_workspace_access=True):
     from spiceowl.read_api import open_read_views
     from spiceowl.waveform_stage import WaveformStageStore
     from spiceowl.circuit_vcs import CircuitVcsStore, normalize_vcs_key
@@ -721,6 +470,8 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             raise DomainError('Provide at least one UI option to configure.', 'invalid_tool_arguments')
         if 'host_id' in args:
             _resolve_library_host(controller, args['host_id'])
+        if source_box.get('workspace_ref') and set(args) & {'netlist_text', 'netlist_edits', 'append_netlist', 'support_files'}:
+            raise DomainError('Edit the managed working tree directly.', 'invalid_tool_arguments')
         patch_args = dict(args)
         if isinstance(args.get('netlist_text'), str) and args['netlist_text'].strip():
             source_box['netlist_text'] = args['netlist_text']
@@ -772,31 +523,12 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
         params = args.get('arguments') if isinstance(args.get('arguments'), dict) else {}
         library=getattr(controller,'local_library',None)
         bound=source_box.get('workspace_ref')
-        if op in ['workspace_status', 'read_design', 'apply_changes', 'impact', 'diff', 'commit_preview', 'commit', 'restore_preview', 'restore', 'create_branch', 'switch_branch', 'history', 'register_cell', 'rename_cell', 'restore_checkpoint', 'preview_unregistered'] or ((bound or params.get('workspace_id')) and op in ('submit_pr','list_versions','run_tb_ci','rollback_version','save_tb_ci')):
-            from spiceowl.local_library_templates import READ_OPERATIONS
-            from uuid import uuid4
+        if op in ['workspace_info', 'read_design', 'check_library', 'apply_changes', 'impact', 'review', 'restore_design', 'restore_checkpoint'] or (
+                op == 'run_tb_ci' and (bound or params.get('workspace_id'))):
+            from spiceowl.library_analysis import agent_operation
             if not library:
-                raise DomainError('No local library connector','invalid_state')
-            if op in ('rollback_version','save_tb_ci'):
-                raise DomainError('Managed project: use restore_preview / restore, edit simulation config via apply_changes.','invalid_state')
-            op='history' if op=='list_versions' else op
-            arguments=dict(params)
-            key=arguments.pop('idempotency_key',uuid4().hex)
-            page = arguments.pop("page", None) if op == "read_design" else None
-            if op in READ_OPERATIONS:
-                result = library.read(op, arguments)
-            else:
-                if op in ('run_tb_ci', 'submit_pr') and bound:
-                    arguments = {**bound, **arguments}
-                result = library.execute(op, arguments, key)
-            # Keep hashable ownership pairs inside the SDK and JSON arrays on the wire.
-            if isinstance(result, dict) and isinstance(result.get('owners'), dict):
-                result = {**result, 'owners': {
-                    path: list(owner) if owner else None for path, owner in result['owners'].items()
-                }}
-            if op == 'read_design':
-                return bounded_read(result, page, op, arguments)
-            return result
+                raise DomainError('No local library connector', 'invalid_state')
+            return agent_operation(library, op, params, bound, local=local_workspace_access)
         builtin_projects = [
             {'project': '5t-ota', 'library_id': 'basics', 'cell_id': 'five-t-ota', 'label': '5T-OTA · 五管跨导运放'},
             {'project': '1g-adc', 'library_id': 'pipetisar-real', 'cell_id': 'TB_PIPE_RS9_N06', 'label': '1G 12-bit Pipeline-SAR ADC'},
@@ -857,10 +589,13 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             entry_dict = entry if isinstance(entry, dict) else {}
             if source_box.get('netlist_text'):
                 entry_dict = {}
-            if source_box.get('workspace_ref'):
-                from spiceowl.workspace_sim import bind
-                _,disk=bind(library,source_box['workspace_ref'],refresh=True)
-                source_box.update(disk)
+            if bound:
+                from spiceowl.workspace_tree import canonical_source, resolve_workspace
+                data = canonical_source(resolve_workspace(library, bound, refresh=True))
+                with DESIGN_LOCK:
+                    if source_box.get('workspace_ref') != bound:
+                        raise DomainError('Active project changed. Re-read state.', 'source_changed')
+                    source_box.update(data)
             text = source_box.get('netlist_text') or entry_dict.get('netlist_text') or ''
             if not isinstance(text, str) or not text.strip():
                 return None
@@ -873,6 +608,8 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             return {
                 'text': text,
                 'file_name': file_name,
+                'entry_path': source_box.get('entry_path') if bound else None,
+                'aliases': source_box.get('aliases', {}) if bound else {},
                 'project_name': source_box.get('project_name') or entry_dict.get('project_name') or source_box.get('library_name') or entry_dict.get('library_name') or file_name,
                 'lib_name': source_box.get('library_name') or entry_dict.get('library_name') or '',
                 'cell_name': source_box.get('cell_name') or entry_dict.get('cell_name') or '',
@@ -889,71 +626,6 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 'rnl_stats': source_box.get('rnl_stats') or entry_dict.get('rnl_stats') or None,
                 'warnings': list(source_box.get('warnings') or entry_dict.get('warnings') or []),
             }
-
-        expected_design = None
-
-        def _commit_active_project(payload, **kwargs):
-            if expected_design and bound:
-                payload['external_models']=source_box.get('external_models',{})
-            design = active_design(payload)
-            payload['design_sha256'] = design.digest
-            with DESIGN_LOCK:
-                if expected_design:
-                    previous = _active_cached_payload()
-                    if not previous or active_design(previous).digest != expected_design:
-                        raise DomainError('Design changed. Refresh read_state.', 'source_changed')
-                    before = active_design(previous)
-                    changed = {p for p, body in before.sources.items() if design.sources.get(p) != body}
-                    before.check_interfaces(design, changed)
-                    if bound:
-                        from spiceowl.workspace_sim import write_agent
-                        write_agent(library,previous['workspace_ref'],payload)
-                _store_project(payload, **kwargs)
-
-        def _store_project(payload: dict, *, simulator: str | None = None, clear_first: bool = False):
-            if clear_first:
-                source_box.clear()
-            source_box.update({
-                'workspace_ref':payload.get('workspace_ref'),
-                'external_models':payload.get('external_models',{}),
-                'netlist_text': payload['text'],
-                'file_name': payload['file_name'],
-                'project_name': payload['project_name'],
-                'library_name': payload['lib_name'] or None,
-                'cell_name': payload['cell_name'],
-                'view_name': payload['view_name'],
-                'support_files': dict(payload['support_files']),
-                'ssh_target': payload['ssh_target'],
-                'remote_path': payload['remote_path'],
-                'rnl_applied': payload['rnl_applied'],
-                'rnl_stats': payload['rnl_stats'],
-                'from_schematic': payload['from_schematic'],
-                'maestro_applied': payload['maestro_applied'],
-                'maestro_config': payload['maestro_config'],
-                'warnings': list(payload.get('warnings') or []),
-                'source_origin': 'ssh' if payload['ssh_target'] else 'agent',
-            })
-            if simulator:
-                source_box['simulator'] = simulator
-            if isinstance(circuitgit_entry_box, dict):
-                entry_obj = {
-                    'schema': 'spiceowl.circuitgit-entry.v1',
-                    'source': 'chipdock_workbench',
-                    'project_name': payload['project_name'],
-                    'library_name': payload['lib_name'] or None,
-                    'cell_name': payload['cell_name'],
-                    'view_name': payload['view_name'],
-                    'file_name': payload['file_name'],
-                    'netlist_text': payload['text'],
-                    'support_files': dict(payload['support_files']),
-                    'ssh_target': payload['ssh_target'],
-                    'remote_path': payload['remote_path'],
-                    'rnl_applied': payload['rnl_applied'],
-                    'from_schematic': payload['from_schematic'],
-                }
-                if simulator:
-                    entry_obj['simulator'] = simulator
-                circuitgit_entry_box['entry'] = entry_obj
 
         if op == 'help':
             definitions = dispatcher.definitions()
@@ -983,6 +655,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                     'cell_name': cached['cell_name'] or None,
                     'view_name': cached['view_name'] or None,
                     'file_name': cached['file_name'],
+                    'source_path': cached['entry_path'],
                     'ssh_target': cached['ssh_target'],
                     'remote_path': cached['remote_path'],
                     'rnl_applied': cached['rnl_applied'],
@@ -999,93 +672,6 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 'circuitgit_entry_active': entry_dict is not None,
                 'builtin_projects': builtin_projects,
             }
-
-        if op == 'new_project':
-            allowed = {
-                'project_name', 'cell_name', 'file_name', 'library_name', 'view_name',
-                'netlist_text', 'template', 'support_files', 'simulator', 'rnl_applied',
-                'auto_layout', 'wait_for_render', 'wait_seconds',
-            }
-            unknown = set(params) - allowed
-            if unknown:
-                raise DomainError(f'Unsupported new_project arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')
-            simulator = str(params.get('simulator') or 'spectre').strip().lower()
-            if simulator not in ('spectre', 'ngspice'):
-                raise DomainError("new_project simulator must be 'spectre' or 'ngspice'.", 'invalid_tool_arguments')
-            raw_cell = str(params.get('cell_name') or '').strip()
-            raw_project = str(params.get('project_name') or '').strip()
-            raw_file = re.split(r'[\\/]+', str(params.get('file_name') or '').strip())[-1].strip()
-            raw_stem = Path(raw_file).stem if raw_file else ''
-            cell_name = _sanitize_project_token(raw_cell or raw_stem or raw_project, 'new_circuit')
-            project_name = (raw_project or raw_cell or cell_name)[:180]
-            default_ext = '.sp' if simulator == 'ngspice' else '.scs'
-            file_name = raw_file or f'{cell_name}{default_ext}'
-            lib_name = str(params.get('library_name') or '').strip()[:180]
-            view_name = str(params.get('view_name') or 'schematic').strip()[:80]
-            raw_text = params.get('netlist_text')
-            if isinstance(raw_text, str) and raw_text.strip():
-                text = raw_text
-            else:
-                text = _build_new_project_template(
-                    str(params.get('template') or 'blank'),
-                    project_name=project_name,
-                    cell_name=cell_name,
-                    simulator=simulator,
-                )
-            support_files = dict(params['support_files']) if isinstance(params.get('support_files'), dict) else {}
-            rnl_applied = bool(params['rnl_applied']) if 'rnl_applied' in params else _has_authored_rnl_geometry(text)
-            payload = {
-                'text': text,
-                'file_name': file_name,
-                'project_name': project_name,
-                'lib_name': lib_name,
-                'cell_name': cell_name,
-                'view_name': view_name,
-                'support_files': support_files,
-                'ssh_target': None,
-                'remote_path': None,
-                'from_schematic': bool(rnl_applied),
-                'maestro_applied': False,
-                'maestro_config': None,
-                'rnl_applied': rnl_applied,
-                'rnl_stats': None,
-                'warnings': [],
-                'clean': True,
-            }
-            if not isinstance(params.get('auto_layout', False), bool):
-                raise DomainError('auto_layout must be a boolean.', 'invalid_tool_arguments')
-            payload['iteration_draft'] = not rnl_applied and not params.get('auto_layout', False)
-            _commit_active_project(payload, simulator=simulator, clear_first=True)
-            before_seq, client_seen = _snapshot_status_seq()
-            revision = ui_patch_sink('chipdock_action', {
-                'operation': 'new_project',
-                'payload': payload,
-            }) if callable(ui_patch_sink) else None
-            receipt = _wait_for_render_receipt(
-                revision,
-                wait_for_render=bool(params.get('wait_for_render', True)),
-                wait_seconds=params.get('wait_seconds', 4.0),
-                before_seq=before_seq,
-                client_seen=client_seen,
-            )
-            result = {
-                'applied': True,
-                'ui_queued': revision is not None,
-                'revision': revision,
-                'operation': 'new_project',
-                'project_name': project_name,
-                'cell_name': cell_name,
-                'file_name': file_name,
-                'simulator': simulator,
-                'rnl_applied': rnl_applied,
-                'iteration_draft': payload['iteration_draft'],
-                'auto_layout_expected': not rnl_applied and not payload['iteration_draft'],
-                'bytes': len(text.encode('utf-8')),
-                **render_outcome(payload['text'], receipt, payload.get('support_files')),
-            }
-            if receipt is not None:
-                result['render_receipt'] = receipt
-            return result
 
         if op == 'switch_project':
             allowed = {'project', 'library_id', 'cell_id', 'use_cached_remote'}
@@ -1105,7 +691,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 'cell_id': cell_id,
             }
             cached = _active_cached_payload()
-            if cached:
+            if cached and not bound:
                 query_toks = {t.lower() for t in (project, cell_id) if t}
                 cached_toks = {
                     str(v).strip().lower()
@@ -1129,210 +715,6 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 'library_id': library_id or None,
                 'cell_id': cell_id or None,
                 'attached_cached_rnl': 'import_rnl' in action_payload,
-            }
-
-        requested_op = op
-        target_file = None
-        if op in ('load_rnl', 'edit_design_vars'):
-            current = _active_cached_payload()
-            params = dict(params)
-            expected_design = params.pop('design_sha256', None)
-            expected_file = params.pop('sha256', None)
-            if bound and not params.get('clean') and not expected_design:
-                raise DomainError('Managed edits require read_source hashes.','source_changed')
-            selector = {k: params.pop(k) for k in ('file', 'cell', 'instance_path') if k in params}
-            if selector or expected_design or expected_file:
-                if not current:
-                    raise DomainError('No active design.', 'no_active_circuit')
-                design = active_design(current)
-                target_file = selected_file(design, selector)
-                if expected_design != design.digest or expected_file != sha(design.sources[target_file]):
-                    raise DomainError('Pass current design_sha256 and file sha256 from read_source.', 'source_changed')
-                if params.get('clean') or any(k in params for k in ('cell_name', 'file_name', 'project_name')):
-                    raise DomainError('Targeted edits cannot switch project.', 'invalid_tool_arguments')
-                if op == 'edit_design_vars':
-                    matches = []
-                    edits = params.get('edits') or []
-                    if not isinstance(edits, list) or not 1 <= len(edits) <= 32 or any(
-                        not isinstance(e, dict) or not e.get('name') or not str(e.get('value', '')).strip()
-                        or any(c.isspace() for c in str(e['value'])) for e in edits
-                    ):
-                        raise DomainError('Expected 1..32 variable edits.', 'invalid_tool_arguments')
-                    changed = _apply_design_var_edits_to_text(design.sources[target_file], edits, matches)
-                    if len(matches) != len(edits):
-                        return {'applied': False, 'message': 'Variable missing. No changes applied.'}
-                    params = {'netlist_text': changed}
-                    op = 'load_rnl'
-            elif current and not params.get('clean') and current.get('support_files'):
-                design = active_design(current)
-                if len(design.units) > 1 and not any(
-                    params.get(k) and params[k] != current.get(k) for k in ('project_name', 'cell_name', 'file_name')
-                ):
-                    raise DomainError('Multi-file edits require design_sha256 and sha256 from read_source.', 'source_changed')
-
-        if op == 'load_rnl':
-            allowed = {
-                'netlist_text', 'netlist_edits', 'append_netlist', 'file_name',
-                'project_name', 'library_name', 'cell_name', 'view_name',
-                'support_files', 'ssh_target', 'remote_path', 'rnl_applied', 'from_schematic',
-                'clean', 'auto_layout', 'wait_for_render', 'wait_seconds',
-            }
-            unknown = set(params) - allowed
-            if unknown:
-                raise DomainError(f'Unsupported load_rnl arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')
-            cached = _active_cached_payload() or {}
-            has_new_text = isinstance(params.get('netlist_text'), str) and bool(params['netlist_text'].strip())
-            has_incremental_edit = params.get('netlist_edits') is not None or (
-                isinstance(params.get('append_netlist'), str) and bool(params['append_netlist'].strip())
-            )
-            req_cell = str(params.get('cell_name') or '').strip()
-            req_file = re.split(r'[\\/]+', str(params.get('file_name') or '').strip())[-1].strip()
-            req_project = str(params.get('project_name') or '').strip()
-            target_changed = bool(
-                cached and (
-                    (req_cell and cached.get('cell_name') and req_cell.lower() != str(cached.get('cell_name')).lower())
-                    or (req_file and cached.get('file_name') and req_file.lower() != str(cached.get('file_name')).lower())
-                    or (req_project and cached.get('project_name') and req_project.lower() != str(cached.get('project_name')).lower())
-                )
-            )
-            fresh_target = bool(params.get('clean')) or (has_new_text and not has_incremental_edit and (not cached or target_changed))
-            base_cache = {} if fresh_target else cached
-
-            base_text = params['netlist_text'] if has_new_text else (
-                design.sources[target_file] if target_file else cached.get('text'))
-            if not isinstance(base_text, str) or not base_text.strip():
-                raise DomainError('load_rnl requires netlist_text (or an already opened schematic/netlist in workspace).', 'invalid_tool_arguments')
-            text = base_text
-            if params.get('netlist_edits') is not None:
-                text = _apply_netlist_edits(text, params['netlist_edits'])
-            if isinstance(params.get('append_netlist'), str) and params['append_netlist'].strip():
-                text = text.rstrip() + '\n\n' + params['append_netlist'].strip() + '\n'
-            cell_name = str(req_cell or base_cache.get('cell_name') or '').strip()
-            file_name = str(req_file or (f'{cell_name}.scs' if cell_name else '') or base_cache.get('file_name') or 'agent_circuit.scs').strip()
-            project_name = str(req_project or base_cache.get('project_name') or cell_name or Path(file_name).stem or 'Agent Circuit').strip()
-            lib_name = str(params.get('library_name') or base_cache.get('lib_name') or '').strip()
-            view_name = str(params.get('view_name') or base_cache.get('view_name') or 'schematic').strip()
-            support_files = dict(params['support_files']) if isinstance(params.get('support_files'), dict) else dict(base_cache.get('support_files') or {})
-            if target_file:
-                file_name = cached['file_name']
-                if target_file != file_name:
-                    support_files[target_file] = text
-                    text = cached['text']
-            ssh_target = params.get('ssh_target') if 'ssh_target' in params else base_cache.get('ssh_target')
-            remote_path = params.get('remote_path') if 'remote_path' in params else base_cache.get('remote_path')
-            if 'rnl_applied' in params:
-                rnl_applied = bool(params['rnl_applied'])
-            elif has_new_text or fresh_target:
-                # Re-detect authored RNL geometry directly from the new netlist instead of leaking stale cache
-                rnl_applied = _has_authored_rnl_geometry(text)
-            else:
-                rnl_applied = _has_authored_rnl_geometry(text) or bool(base_cache.get('rnl_applied'))
-            if 'from_schematic' in params:
-                from_schematic = bool(params['from_schematic'])
-            elif fresh_target:
-                from_schematic = bool(rnl_applied)
-            else:
-                from_schematic = bool(base_cache.get('from_schematic', rnl_applied))
-
-            payload = {
-                'text': text,
-                'file_name': file_name,
-                'project_name': project_name,
-                'lib_name': lib_name,
-                'cell_name': cell_name or Path(file_name).stem,
-                'view_name': view_name,
-                'support_files': support_files,
-                'ssh_target': ssh_target,
-                'remote_path': remote_path,
-                'from_schematic': from_schematic,
-                'maestro_applied': bool(base_cache.get('maestro_applied')),
-                'maestro_config': base_cache.get('maestro_config'),
-                'rnl_applied': rnl_applied,
-                'rnl_stats': base_cache.get('rnl_stats') if rnl_applied else None,
-                'warnings': list(base_cache.get('warnings') or []),
-                'clean': fresh_target,
-            }
-            if not isinstance(params.get('auto_layout', False), bool):
-                raise DomainError('auto_layout must be a boolean.', 'invalid_tool_arguments')
-            payload['iteration_draft'] = not rnl_applied and not params.get('auto_layout', False)
-            if target_file:
-                payload['edited_file'] = target_file
-            _commit_active_project(payload, clear_first=fresh_target)
-            before_seq, client_seen = _snapshot_status_seq()
-            revision = ui_patch_sink('chipdock_action', {
-                'operation': 'load_rnl',
-                'payload': payload,
-            }) if callable(ui_patch_sink) else None
-            receipt = _wait_for_render_receipt(
-                revision,
-                wait_for_render=bool(params.get('wait_for_render', True)),
-                wait_seconds=params.get('wait_seconds', 4.0),
-                before_seq=before_seq,
-                client_seen=client_seen,
-            )
-            result = {
-                'applied': True,
-                'ui_queued': revision is not None,
-                'revision': revision,
-                'workspace_ref':payload.get('workspace_ref'), 'written_to_disk':bool(payload.get('workspace_ref')),
-                'operation': requested_op,
-                **({'changes': matches, 'edits': edits} if requested_op == 'edit_design_vars' else {}),
-                'project_name': project_name,
-                'cell_name': payload['cell_name'],
-                'file_name': file_name,
-                'rnl_applied': rnl_applied,
-                'fresh_project': fresh_target,
-                'edited_file': target_file or file_name,
-                'file_sha256': sha(support_files.get(target_file, text)),
-                'iteration_draft': payload['iteration_draft'],
-                'auto_layout_expected': not rnl_applied and not payload['iteration_draft'],
-                'bytes': len(text.encode('utf-8')),
-                **render_outcome(payload['text'], receipt, payload.get('support_files')),
-            }
-            if receipt is not None:
-                result['render_receipt'] = receipt
-            return result
-
-        if op == 'edit_design_vars':
-            raw_edits = params.get('edits')
-            if raw_edits is None and 'name' in params and 'value' in params:
-                raw_edits = [{'name': params['name'], 'value': params['value']}]
-            if not isinstance(raw_edits, list) or not (1 <= len(raw_edits) <= 32):
-                raise DomainError('edit_design_vars requires edits: a non-empty list of {name, value} items (max 32).', 'invalid_tool_arguments')
-            norm_edits = []
-            for item in raw_edits:
-                if not isinstance(item, dict):
-                    raise DomainError('Each edit_design_vars item must be an object with name and value.', 'invalid_tool_arguments')
-                name = str(item.get('name') or '').strip()
-                value = str(item.get('value') or '').strip()
-                if not name or not value or any(ch.isspace() for ch in value):
-                    raise DomainError('Each edit_design_vars item requires a non-empty name and whitespace-free value.', 'invalid_tool_arguments')
-                norm_edits.append({'name': name[:128], 'value': value[:128]})
-            active = _active_cached_payload()
-            original = active['text'] if active else ''
-            matches = []
-            updated = _apply_design_var_edits_to_text(original, norm_edits, matches)
-            if len(matches) != len(norm_edits):
-                return {'applied': False, 'synced_to_ui': False, 'operation': op, 'edits': norm_edits,
-                        'missing': [e['name'] for e in norm_edits if not any(m['name'] == e['name'] for m in matches)],
-                        'message': 'No changes applied. Check variable names with read_source.'}
-            source_box['netlist_text'] = updated
-            if isinstance(circuitgit_entry_box, dict) and isinstance(circuitgit_entry_box.get('entry'), dict):
-                entry = circuitgit_entry_box['entry']
-                if entry.get('netlist_text') == original:
-                    entry['netlist_text'] = updated
-            revision = ui_patch_sink('chipdock_action', {
-                'operation': 'edit_design_vars',
-                'edits': norm_edits,
-            }) if callable(ui_patch_sink) else None
-            return {
-                'applied': True,
-                'ui_queued': revision is not None,
-                'synced_to_ui': False,
-                'revision': revision,
-                'changes': matches, 'source_sha256': sha(updated), 'changed': updated != original,
-                'operation': 'edit_design_vars',
-                'edits': norm_edits,
             }
 
         if op == 'sync_to_sim':
@@ -1583,7 +965,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
         if op == 'log_milestone':
             allowed = {
                 'version', 'title', 'status', 'reason_unmet', 'circuit_changes',
-                'metrics', 'run_id', 'steps', 'submit_pr', 'labels',
+                'metrics', 'run_id', 'steps',
             }
             unknown = set(params) - allowed
             if unknown:
@@ -1636,240 +1018,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 'revision': revision,
                 **action_payload,
             }
-            if params.get('submit_pr') is True:
-                lib_key, cell_key, lib_label, cell_label, cached = _resolve_vcs_identity(params)
-                active_text = str(cached.get('text') or '')
-                if active_text.strip():
-                    raw_labels = [str(x).strip() for x in (params.get('labels') or []) if str(x).strip()]
-                    if status_val:
-                        raw_labels.append(status_val)
-                    if bound:
-                        raise DomainError('Use explicit managed review after commit.','invalid_state')
-                    pr_out = circuit_vcs.submit_pr(
-                        lib_key,
-                        cell_key,
-                        title=title,
-                        version=version,
-                        labels=raw_labels,
-                        reason_unmet=reason_unmet,
-                        circuit_changes=circuit_changes,
-                        metrics=metrics_out,
-                        run_id=run_id_val,
-                        file_name=str(cached.get('file_name') or f'{cell_key}.scs'),
-                        netlist_text=active_text,
-                        support_files=cached.get('support_files') or {},
-                        actor='ai',
-                        status='open',
-                        lib_label=lib_label,
-                        cell_label=cell_label,
-                        rnl_applied=cached.get('rnl_applied'),
-                    )
-                    if callable(ui_patch_sink):
-                        ui_patch_sink('chipdock_action', {
-                            'operation': 'vcs_updated',
-                            'lib_key': lib_key,
-                            'cell_key': cell_key,
-                            'pr_number': pr_out['pull_request']['pr_number'],
-                            'version': pr_out['pull_request']['version'],
-                            'title': title,
-                        })
-                    out_res['pull_request'] = pr_out['pull_request']
             return out_res
-
-        if op == 'submit_pr':
-            allowed = {
-                'title', 'version', 'labels', 'reason_unmet', 'circuit_changes', 'body',
-                'metrics', 'run_id', 'status', 'netlist_text', 'file_name', 'support_files',
-                'library_id', 'library_name', 'lib_name', 'lib_key', 'project_name',
-                'cell_id', 'cell_name', 'cell_key', 'rnl_applied',
-            }
-            unknown = set(params) - allowed
-            if unknown:
-                raise DomainError(f'Unsupported submit_pr arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')
-            lib_key, cell_key, lib_label, cell_label, cached = _resolve_vcs_identity(params)
-            pr_title = str(params.get('title') or '').strip()[:180]
-            if not pr_title:
-                raise DomainError('submit_pr requires a non-empty title (reuse the major milestone title).', 'invalid_tool_arguments')
-            pr_text = params.get('netlist_text') if isinstance(params.get('netlist_text'), str) and params['netlist_text'].strip() else str(cached.get('text') or '')
-            if not pr_text.strip():
-                raise DomainError('submit_pr requires netlist_text or an active schematic/netlist synced to the workspace.', 'invalid_tool_arguments')
-            pr_file = str(params.get('file_name') or cached.get('file_name') or f'{cell_key}.scs').strip()
-            pr_support = dict(params['support_files']) if isinstance(params.get('support_files'), dict) else (
-                dict(cached.get('support_files') or {}) if pr_text == cached.get('text') else {})
-            raw_labels = params.get('labels')
-            labels_list = [str(x).strip() for x in raw_labels if str(x).strip()][:8] if isinstance(raw_labels, list) else []
-            pr_metrics = params.get('metrics') if isinstance(params.get('metrics'), dict) else {}
-            pr_out = circuit_vcs.submit_pr(
-                lib_key,
-                cell_key,
-                title=pr_title,
-                version=str(params.get('version') or '').strip(),
-                labels=labels_list,
-                reason_unmet=str(params.get('reason_unmet') or '').strip(),
-                circuit_changes=str(params.get('circuit_changes') or '').strip(),
-                body=str(params.get('body') or '').strip(),
-                metrics=pr_metrics,
-                run_id=str(params.get('run_id') or '').strip() or None,
-                file_name=pr_file,
-                netlist_text=pr_text,
-                support_files=pr_support,
-                actor='ai',
-                status=str(params.get('status') or 'open').strip().lower(),
-                lib_label=lib_label,
-                cell_label=cell_label,
-                rnl_applied=params.get('rnl_applied') if 'rnl_applied' in params else cached.get('rnl_applied'),
-            )
-            revision = ui_patch_sink('chipdock_action', {
-                'operation': 'vcs_updated',
-                'lib_key': lib_key,
-                'cell_key': cell_key,
-                'pr_number': pr_out['pull_request']['pr_number'],
-                'version': pr_out['pull_request']['version'],
-                'title': pr_title,
-            }) if callable(ui_patch_sink) else None
-            return {
-                'applied': True,
-                'synced_to_ui': revision is not None,
-                'revision': revision,
-                'operation': 'submit_pr',
-                'lib_key': lib_key,
-                'cell_key': cell_key,
-                'pull_request': pr_out['pull_request'],
-                'version_revision': pr_out['revision'],
-                'ci_run': pr_out['ci_run'],
-            }
-
-        if op == 'list_versions':
-            allowed = {'library_id', 'library_name', 'lib_name', 'lib_key', 'project_name', 'cell_id', 'cell_name', 'cell_key'}
-            unknown = set(params) - allowed
-            if unknown:
-                raise DomainError(f'Unsupported list_versions arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')
-            lib_key, cell_key, lib_label, cell_label, _ = _resolve_vcs_identity(params)
-            st = circuit_vcs.get_state(lib_key, cell_key, lib_label=lib_label, cell_label=cell_label)
-            return {'operation': 'list_versions', **st}
-
-        if op == 'rollback_version':
-            allowed = {
-                'target', 'version', 'pr_number', 'rev_id', 'reason',
-                'library_id', 'library_name', 'lib_name', 'lib_key', 'project_name',
-                'cell_id', 'cell_name', 'cell_key', 'wait_for_render', 'wait_seconds',
-            }
-            unknown = set(params) - allowed
-            if unknown:
-                raise DomainError(f'Unsupported rollback_version arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')
-            lib_key, cell_key, lib_label, cell_label, cached = _resolve_vcs_identity(params)
-            target = params.get('target') or params.get('rev_id') or params.get('version') or (
-                f"pr#{params['pr_number']}" if params.get('pr_number') is not None else ''
-            )
-            if not str(target or '').strip():
-                raise DomainError('rollback_version requires target (e.g. "v1", "pr#2", or "rev-1").', 'invalid_tool_arguments')
-            rb = circuit_vcs.rollback(
-                lib_key,
-                cell_key,
-                target,
-                reason=str(params.get('reason') or '').strip(),
-                actor='ai',
-            )
-            restored = rb['restored']
-            payload = {
-                'text': restored['text'],
-                'file_name': restored['file_name'],
-                'project_name': restored['project_name'],
-                'lib_name': restored['lib_name'],
-                'cell_name': restored['cell_name'],
-                'view_name': str(cached.get('view_name') or 'schematic'),
-                'support_files': restored['support_files'],
-                'ssh_target': cached.get('ssh_target'),
-                'remote_path': cached.get('remote_path'),
-                'from_schematic': bool(restored['rnl_applied']),
-                'maestro_applied': bool(cached.get('maestro_applied')),
-                'maestro_config': cached.get('maestro_config'),
-                'rnl_applied': bool(restored['rnl_applied']),
-                'iteration_draft': not restored['rnl_applied'],
-                'rnl_stats': None,
-                'warnings': [],
-                'clean': False,
-            }
-            _commit_active_project(payload, clear_first=False)
-            before_seq, client_seen = _snapshot_status_seq()
-            revision = ui_patch_sink('chipdock_action', {
-                'operation': 'rollback_version',
-                'lib_key': lib_key,
-                'cell_key': cell_key,
-                'target_version': restored['version'],
-                'target_rev_id': restored['rev_id'],
-                'rollback_rev_id': rb['rollback_revision']['rev_id'],
-                'title': rb['rollback_revision']['title'],
-                'payload': payload,
-            }) if callable(ui_patch_sink) else None
-            receipt = _wait_for_render_receipt(
-                revision,
-                wait_for_render=bool(params.get('wait_for_render', True)),
-                wait_seconds=params.get('wait_seconds', 4.0),
-                before_seq=before_seq,
-                client_seen=client_seen,
-            )
-            res = {
-                'applied': True,
-                'ui_queued': revision is not None,
-                'revision': revision,
-                'operation': 'rollback_version',
-                'lib_key': lib_key,
-                'cell_key': cell_key,
-                'restored_version': restored['version'],
-                'restored_rev_id': restored['rev_id'],
-                'rollback_revision': rb['rollback_revision'],
-                **render_outcome(payload['text'], receipt, payload.get('support_files')),
-            }
-            if receipt is not None:
-                res['render_receipt'] = receipt
-            return res
-
-        if op == 'save_tb_ci':
-            allowed = {
-                'name', 'enabled', 'tb_cell', 'tb_file', 'tb_netlist', 'tb_netlist_text', 'support_files',
-                'simulator', 'host_id', 'analyses', 'corners', 'specs',
-                'library_id', 'library_name', 'lib_name', 'lib_key', 'project_name',
-                'cell_id', 'cell_name', 'cell_key',
-            }
-            unknown = set(params) - allowed
-            if unknown:
-                raise DomainError(f'Unsupported save_tb_ci arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')
-            lib_key, cell_key, lib_label, cell_label, cached = _resolve_vcs_identity(params)
-            tb_text = str(params.get('tb_netlist') or params.get('tb_netlist_text') or cached.get('text') or '')
-            out = circuit_vcs.save_tb_ci(
-                lib_key,
-                cell_key,
-                name=str(params.get('name') or '').strip(),
-                enabled=bool(params.get('enabled', True)),
-                tb_cell=str(params.get('tb_cell') or cell_label).strip(),
-                tb_file=str(params.get('tb_file') or cached.get('file_name') or f'{cell_key}.scs').strip(),
-                tb_netlist=tb_text,
-                support_files=params.get('support_files', cached.get('support_files') if tb_text == cached.get('text') else {}),
-                simulator=str(params.get('simulator') or 'spectre').strip().lower(),
-                host_id=str(params.get('host_id') or '').strip(),
-                analyses=params.get('analyses') if isinstance(params.get('analyses'), list) else None,
-                corners=params.get('corners') if isinstance(params.get('corners'), list) else None,
-                specs=params.get('specs') if isinstance(params.get('specs'), list) else [],
-                lib_label=lib_label,
-                cell_label=cell_label,
-            )
-            revision = ui_patch_sink('chipdock_action', {
-                'operation': 'vcs_updated',
-                'lib_key': lib_key,
-                'cell_key': cell_key,
-                'ci_name': out['ci_suite']['name'],
-                'title': f"已更新 Testbench CI：{out['ci_suite']['name']}",
-            }) if callable(ui_patch_sink) else None
-            return {
-                'applied': True,
-                'synced_to_ui': revision is not None,
-                'revision': revision,
-                'operation': 'save_tb_ci',
-                'lib_key': lib_key,
-                'cell_key': cell_key,
-                'ci_suite': {k: v for k, v in out['ci_suite'].items() if k not in ('tb_netlist', 'support_files')},
-            }
 
         if op == 'run_tb_ci':
             allowed = {
@@ -2153,7 +1302,16 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             expected = prep_params.pop('design_sha256', None)
             with DESIGN_LOCK:
                 frozen = dict(source_box)
-            if expected and expected != design_sha(frozen.get('netlist_text', ''), frozen.get('support_files')):
+            managed = prep_params.get('workspace_ref') or frozen.get('workspace_ref')
+            if managed:
+                if not isinstance(managed, dict) or any(k in prep_params for k in
+                        ('netlist_text', 'support_files', 'netlist_edits', 'append_netlist')):
+                    raise DomainError('Managed simulation accepts a workspace_ref only. Edit the working tree first.',
+                                      'invalid_tool_arguments')
+                prep_params['workspace_ref'] = managed
+                if expected and expected != managed.get('design_sha256'):
+                    raise DomainError('Design changed before prepare.', 'source_changed')
+            elif expected and expected != design_sha(frozen.get('netlist_text', ''), frozen.get('support_files')):
                 raise DomainError('Design changed before prepare.', 'source_changed')
             recheck_resources = False
             if allow_recheck and 'recheck_resources' in prep_params:
@@ -2191,7 +1349,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             append_netlist = prep_params.pop('append_netlist', None)
 
             # Reuse active netlist & support files opened via spiceowl_library_open / workbench if omitted
-            if 'netlist_text' not in prep_params and frozen.get('netlist_text'):
+            if not managed and 'netlist_text' not in prep_params and frozen.get('netlist_text'):
                 prep_params['netlist_text'] = frozen['netlist_text']
                 if 'support_files' not in prep_params and frozen.get('support_files'):
                     prep_params['support_files'] = dict(frozen['support_files'])
@@ -2199,7 +1357,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                     if not prep_params.get(mk) and frozen.get(mk):
                         prep_params[mk] = frozen[mk]
 
-            if not isinstance(prep_params.get('netlist_text'), str) or not prep_params['netlist_text'].strip():
+            if not managed and (not isinstance(prep_params.get('netlist_text'), str) or not prep_params['netlist_text'].strip()):
                 raise DomainError(
                     f'{op_name} requires netlist_text (or call spiceowl_library_open first to load a schematic/netlist).',
                     'invalid_tool_arguments',
@@ -2211,7 +1369,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                     raise DomainError('append_netlist must be a string.', 'invalid_tool_arguments')
                 if append_netlist.strip():
                     prep_params['netlist_text'] = prep_params['netlist_text'].rstrip() + '\n\n' + append_netlist.strip() + '\n'
-            if not prep_params['netlist_text'].strip():
+            if not managed and not prep_params['netlist_text'].strip():
                 raise DomainError(f'{op_name} requires a non-empty netlist_text.', 'invalid_tool_arguments')
 
             if not prep_params.get('host_id') and not prep_params.get('host_ids'):
@@ -2235,8 +1393,6 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             if not prep_params.get('source_origin'):
                 prep_params['source_origin'] = 'agent'
 
-            if frozen.get('workspace_ref') and 'netlist_text' not in params:
-                prep_params['workspace_ref']=frozen['workspace_ref']
             valid_sig = set(_inspect.signature(direct_manager.prepare).parameters)-{'external_models','_snapshot'}
             unknown = set(prep_params) - valid_sig
             if unknown:
@@ -2548,7 +1704,9 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 if op == 'batch_prepare':
                     params = dict(params)
                     with DESIGN_LOCK:
-                        if 'netlist_template' not in params:
+                        if source_box.get('workspace_ref'):
+                            params.setdefault('workspace_ref', source_box['workspace_ref'])
+                        if params.get('workspace_ref') is None and 'netlist_template' not in params:
                             params['netlist_template'] = source_box.get('netlist_text', '')
                             params.setdefault('support_files', dict(source_box.get('support_files') or {}))
                     return batch_manager.prepare(**params)
