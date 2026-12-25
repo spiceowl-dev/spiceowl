@@ -6,14 +6,16 @@ import inspect
 from spiceowl.domain.common import DomainError
 
 LIBRARY_GUIDANCE = (
-    "Check read_state.active_circuit.workspace_ref. For managed libraries use workspace_status and "
+    "Check read_state.active_circuit.workspace_ref. For managed libraries use workspace_info and "
     "read_design on the target root. Disk includes uncommitted additions, changes and deletions. "
     "Keep one Cell per source and relative includes for direct children. Edit the shared definition once. "
     "Use read_source view=electrical for compact read-only text with headers, notes and intent, omitting RNL geometry. "
     "Prefer native file tools on the selected working tree. For registered files without native access "
     "use read_source canonical hashes and apply_changes. Edit manifests and configs as text. "
     "Applied managed edits write disk. Check impact. Git commit, publication and simulation each need authorization. "
-    "For Git use commit_preview then commit. For recovery use restore_preview then restore. "
+    "Use native Git status/diff/log/switch. Run check_library on working files and source_mode=index "
+    "after staging and before an authorized git commit. review is local only. Use git push and gh pr only "
+    "with publication authorization. Preview restore_design before apply:true. "
     "Standalone snapshots stay separate. Only matching frozen runs count for managed CI. "
     "Verify actual instance masters and host bindings before claiming PDK use."
 )
@@ -55,7 +57,7 @@ COMMON = (
 )
 
 # These signatures are deliberately returned one operation at a time. Brackets denote optional inputs.
-BASE = "workspace_id, branch, base_commit, workspace_revision from fresh workspace_status"
+BASE = "workspace_id, branch, base_commit, workspace_revision from fresh workspace_info"
 ROOT = "library_id, cell_id, view_id (schematic by default)"
 MODE = "source_mode=working (disk default) or read-only commit + commit (full SHA) or run + run_id"
 REF = BASE + ", " + ROOT + ", design_sha256 from working read_design (all fields flat in arguments)"
@@ -77,8 +79,6 @@ SUBMIT = (
     "so Connector rechecks disk and freezes that root. Standalone: reuse active text or supply netlist_text "
     "with support_files, [netlist_edits: [{find,replace}], append_netlist]. → run_id, state"
 )
-PATHS = "paths: array of exact lib/... paths including required manifests and parents, [versions: {path: index|working} for staged differences]"
-RESTORE = BASE + ", " + ROOT + ", target: full commit SHA, scope: cell|design"
 SCOPE = "scope: project|testbench, project, testbench if scoped to TB"
 REPORT = "[title, summary, kpis[], spec_table[], plots[], tables[], dimensions, notes] → markdown_link"
 PANELS = "schematic|simulation|waveforms|ai|veriloga|versions"
@@ -93,22 +93,15 @@ HELP = {
     "set_dc_annotation": "enabled: bool or preset: off|nodes|compact|full, [run_id]",
     "focus_panel": "panel: " + PANELS + "|library_manager|import_local|import_ssh, [spiceowl_page]",
     "manage_panels": "Choose at least one: open[], close[], focus, maximize, restore:true, reset_layout:true, preset: chat_only|schematic|simulate|analyze|waveforms|full. Panels: " + PANELS,
-    "workspace_status": "{} or [paths[]] → workspace_id, branch, base_commit, workspace_revision, changes, pending_registration, dependents, testbenches, reviews and ci_runs. No automatic validation run.",
+    "workspace_info": "{} → workspace_id, local workspace_root if accessible, library_root, catalog, branch, base_commit, workspace_revision, active_design. Use native git status for changes.",
+    "check_library": "[source_mode: working|index|commit|run], [commit: full SHA or run_id], [library_id, cell_id] → valid, tree_id, summary, diagnostics, coverage. Check index before commit. No simulation or geometry signoff.",
     "read_design": ROOT + ", [" + MODE + "] → root, sources, manifest, model_status and canonical design_sha256. For json_fragment pass page=next_page and join the text. No HEAD fallback. Declarations alone do not verify host bindings.",
     "apply_changes": REF + ", changes: {canonical_path: full new text}, hashes: {canonical_path: old sha256} including newly referenced dependencies. [file_edit:true for registered config/raw files, allow_invalid:true only for an explicit incomplete draft]. Re-read disk and resolve issues before commit or run.",
-    "impact": "[paths: array of exact lib/... paths, default all working changes] → dependents and affected testbenches across old and new graphs. Pending does not launch runs.",
-    "diff": "[paths: array of exact lib/... paths, default all working changes] → classified files and text diff against HEAD.",
-    "commit_preview": BASE + ", " + PATHS + " → checked candidate tree and preview_id. Inspect related_paths on conflict.",
-    "commit": BASE + ", " + PATHS + ", preview_id from identical commit_preview, message → authorized local Git commit. Refresh workspace_status.",
-    "history": "{} → up to 100 real library Git commits (commit, timestamp, title)",
-    "restore_preview": RESTORE + " → preview_id, changed files and impact. Review shared dependents before restore.",
-    "restore": RESTORE + ", preview_id from identical restore_preview → uncommitted disk changes and checkpoint. Refresh affected views.",
-    "restore_checkpoint": BASE + ", checkpoint: token from prior write → undo that transaction on disk only if still applicable",
-    "create_branch": BASE + ", name → create and switch Git branch carrying current edits. Re-read workspace_status.",
-    "switch_branch": BASE + ", name, [stash:true only if expressly authorized, includes untracked files]. Otherwise use a clean tree. Refresh all identities.",
-    "rename_cell": BASE + ", library_id, cell_id, new_cell_id → rename on disk. Inspect affected references and diff before committing.",
-    "log_milestone": "title, [version, status: in_progress|iterating|pass|fail|done, steps[], metrics, run_id, reason_unmet, circuit_changes]. Progress note only. submit_pr:true is standalone only.",
-    "submit_pr": "Managed: " + BASE + ", title, base_commit_for_review: distinct full SHA → local review targeting current HEAD. Only with explicit remote authorization add publish:true, base_branch, [body] to push and create GitHub PR. Standalone: title, [version, labels[], metrics, run_id, netlist_text, support_files] → local snapshot and review.",
+    "impact": "[paths: exact lib/... paths or library_id and cell_id], [source_mode: working|index|commit, commit], [direction: upstream|downstream|both] → changes, dependents, dependencies, affected TB and verification evidence. No automatic runs.",
+    "review": "action:create with distinct full base_commit and target_commit, title, [description, url: existing GitHub PR]. Local only. action:list or action:get with review_id to see impact and matching CI evidence.",
+    "restore_design": ROOT + ", target_commit: full SHA, scope: cell|design → preview_id, dirty_files, shared_cells, affected_designs and conflicts. Review before repeating with apply:true and preview_id to write drafts only.",
+    "restore_checkpoint": "checkpoint: token from prior write → undo only if original branch, baseline and affected files still match",
+    "log_milestone": "title, [version, status: in_progress|iterating|pass|fail|done, steps[], metrics, run_id, reason_unmet, circuit_changes]. Progress note only.",
     "run_tb_ci": "Managed: " + REF + ", run_id of collected run, [measurement, simulator, output_format]. No manual metrics. To request a new authorized run use submit_sim:true, host_id, unique run_key instead of run_id, then associate after collection. Standalone: run_id or explicit metrics, [corner, pr_number].",
     "list": "[limit: 1..500, project_name, cell_name, host_id, state] → saved direct runs",
     "inspect": "run_id → stored direct record, not a remote poll",

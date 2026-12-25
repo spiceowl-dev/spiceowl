@@ -265,7 +265,10 @@ class CircuitVcsAgentAndHttpTests(unittest.TestCase):
                         {"metric":"A0","op":">=","target":45,"unit":"dB"},
                         {"metric":"GBW","op":">=","target":60,"unit":"MHz"}])
 
-                # 2. log_milestone with submit_pr=True reuses milestone description
+                from spiceowl.domain.common import DomainError
+                with self.assertRaises(DomainError):
+                    dispatcher.dispatch("chipdock_workbench", dict(operation="log_milestone",
+                                        arguments=dict(title="No implicit review", submit_pr=True)))
                 m1 = dispatcher.dispatch(
                     "chipdock_workbench",
                     {
@@ -276,33 +279,13 @@ class CircuitVcsAgentAndHttpTests(unittest.TestCase):
                             "status": "fail",
                             "circuit_changes": "W1=6u L1=0.5u IBIAS=15u",
                             "metrics": {"A0": "42.5 dB", "GBW": "42.4 MHz"},
-                            "submit_pr": True,
                         },
                     },
                 )
                 self.assertTrue(m1["applied"])
-                self.assertIn("pull_request", m1)
-                self.assertEqual(m1["pull_request"]["pr_number"], 1)
-                self.assertEqual(m1["pull_request"]["ci_status"], "failed")
-
-                # 3. Direct submit_pr for v2 with updated netlist
-                pr2 = dispatcher.dispatch(
-                    "chipdock_workbench",
-                    {
-                        "operation": "submit_pr",
-                        "arguments": {
-                            "version": "v2",
-                            "title": "拉大 L 与电流后全部达标",
-                            "reason_unmet": "v1 增益与带宽不足",
-                            "circuit_changes": "W1->20u, L1->0.8u, IBIAS->30u",
-                            "metrics": {"A0": "48.1 dB", "GBW": "80.1 MHz"},
-                            "netlist_text": _NETLIST_V2,
-                        },
-                    },
-                )
-                self.assertTrue(pr2["applied"])
-                self.assertEqual(pr2["pull_request"]["pr_number"], 2)
-                self.assertEqual(pr2["pull_request"]["ci_status"], "passed")
+                self.assertNotIn("pull_request", m1)
+                for title, text in [("v1", _NETLIST_V1), ("v2", _NETLIST_V2)]:
+                    vcs_store.submit_pr("ota_demo_lib", "ota5t", title=title, netlist_text=text)
 
                 # 5. run_tb_ci evaluates explicitly passed corner metrics
                 ci_run = dispatcher.dispatch(
@@ -431,9 +414,9 @@ class CircuitVcsAgentAndHttpTests(unittest.TestCase):
     def test_vcs_ci_skill_registered_and_synced(self) -> None:
         self.assertIn("spiceowl-circuit-vcs-ci", BUILTIN_SKILLS)
         sk = get_skill("spiceowl-circuit-vcs-ci")
-        self.assertIn("history", sk["content"])
-        self.assertIn("submit_pr", sk["content"])
-        self.assertIn("restore_preview", sk["content"])
+        self.assertIn("git log", sk["content"])
+        self.assertIn("review", sk["content"])
+        self.assertIn("restore_design", sk["content"])
         self.assertEqual(compute_unified_diff("a.scs", "x\n", "y\n")["added"], 1)
 
 

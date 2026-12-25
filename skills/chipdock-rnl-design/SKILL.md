@@ -7,7 +7,7 @@ description: Design and verify referenced RNL Cells in AInalog from electrical d
 
 ## Step 1　确认当前设计
 
-用 `chipdock_workbench` 的 `read_state` 核对当前画布。受管设计用 `workspace_status`、`read_design` 确认工作树根与整套依赖。按实例路径核对电气行实际 master、端序、数量和模型声明，区分原生器件、子 Cell、Verilog-A、PDK 和标准单元。实例名前缀、符号外观、RNL 注释和模型声明均不能证明主机绑定。
+用 `chipdock_workbench` 的 `read_state` 核对当前画布。受管设计用 `workspace_info`、`read_design` 确认工作树根与整套依赖。按实例路径核对电气行实际 master、端序、数量和模型声明，区分原生器件、子 Cell、Verilog-A、PDK 和标准单元。实例名前缀、符号外观、RNL 注释和模型声明均不能证明主机绑定。
 
 ## Step 2　迭代看电气，交付看图
 

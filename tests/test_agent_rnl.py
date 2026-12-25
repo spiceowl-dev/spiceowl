@@ -52,16 +52,15 @@ class AgentRnlTests(unittest.TestCase):
 
         for guide in (MCP_GUIDANCE, ACP_INIT, *(_acp_system_guidance(mode)
                       for mode in ('safe', 'supervised', 'full_access'))):
-            for term in ('workspace_status', 'workspace_ref', 'read_design', 'apply_changes', 'impact'):
+            for term in ('workspace_info', 'workspace_ref', 'read_design', 'apply_changes', 'impact'):
                 self.assertIn(term, guide)
         requirements = {
             'read_source': ['library_id', 'canonical', 'raw', 'instance_path', 'electrical', 'source_sha256'],
             'read_design': ['working', 'commit', 'run_id', 'design_sha256'],
             'apply_changes': ['workspace_revision', 'design_sha256', 'changes', 'hashes', 'file_edit'],
-            'commit_preview': ['paths', 'versions', 'preview_id'],
-            'commit': ['paths', 'versions', 'preview_id', 'message'],
-            'restore': ['target', 'scope', 'preview_id'],
-            'submit_pr': ['base_commit_for_review', 'publish:true', 'base_branch'],
+            'check_library': ['index', 'diagnostics', 'coverage'],
+            'restore_design': ['target_commit', 'scope', 'preview_id', 'apply:true'],
+            'review': ['base_commit', 'target_commit', 'review_id'],
             'run_tb_ci': ['run_id', 'measurement', 'submit_sim:true', 'run_key'],
         }
         for op, terms in requirements.items():
@@ -72,7 +71,7 @@ class AgentRnlTests(unittest.TestCase):
             self.assertNotIn('PR on every circuit revision', row['summary'])
         loop = self.dispatcher.dispatch('spiceowl_direct_read', dict(
             operation='skill', arguments={'name': 'spiceowl-analog-design-loop'}))['content']
-        self.assertIn('commit_preview', loop)
+        self.assertIn('check_library', loop)
         self.assertNotIn('submit_pr=true', loop)
         self.assertNotIn('自动提 PR', loop)
 
@@ -112,9 +111,22 @@ class AgentRnlTests(unittest.TestCase):
             'operation':{'enum':['run','submit','collect','status']}}}}]
         self.assertEqual(mcp_tools(tools)[0]['inputSchema']['properties']['operation']['enum'], ['status'])
 
+    def test_workspace_policy_separates_previews_from_writes(self):
+        def policy(operation, **params):
+            return self.dispatcher.policy("chipdock_workbench", dict(operation=operation, arguments=params))
+
+        self.assertEqual(policy("restore_design"), "read")
+        self.assertEqual(policy("restore_design", apply=True), "approval")
+        self.assertEqual(policy("review", action="get"), "read")
+        self.assertEqual(policy("review", action="create"), "approval")
+        self.assertEqual(policy("check_library", source_mode="index"), "read")
+        self.assertEqual(policy("restore_checkpoint"), "approval")
+
     def test_removed_operations_are_not_discoverable_or_callable(self):
         spec = next(t for t in self.dispatcher.definitions() if t['name'] == 'chipdock_workbench')
-        for op in ['load_rnl', 'edit_design_vars', 'register_model_symbols', 'register_cell', 'preview_unregistered', 'save_design', 'new_project', 'save_tb_ci', 'list_versions', 'rollback_version']:
+        for op in ['load_rnl', 'edit_design_vars', 'register_model_symbols', 'register_cell', 'preview_unregistered', 'save_design', 'new_project', 'save_tb_ci', 'list_versions', 'rollback_version',
+                   'history', 'diff', 'create_branch', 'switch_branch', 'commit', 'commit_preview',
+                   'workspace_status', 'submit_pr', 'restore_preview', 'restore', 'rename_cell']:
             self.assertNotIn(op, spec['inputSchema']['properties']['operation']['enum'])
             self.assertNotIn(op, HELP)
             with self.assertRaises(DomainError):

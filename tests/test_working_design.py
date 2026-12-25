@@ -318,7 +318,11 @@ class WorkingDesign(unittest.TestCase):
         def call(op, **params):
             return dispatcher.dispatch("chipdock_workbench", dict(operation=op, arguments=params))
 
-        self.assertEqual(call("workspace_status")["workspace_id"], d["workspace_id"])
+        self.assertEqual(call("workspace_info")["workspace_id"], d["workspace_id"])
+        self.assertTrue(call("check_library")["valid"])
+        self.assertEqual(call("review", action="list")["reviews"], [])
+        report = call("impact", library_id="analog", cell_id="C", direction="both")
+        self.assertEqual(report["testbenches"][0]["cell_id"], "tb")
         state = call("read_state")["active_circuit"]
         self.assertEqual(state["workspace_ref"], reference(d))
         canonical = call("read_source", **d["root"], file=self.c)

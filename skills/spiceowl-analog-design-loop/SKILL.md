@@ -18,7 +18,7 @@ description: Iterate analog IC designs on referenced library Cells, verify froze
 
 ## 阶段二：一版多测、实时波形同步与精准迭代（R1 → R_final）
 
-1. 受管工程先用 `read_state`、`workspace_status` 和 `read_design` 确认根与共享子 Cell。每层直接 include 独立定义。保留已有布局，交付时逐层检查 `check_delivery` 和可读性。
+1. 受管工程先用 `read_state`、`workspace_info` 和 `read_design` 确认根与共享子 Cell。每层直接 include 独立定义。保留已有布局，交付时逐层检查 `check_delivery` 和可读性。
 2. **单次网表打包全套分析（避免拆多次跑）**：在同一份测试台网表中按需一次性放齐 `dcOp` + `dcOpInfo` + `stb`（或 `ac`）+ `noise` + `tran`，每次仿真 1 趟拿齐全部指标。
 3. **优先使用 `output_format="psfbin"`**：体积更小、传输与索引更快，且天然覆盖全部分析域；无需为了对比格式再额外重跑一次相同网表。
 4. **排查什么就同步展示什么波形（`chipdock-live-waveform-story`）**：
@@ -26,7 +26,7 @@ description: Iterate analog IC designs on referenced library Cells, verify froze
 5. **工作树、验证与版本**（`spiceowl-circuit-vcs-ci`）
    - 用原生文件工具编辑共享定义，检查 impact 列出的父层和待验证 TB。无直接权限时用 apply_changes 修改已登记文件。
    - 按 `spiceowl-sim-submit` 核对当前 TB 的 `workspace_ref`，获授权后运行磁盘草稿。按 `run_id` 核实冻结输入、量测定义与工况，调用 `run_tb_ci` 关联有效证据。不要沿用历史分数。
-   - 按需 `log_milestone` 记录进度。仅按授权 `commit_preview` 后 `commit`，再按需 `submit_pr` 评审。回档先 `restore_preview`，核对影响后 `restore` 到工作树。编辑、提交和创建本地评审都不自动启动仿真。
+   - 按需用 log_milestone 记录进度。编辑后用 check_library，授权提交前检查 source_mode=index，再用 git commit。review 仅创建本地评审。restore_design 默认预览，核对影响后再按授权执行。
 
 ## 阶段三：PVT / 工艺角并发批量签核（`spiceowl-pvt-mc-signoff`）
 

@@ -282,6 +282,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
     if controller.agent_mode == 'standalone':
         from spiceowl.standalone_agent import build_standalone_dispatcher
         dispatcher = build_standalone_dispatcher(controller, live_client=live_client,
+            local_workspace_access=not is_remote_server,
             pdk_lut_path=pdk_lut_path, circuitgit_client_config=circuitgit_client_config,
             circuitgit_sdk_path=circuitgit_sdk_path,
             direct_manager=direct_manager if enable_direct_exec else None,

@@ -5,7 +5,7 @@ description: Submit authorized simulations from managed working trees or standal
 
 ## 受管电路库优先
 
-1. 在 `chipdock_workbench` 调用 `read_state`、`workspace_status`，按目标 TB 的 `library_id`、`cell_id`、`view_id` 执行 `read_design`。工作树允许未提交改动。等待应用写盘，指出尚未应用的输入。检查直接 include、完整依赖、仿真配置、模型声明与主机验证状态。缺失绑定时停止，保留原始诊断。
+1. 在 `chipdock_workbench` 调用 `read_state`、`workspace_info`，按目标 TB 的 `library_id`、`cell_id`、`view_id` 执行 `read_design`。工作树允许未提交改动。等待应用写盘，指出尚未应用的输入。检查直接 include、完整依赖、仿真配置、模型声明与主机验证状态。缺失绑定时停止，保留原始诊断。
 2. 用 instance_path 定位规范文件，优先用原生工具编辑工作树。回读后检查 impact。
 3. 单次 prepare 或 submit 用目标 TB 最新 workspace_ref，核对 design_sha256，省略网表、支持文件和临时编辑。只有仿真冻结时才重定位引用。
 4. PVT/MC 的 `batch_prepare` 显式传目标根的 `workspace_ref`，省略模板与依赖覆盖。先确认授权与预算。冻结后用原 `run_id` 或 `batch_id` 跟踪，工作树后续改动不改变运行输入。关联 CI 按 `spiceowl-circuit-vcs-ci` 核对完整证据。`base_commit` 仅标识基线。

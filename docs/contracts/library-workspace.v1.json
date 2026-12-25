@@ -52,6 +52,7 @@
     "commit",
     "run"
   ],
+  "index_read_operations": ["check_library", "impact"],
   "default": "working",
   "workspace_ref": [
     "workspace_id",

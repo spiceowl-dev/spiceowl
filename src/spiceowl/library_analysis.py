@@ -180,12 +180,14 @@ def agent_operation(library, op, params, bound=None, *, local=True):
         result = w.read("restore_preview", args)
     elif op in ("read_design", "impact", "check_library"):
         result = w.read(op, args)
-        if op == "read_design":
-            result = {**result, "owners": {p: list(owner) if owner else None
-                                           for p, owner in result["owners"].items()}}
     else:
         require(op in ("run_tb_ci", "restore_checkpoint", "apply_changes"), "Unsupported operation")
         if op == "run_tb_ci" and bound:
             args = {**bound, **args}
-        return w.execute(op, args, key)
+        result = w.execute(op, args, key)
+    if isinstance(result.get("owners"), dict):
+        result = {**result, "owners": {p: list(owner) if owner else None
+                                       for p, owner in result["owners"].items()}}
+    if op in ("run_tb_ci", "restore_checkpoint", "apply_changes"):
+        return result
     return bounded_read(result, page, op, args)

@@ -324,7 +324,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                                 waveform_stage_store=None,
                                 vcs_store=None,
                                 on_run_launched=None,
-                                ui_base_url_box=None, browser_opener=None):
+                                ui_base_url_box=None, browser_opener=None, local_workspace_access=True):
     from spiceowl.read_api import open_read_views
     from spiceowl.waveform_stage import WaveformStageStore
     from spiceowl.circuit_vcs import CircuitVcsStore, normalize_vcs_key
@@ -523,26 +523,12 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
         params = args.get('arguments') if isinstance(args.get('arguments'), dict) else {}
         library=getattr(controller,'local_library',None)
         bound=source_box.get('workspace_ref')
-        if op in ['workspace_status', 'read_design', 'apply_changes', 'impact', 'diff', 'commit_preview', 'commit', 'restore_preview', 'restore', 'create_branch', 'switch_branch', 'history', 'rename_cell', 'restore_checkpoint'] or ((bound or params.get('workspace_id')) and op in ('submit_pr','run_tb_ci')):
-            from spiceowl.local_library_templates import READ_OPERATIONS
-            from uuid import uuid4
+        if op in ['workspace_info', 'read_design', 'check_library', 'apply_changes', 'impact', 'review', 'restore_design', 'restore_checkpoint'] or (
+                op == 'run_tb_ci' and (bound or params.get('workspace_id'))):
+            from spiceowl.library_analysis import agent_operation
             if not library:
-                raise DomainError('No local library connector','invalid_state')
-            arguments=dict(params)
-            key=arguments.pop('idempotency_key',uuid4().hex)
-            page = arguments.pop("page", None) if op == "read_design" else None
-            if op in READ_OPERATIONS:
-                result = library.read(op, arguments)
-            else:
-                if op in ('run_tb_ci', 'submit_pr') and bound:
-                    arguments = {**bound, **arguments}
-                result = library.execute(op, arguments, key)
-            if isinstance(result, dict) and isinstance(result.get("owners"), dict):
-                result = {**result, "owners": {p: list(owner) if owner else None
-                                               for p, owner in result["owners"].items()}}
-            if op == "read_design":
-                return bounded_read(result, page, op, arguments)
-            return result
+                raise DomainError('No local library connector', 'invalid_state')
+            return agent_operation(library, op, params, bound, local=local_workspace_access)
         builtin_projects = [
             {'project': '5t-ota', 'library_id': 'basics', 'cell_id': 'five-t-ota', 'label': '5T-OTA · 五管跨导运放'},
             {'project': '1g-adc', 'library_id': 'pipetisar-real', 'cell_id': 'TB_PIPE_RS9_N06', 'label': '1G 12-bit Pipeline-SAR ADC'},
@@ -979,7 +965,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
         if op == 'log_milestone':
             allowed = {
                 'version', 'title', 'status', 'reason_unmet', 'circuit_changes',
-                'metrics', 'run_id', 'steps', 'submit_pr', 'labels',
+                'metrics', 'run_id', 'steps',
             }
             unknown = set(params) - allowed
             if unknown:
@@ -1032,108 +1018,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 'revision': revision,
                 **action_payload,
             }
-            if params.get('submit_pr') is True:
-                lib_key, cell_key, lib_label, cell_label, cached = _resolve_vcs_identity(params)
-                active_text = str(cached.get('text') or '')
-                if active_text.strip():
-                    raw_labels = [str(x).strip() for x in (params.get('labels') or []) if str(x).strip()]
-                    if status_val:
-                        raw_labels.append(status_val)
-                    if bound:
-                        raise DomainError('Use explicit managed review after commit.','invalid_state')
-                    pr_out = circuit_vcs.submit_pr(
-                        lib_key,
-                        cell_key,
-                        title=title,
-                        version=version,
-                        labels=raw_labels,
-                        reason_unmet=reason_unmet,
-                        circuit_changes=circuit_changes,
-                        metrics=metrics_out,
-                        run_id=run_id_val,
-                        file_name=str(cached.get('file_name') or f'{cell_key}.scs'),
-                        netlist_text=active_text,
-                        support_files=cached.get('support_files') or {},
-                        actor='ai',
-                        status='open',
-                        lib_label=lib_label,
-                        cell_label=cell_label,
-                        rnl_applied=cached.get('rnl_applied'),
-                    )
-                    if callable(ui_patch_sink):
-                        ui_patch_sink('chipdock_action', {
-                            'operation': 'vcs_updated',
-                            'lib_key': lib_key,
-                            'cell_key': cell_key,
-                            'pr_number': pr_out['pull_request']['pr_number'],
-                            'version': pr_out['pull_request']['version'],
-                            'title': title,
-                        })
-                    out_res['pull_request'] = pr_out['pull_request']
             return out_res
-
-        if op == 'submit_pr':
-            allowed = {
-                'title', 'version', 'labels', 'reason_unmet', 'circuit_changes', 'body',
-                'metrics', 'run_id', 'status', 'netlist_text', 'file_name', 'support_files',
-                'library_id', 'library_name', 'lib_name', 'lib_key', 'project_name',
-                'cell_id', 'cell_name', 'cell_key', 'rnl_applied',
-            }
-            unknown = set(params) - allowed
-            if unknown:
-                raise DomainError(f'Unsupported submit_pr arguments: {", ".join(sorted(unknown))}.', 'invalid_tool_arguments')
-            lib_key, cell_key, lib_label, cell_label, cached = _resolve_vcs_identity(params)
-            pr_title = str(params.get('title') or '').strip()[:180]
-            if not pr_title:
-                raise DomainError('submit_pr requires a non-empty title (reuse the major milestone title).', 'invalid_tool_arguments')
-            pr_text = params.get('netlist_text') if isinstance(params.get('netlist_text'), str) and params['netlist_text'].strip() else str(cached.get('text') or '')
-            if not pr_text.strip():
-                raise DomainError('submit_pr requires netlist_text or an active schematic/netlist synced to the workspace.', 'invalid_tool_arguments')
-            pr_file = str(params.get('file_name') or cached.get('file_name') or f'{cell_key}.scs').strip()
-            pr_support = dict(params['support_files']) if isinstance(params.get('support_files'), dict) else (
-                dict(cached.get('support_files') or {}) if pr_text == cached.get('text') else {})
-            raw_labels = params.get('labels')
-            labels_list = [str(x).strip() for x in raw_labels if str(x).strip()][:8] if isinstance(raw_labels, list) else []
-            pr_metrics = params.get('metrics') if isinstance(params.get('metrics'), dict) else {}
-            pr_out = circuit_vcs.submit_pr(
-                lib_key,
-                cell_key,
-                title=pr_title,
-                version=str(params.get('version') or '').strip(),
-                labels=labels_list,
-                reason_unmet=str(params.get('reason_unmet') or '').strip(),
-                circuit_changes=str(params.get('circuit_changes') or '').strip(),
-                body=str(params.get('body') or '').strip(),
-                metrics=pr_metrics,
-                run_id=str(params.get('run_id') or '').strip() or None,
-                file_name=pr_file,
-                netlist_text=pr_text,
-                support_files=pr_support,
-                actor='ai',
-                status=str(params.get('status') or 'open').strip().lower(),
-                lib_label=lib_label,
-                cell_label=cell_label,
-                rnl_applied=params.get('rnl_applied') if 'rnl_applied' in params else cached.get('rnl_applied'),
-            )
-            revision = ui_patch_sink('chipdock_action', {
-                'operation': 'vcs_updated',
-                'lib_key': lib_key,
-                'cell_key': cell_key,
-                'pr_number': pr_out['pull_request']['pr_number'],
-                'version': pr_out['pull_request']['version'],
-                'title': pr_title,
-            }) if callable(ui_patch_sink) else None
-            return {
-                'applied': True,
-                'synced_to_ui': revision is not None,
-                'revision': revision,
-                'operation': 'submit_pr',
-                'lib_key': lib_key,
-                'cell_key': cell_key,
-                'pull_request': pr_out['pull_request'],
-                'version_revision': pr_out['revision'],
-                'ci_run': pr_out['ci_run'],
-            }
 
         if op == 'run_tb_ci':
             allowed = {

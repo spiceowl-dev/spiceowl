@@ -8,7 +8,7 @@ from .domain.common import DomainError
 from .local_library_deps import inventory, resolve_design
 from .local_library_templates import identifier, require
 from .rnl_design import scan
-from .workspace_tree import CAT, WorkspaceSnapshot, conflict
+from .workspace_tree import CAT, WorkspaceSnapshot, conflict, git_files
 
 INVALID = (DomainError, ValueError, KeyError, TypeError, AttributeError, IndexError)
 
@@ -145,6 +145,12 @@ def inspect_tree(s, args, *, candidate=False):
                     issue("UNREGISTERED_FILE", p, "Missing manifest registration for " + p)
     except INVALID as exc:
         issue("INVALID_MANIFEST", CAT, exc)
+        for p, data in files.items():
+            if p == CAT or p.endswith("/library.json"):
+                try:
+                    json.loads(data)
+                except (UnicodeError, ValueError) as cause:
+                    issue("INVALID_JSON", p, cause, line=getattr(cause, "lineno", None))
     return registered, diagnostics, checked, models
 
 
@@ -160,6 +166,10 @@ def validate(s, files):
 def check_library(w, args):
     s = WorkspaceSnapshot(w, args)
     s.check(args)
+    if s.mode == "commit":
+        parent = w._git("rev-parse", "--verify", s.head + "^", check=False)
+        if not parent.returncode:
+            s.base = git_files(w, parent.stdout.decode().strip())
     _, rows, checked, models = inspect_tree(s, args)
     s.verify()
     errors = sum(r["severity"] == "error" for r in rows)
