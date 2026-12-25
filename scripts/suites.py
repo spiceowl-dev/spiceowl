@@ -10,7 +10,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 GROUPS = {
     "guidance": "agent_rnl workbench_tools".split(),
-    "library": "circuit_vcs local_library working_design library_import library_handoff oa_names virtuoso_export".split(),
+    "library": "circuit_vcs local_library working_design library_import library_handoff oa_names oa_symbols virtuoso_export".split(),
     "agent": "acp_bridge agent_channel agent_e2e_eval ai codex_bridge codex_discovery codex_history codex_http native_agent native_questions runtime_feedback standalone_agent zcode_desktop_index".split(),
     "contracts": "embed_circuitgit ic_cli ic_execution_target ic_library_context ic_workbench live_client live_http mcp mcp_connector read_api read_cli readonly simulation_authority simulation_contracts simulation_tools".split(),
     "platform": "cli_help cross_platform connector".split(),

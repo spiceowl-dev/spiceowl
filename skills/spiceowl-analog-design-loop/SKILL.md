@@ -5,6 +5,8 @@ description: Iterate analog IC designs on referenced library Cells, verify froze
 
 # 模拟电路设计与验证
 
+受管 PDK / 标准单元先按 chipdock-rnl-design 的流程，用 find_symbol、inspect_symbol 核实指定 OA 库的身份、端序与几何，register_model_symbols 显式登记。首次布局前逐个 .scs 入口 sync_pdk_symbols，检查回执并回读源文件，按 bounding_box、引脚 xy 和朝向走线。不要推测映射或覆盖现有布局。
+
 先区分受管工作树、独立工程和历史运行。确认用户授权的修改范围、仿真预算和目标，按需加载对应技能。
 
 ## 阶段一：环境与 PDK 1 步摸底（目标 ≤ 30 秒，≤ 2 次调用）

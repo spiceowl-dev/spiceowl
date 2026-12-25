@@ -5,6 +5,8 @@ description: Reuse private PDK discovery profiles, distinguishing versioned mode
 
 # SpiceOwl 本地 PDK 画像卡缓存 SOP（PDK Profile Cache）
 
+受管 PDK / 标准单元先按 chipdock-rnl-design 的流程，用 find_symbol、inspect_symbol 核实指定 OA 库的身份、端序与几何，register_model_symbols 显式登记。首次布局前逐个 .scs 入口 sync_pdk_symbols，检查回执并回读源文件，按 bounding_box、引脚 xy 和朝向走线。不要推测映射或覆盖现有布局。
+
 在多轮或跨电路的模拟 IC 设计任务中，重复通过 SSH `find` / `ls` / `grep` 翻找同一台服务器上的 PDK 模型库、Corner 名称与 MOS 尺寸 bin 边界，往往会消耗 40～60 秒甚至触发报错。本技能定义一套**零提交、纯本机状态目录**的 PDK 画像卡复用流程。
 
 受管库的 `library.json` 可版本化 `model_bindings` 逻辑声明，按实际 master 核对类型、库、section、端口数及指纹。检查 `read_design` 的 `model_status` 和目标主机私有绑定回执。画像卡用于查找候选。声明未验证、缺失或歧义时不得声称已绑定或自行改用理想器件。主机路径、受许可文件和私有回执只留本机私密环境。

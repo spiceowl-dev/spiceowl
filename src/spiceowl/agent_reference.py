@@ -13,6 +13,9 @@ LIBRARY_GUIDANCE = (
     "Applied managed edits write disk. Check impact. Git commit, publication and simulation each need authorization. "
     "For Git use commit_preview then commit. For recovery use restore_preview then restore. "
     "Standalone snapshots stay separate. Only matching frozen runs count for managed CI. "
+    "Before placement and routing use find_symbol in the selected OA library, inspect_symbol to check "
+    "identity, Spectre terminal order, bounding_box and local pin xy, register_model_symbols with explicit "
+    "sources, then sync_pdk_symbols on each entry separately. Re-read disk before layout. Never infer bindings. "
     "Verify actual instance masters and host bindings before claiming PDK use."
 )
 
@@ -98,6 +101,10 @@ HELP = {
     "set_dc_annotation": "enabled: bool or preset: off|nodes|compact|full, [run_id]",
     "focus_panel": "panel: " + PANELS + "|library_manager|import_local|import_ssh, [spiceowl_page]",
     "manage_panels": "Choose at least one: open[], close[], focus, maximize, restore:true, reset_layout:true, preset: chat_only|schematic|simulate|analyze|waveforms|full. Panels: " + PANELS,
+    "find_symbol": "host_id, cds_lib (absolute remote path to cds.lib), library (OA name), query, [view=symbol] → up to 100 openable Cell names by substring. Narrow query if truncated.",
+    "inspect_symbol": "host_id, cds_lib, library, cell, [view=symbol] → OA identity, CDF component/model hints, Spectre terminal_order, terminals with xy and bounding_box in local RNL coordinates. Empty order needs explicit verified names.",
+    "register_model_symbols": BASE + ", library_id, model_bindings: {model: {symbol: {library, cell, [view, terminal_order]}}}. New entries also require kind=pdk|standard_cell, library and port_count at model level, [section, fingerprint]. Refresh baseline afterwards.",
+    "sync_pdk_symbols": REF + ", host_id, cds_lib → batch explicit OA symbols for this .scs entry only before placement/wiring. Check status updated|unchanged|blocked and errors. No recursive edits. Refresh design after writes.",
     "workspace_status": "{} or [paths[]] → workspace_id, branch, base_commit, workspace_revision, changes, pending_registration, dependents, testbenches, reviews and ci_runs. No automatic validation run.",
     "read_design": ROOT + ", [" + MODE + "] → root, sources, manifest, model_status and canonical design_sha256. For json_fragment repeat with page=next_page (limit up to 16384), join text before parsing. No HEAD fallback. Declarations alone do not verify host bindings.",
     "apply_changes": REF + ", changes: {canonical_path: full new text}, hashes: {canonical_path: old sha256} including newly referenced dependencies. [file_edit:true for registered config/raw files, allow_invalid:true only for an explicit incomplete draft]. Re-read disk and resolve issues before commit or run.",

@@ -12,6 +12,8 @@ description: Use chipdock_workbench to inspect managed roots, edit referenced Ce
 
 # 工作台操作
 
+受管 PDK / 标准单元先按 chipdock-rnl-design 的流程，用 find_symbol、inspect_symbol 核实指定 OA 库的身份、端序与几何，register_model_symbols 显式登记。首次布局前逐个 .scs 入口 sync_pdk_symbols，检查回执并回读源文件，按 bounding_box、引脚 xy 和朝向走线。不要推测映射或覆盖现有布局。
+
 使用 `chipdock_workbench`，始终传入 `operation` 和 `arguments`。缺少参数信息时用 `{"operation":"help","arguments":{"name":"load_rnl"}}`。工作台名称也可能显示为 ChipDock。
 
 |目的|操作与 arguments 示例|

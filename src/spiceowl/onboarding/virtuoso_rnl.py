@@ -39,7 +39,7 @@ _CANONICAL_PIN_RANK = {
 
 # Pure read-only Cadence SKILL script (IC6 / ICADVM / IC23 compatible).
 # Placeholders: __LIB__, __CELL__, __VIEW__, __OUT_JSON__
-REMOTE_OA_DUMP_SKILL = r"""
+OA_SYMBOL_PROCEDURES = r"""
 procedure(soJsonEsc(s)
   let((out i ch len)
     if(!stringp(s) then
@@ -104,6 +104,22 @@ procedure(soPtsJson(pts)
   )
 )
 
+procedure(soModelIdentity(lib cell)
+  let((cdf spec model component)
+    errset(
+      progn(
+        cdf = cdfGetBaseCellCDF(ddGetObj(lib cell))
+        when(cdf && cdf->simInfo
+          spec = cdf->simInfo->spectre
+          when(spec component = spec->componentName)
+        )
+        when(cdf && cdf->model model = cdf->model->defValue)
+      ) nil)
+    strcat("{\"component\":" soJsonStr(if(stringp(component) component ""))
+           ",\"model\":" soJsonStr(if(stringp(model) model "")) "}")
+  )
+)
+
 procedure(soGetTermOrder(lib cell)
   let((dd cdf simInfo spec to parts first item)
     to = nil
@@ -119,10 +135,10 @@ procedure(soGetTermOrder(lib cell)
               when(spec && listp(spec->termOrder)
                 to = spec->termOrder
               )
-              when(!to && simInfo->hspiceD && listp(simInfo->hspiceD->termOrder)
+              when(!soSpectreOnly && !to && simInfo->hspiceD && listp(simInfo->hspiceD->termOrder)
                 to = simInfo->hspiceD->termOrder
               )
-              when(!to && simInfo->auCdl && listp(simInfo->auCdl->termOrder)
+              when(!soSpectreOnly && !to && simInfo->auCdl && listp(simInfo->auCdl->termOrder)
                 to = simInfo->auCdl->termOrder
               )
             )
@@ -154,6 +170,7 @@ procedure(soDumpSymbolJson(sym lib cell view)
       ",\"view\":" soJsonStr(view)
       ",\"dbu\":" soNum(if(sym~>DBUPerUU sym~>DBUPerUU 160.0))
       ",\"bBox\":" soBoxJson(sym~>bBox)
+      ",\"cdf\":" soModelIdentity(lib cell)
       ",\"termOrder\":" soGetTermOrder(lib cell)
       ",\"terms\":["
     )
@@ -211,6 +228,10 @@ procedure(soDumpSymbolJson(sym lib cell view)
   )
 )
 
+"""
+
+REMOTE_OA_DUMP_SKILL = OA_SYMBOL_PROCEDURES + r"""
+soSpectreOnly = nil
 let((visitedCells visitedSyms queue cellJsons symJsons maxCells
      topLib topCell topView item lib cell view key cv
      cjson first inst ilib icell iview mkey master nlAct
@@ -581,6 +602,7 @@ def _build_symbol_definition(
     terminal_binding: dict[str, int | str | list[int | str]],
     is_block_symbol: bool = False,
     emit_labels: bool = True,
+    require_geometry: bool = False,
 ) -> tuple[str, dict[int | str, tuple[float, float]]]:
     """Build an RNL @DEFINE-SYMBOL block from OA symbol data and return pin local coords."""
     dbu = float(sym_data.get("dbu") or 160.0)
@@ -715,6 +737,8 @@ def _build_symbol_definition(
 
     # Ensure there is at least a subtle outline if symbol had no drawable geometry
     if not any(s.lstrip().startswith(("@LINE", "@RECTANGLE", "@CIRCLE", "@ARC")) for s in stmts):
+        if require_geometry:
+            raise ValueError("No drawable OA geometry")
         stmts.insert(0, f"    @RECTANGLE {{{_fmt_pt(min_x, min_y)} {_fmt_pt(max_x, max_y)}}}")
 
     if emit_labels:

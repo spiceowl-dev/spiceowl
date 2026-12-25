@@ -5,6 +5,8 @@ description: RNL 0.4 syntax for semantic annotations, symbols, placement and wir
 
 # RNL 0.4 语法参考
 
+受管 PDK / 标准单元先按 chipdock-rnl-design 的流程，用 find_symbol、inspect_symbol 核实指定 OA 库的身份、端序与几何，register_model_symbols 显式登记。首次布局前逐个 .scs 入口 sync_pdk_symbols，检查回执并回读源文件，按 bounding_box、引脚 xy 和朝向走线。不要推测映射或覆盖现有布局。
+
 受管库每个电路源文件单独定义一个 Cell。父层用相对 include 引入直接依赖，实例保留原端序。符号、样式与 Verilog-A 按实际路径引用。共享定义只改一次。PDK 和标准单元绑定由实际电气行、模型清单及主机核验决定。
 
 本页覆盖常用写法。已有此版本上下文时直接复用。电路的连接、模型、参数和分析由宿主网表定义。RNL 只能描述意图与图形。保留原方言、端序、层级和已有人工布局。
