@@ -9,6 +9,7 @@ LIBRARY_GUIDANCE = (
     "Check read_state.active_circuit.workspace_ref. For managed libraries use workspace_status and "
     "read_design on the target root. Disk includes uncommitted additions, changes and deletions. "
     "Keep one Cell per source and relative includes for direct children. Edit the shared definition once. "
+    "Use read_source view=electrical for compact read-only text with headers, notes and intent, omitting RNL geometry. "
     "Prefer native file tools on the selected working tree. For registered files without native access "
     "use read_source canonical hashes and apply_changes. Edit manifests and configs as text. "
     "Applied managed edits write disk. Check impact. Git commit, publication and simulation each need authorization. "
@@ -60,11 +61,14 @@ MODE = "source_mode=working (disk default) or read-only commit + commit (full SH
 REF = BASE + ", " + ROOT + ", design_sha256 from working read_design (all fields flat in arguments)"
 SELECT = "[file: exact path | cell: definition | instance_path: X1.X2]"
 SOURCE = (
-    "Active: " + SELECT + ", [view: raw|summary|manifest|maestro], [offset: character index=0], "
+    "Active: " + SELECT + ", [view: raw|electrical|summary|manifest|maestro], [offset: character index=0], "
     "[limit: 1..16384], [find: literal], [sha256, design_sha256] → text, next_offset, workspace_ref. "
     "Pin both hashes across pages. Raw returns the canonical file hash for managed designs. "
     "Library: " + ROOT + ", " + SELECT + ", [" + MODE + "] → canonical file, text, sha256 and "
-    "design_sha256 for apply_changes. Library reads do not switch the canvas."
+    "design_sha256 for apply_changes. Library reads do not switch the canvas. "
+    "Both modes accept view=electrical with find and pagination. Retains headers, developer notes and semantic "
+    "RNL without symbol drawings, placement or wiring. Offsets and sha256 refer to filtered text, "
+    "source_sha256 to original. Never write the filtered text back."
 )
 SUBMIT = (
     "host_id or host_ids[], [run_key, simulator, backend, cpus, memory_gib, wall_seconds, output_format, "

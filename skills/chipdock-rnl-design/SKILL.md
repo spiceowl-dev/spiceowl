@@ -13,6 +13,7 @@ description: Design and verify referenced RNL Cells in AInalog from electrical d
 
 - 直接创建工作树文件并在 library.json 中登记。迭代电气设计时可暂缓布局，用 @AS 和 @TEXT 标明意图，保留已有人工布局。
 - 只在第一次需要核实写法且当前上下文没有参考时调用 `spiceowl_direct_read(operation="skill", arguments={"name":"rnl-syntax"})`。同一会话复用，不随每次编辑、仿真或交付重读。
+- 迭代时用 read_source 加 {"view":"electrical"} 只读当前文件，保留文件头、开发笔记、功能和匹配标注，省略图形、布局和走线。支持实例路径和库根定位。find、offset、sha256 对应过滤文本，source_sha256 对应原文。切勿将过滤结果写回，修改前读取原文。
 - 用 read_source 的 instance_path 定位定义，优先用原生工具编辑规范源文件。每个文件独立定义一个 Cell，父级保留相对 include。
 - **交付电路前**，在最终电气版本上补全每层符号、坐标、朝向及走线。保存工作树并等待画布刷新，检查 `check_delivery`、实际导出文件和画布。要求版本匹配、无编译错误、无遗漏实例、走线完整，检查镜像对称、标签遮挡及端序。保留电气行。没有画布或验证不全时如实标注，不能把自动预览或纯网表当作已验收的电路图。
 - **统一符号风格铁律（默认 5T-OTA 外观）**：手写模拟原理图必须使用默认 5T-OTA 参考图那套自定义符号——NMOS 用 `%nmos_r` / `%nmos_l`，PMOS 用 `%pmos_r` / `%pmos_l`，电流源/电容/电源用 `%isrc` / `%cap` / `%vsrc_rail`。做法：把**附录 A** 的 `@DEFINE_SYMBOL` 定义原样放进 `// @RNL { ... }` 块开头，再对每个器件写 `@SET-SYMBOL %nmos_r` 等绑定。**不要用 RNL 标准库的 `$NMOS_4TERM` / `$PMOS_4TERM` / `$NMOS` / `$PMOS` 画手写模拟电路**，只有用户明确要求标准库符号或导入大型外部纯网表时才使用标准库符号。

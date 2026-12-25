@@ -55,7 +55,7 @@ class AgentRnlTests(unittest.TestCase):
             for term in ('workspace_status', 'workspace_ref', 'read_design', 'apply_changes', 'impact'):
                 self.assertIn(term, guide)
         requirements = {
-            'read_source': ['library_id', 'canonical', 'raw', 'instance_path'],
+            'read_source': ['library_id', 'canonical', 'raw', 'instance_path', 'electrical', 'source_sha256'],
             'read_design': ['working', 'commit', 'run_id', 'design_sha256'],
             'apply_changes': ['workspace_revision', 'design_sha256', 'changes', 'hashes', 'file_edit'],
             'commit_preview': ['paths', 'versions', 'preview_id'],
@@ -121,6 +121,46 @@ class AgentRnlTests(unittest.TestCase):
                 self.op(op)
             with self.assertRaises(DomainError):
                 self.op('help', name=op)
+
+    def test_electrical_read_keeps_notes_and_intent_in_mixed_geometry(self):
+        header = '// Comparator\n// @RNL(type="header") { @VERSION("0.4"); @USE-PACKAGE(name="std") }\n'
+        notes = '// 开发笔记 @WIRE { keep; }  \nR1 (in out) resistor r=1k // trim\n'
+        layout = """// @RNL {
+// %s = @DEFINE-SYMBOL(box=[-1,-1,1,1]) {
+//   (0,1) @PIN(terminal=1); ? @TEXT("${name}") => @PLACE(1,0)
+// };
+// #R1 @SET-SYMBOL %s; #R1 @PLACE(1,2) => @ORIENT("MX");
+// %j = (1,2); %w = &out @WIRE {#R1:2 %j}; %w @TEXT("out") => @PLACE(1,2);
+// #R1 @TEXT("bias; } @WIRE", key="role", dy=3) => @PLACE(1,3);
+// {#R1 #R2} @AS $MATCHED
+// }
+"""
+        raw = header + notes + layout + '// next iteration\n'
+        self.active.update(netlist_text=raw)
+        page = self.op('read_source', view='electrical', limit=15)
+        rest = self.op('read_source', view='electrical', offset=page['next_offset'],
+                       sha256=page['sha256'], design_sha256=page['design_sha256'])
+        text = page['text'] + rest['text']
+        self.assertEqual(text, header + notes +
+                         '// @RNL { #R1 @TEXT("bias; } @WIRE", key="role"); {#R1 #R2} @AS $MATCHED }\n'
+                         '// next iteration\n')
+        self.assertEqual(page['sha256'], sha(text))
+        self.assertEqual(page['source_sha256'], sha(raw))
+        self.assertEqual(self.op('read_source')['text'], raw)
+        self.assertEqual(self.op('read_state')['active_circuit']['netlist_preview'], text.strip())
+        self.assertTrue(self.op('read_source', view='electrical', find='bias')['text'].startswith('bias'))
+        self.active['netlist_text'] = raw.replace('MX', 'MY')
+        with self.assertRaises(DomainError):
+            self.op('read_source', view='electrical', design_sha256=page['design_sha256'])
+
+    def test_spice_electrical_preserves_line_endings_and_incomplete_drafts(self):
+        from spiceowl.rnl_electrical import electrical_text
+        before = '* Example\r\n* @RNL(type="header") { @VERSION("0.3") }\r\n* @PLACE is a note\r\n'
+        after = 'R1 a b 1k\r\n* @RNL { #R1 @PLACE(1,2)\r\n.end'
+        self.assertEqual(electrical_text(before + '* @RNL { #R1 @PLACE(0,0) }\r\n' + after), before + after)
+        package = '@RNL { %s = @DEFINE-SYMBOL { @LINE {(0,0) (1,1)} } }\n'
+        self.assertEqual(electrical_text(package, package=True), '')
+        self.assertEqual(electrical_text(package), package)
 
     def test_source_roundtrip_dependencies(self):
         self.active.update(netlist_text=DRAFT, support_files={'dev.va':'module dev; endmodule'})

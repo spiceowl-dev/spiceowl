@@ -6,6 +6,7 @@ description: Use chipdock_workbench to inspect managed roots, edit referenced Ce
 ## 受管工作树
 
 - `read_state` 核对 `active_circuit.workspace_ref`，`workspace_status` 查分支与变更。按 `library_id`、`cell_id`、`view_id` 调用 `read_design` 读取完整磁盘草稿。读取不会切换画布。画布未绑定目标时，用规范库入口打开并重新核对，或直接执行库操作。
+- 迭代时用 read_source 加 {"view":"electrical"} 只读当前文件，保留文件头、开发笔记、功能和匹配标注，省略图形、布局和走线。支持实例路径和库根定位。find、offset、sha256 对应过滤文本，source_sha256 对应原文。切勿将过滤结果写回，修改前读取原文。
 - 用 read_source 的 view=summary 和 instance_path 定位共享定义。省略 view 读取工作树原文。
 - 优先用原生工具编辑磁盘文件。无法直接访问工作树时，对已登记文件使用 apply_changes 和规范库哈希。
 - 每次应用保存到磁盘。提交、评审、CI 和恢复见 `spiceowl-circuit-vcs-ci`。仅获授权后执行。

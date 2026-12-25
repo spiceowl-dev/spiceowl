@@ -5,6 +5,7 @@ import re
 
 from spiceowl.domain.common import DomainError
 from spiceowl.rnl_design import Design, design_sha
+from spiceowl.rnl_electrical import electrical_text
 
 
 def active_design(active, strict=False):
@@ -42,7 +43,7 @@ def read_source(active, params):
              'Expected file, view, offset, limit, find or sha256.')
     view = params.get('view', 'raw')
     file = params.get('file', active['file_name'])
-    _require(view in ('raw', 'manifest', 'maestro', 'summary') and isinstance(file, str), 'Invalid view or file.')
+    _require(view in ('raw', 'electrical', 'manifest', 'maestro', 'summary') and isinstance(file, str), 'Invalid view or file.')
     support = active.get('support_files') or {}
     design = active_design(active)
     if 'design_sha256' in params and params['design_sha256'] != design.digest:
@@ -61,6 +62,15 @@ def read_source(active, params):
     else:
         text = active['text'] if file == design.entry else support.get(file)
         _require(isinstance(text, str), 'Unknown text file. Read view=manifest for exact file names.')
+    return source_page(text, params, file, design.digest, active.get('workspace_ref'))
+
+
+def source_page(text, params, file, design_digest, workspace_ref=None):
+    view = params.get('view', 'raw')
+    meta = {}
+    if view == 'electrical':
+        meta['source_sha256'] = sha(text)
+        text = electrical_text(text, package=file.lower().endswith('.rnl'))
     digest = sha(text)
     if 'sha256' in params and digest != params['sha256']:
         raise DomainError('Source changed. Read again from offset 0.', 'source_changed')
@@ -74,7 +84,8 @@ def read_source(active, params):
         offset = text.find(query, offset)
         _require(offset >= 0, 'Text not found in the selected source.')
     end = min(len(text), offset + limit)
-    return {'workspace_ref':active.get('workspace_ref'),'view': view, 'design_sha256': design.digest, 'file': file if view == 'raw' else None, 'sha256': digest,
+    return {**meta, 'workspace_ref': workspace_ref, 'view': view, 'design_sha256': design_digest,
+            'file': file if view in ('raw', 'electrical') else None, 'sha256': digest,
             'offset': offset, 'total_chars': len(text), 'text': text[offset:end],
             'next_offset': end if end < len(text) else None, 'truncated': end < len(text)}
 

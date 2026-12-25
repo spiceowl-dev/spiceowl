@@ -264,6 +264,12 @@ class WorkingDesign(unittest.TestCase):
         self.assertEqual(src["design_sha256"], canonical["design_sha256"])
         self.assertEqual(call("read_source")["text"], d["sources"][self.p])
         self.assertEqual(state["source_path"], self.p)
+        for root in ({}, d["root"]):
+            page = call("read_source", **root, view="electrical", instance_path="I0", find="resistor", limit=8)
+            self.assertEqual(page["file"], self.c)
+            self.assertEqual(page["source_sha256"], src["sha256"])
+            self.assertEqual(page["text"], "resistor")
+            self.assertEqual(page["design_sha256"], state["design_sha256"])
         from spiceowl.domain.common import DomainError
         with self.assertRaises(DomainError):
             dispatcher.dispatch("spiceowl_ui_configure", {"netlist_text": "unwanted"})

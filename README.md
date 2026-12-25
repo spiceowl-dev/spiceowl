@@ -112,6 +112,8 @@ A valid result that misses a design target is a valuable engineering result wort
 
 Keep each reusable Cell in its own file. Use relative `include` or `.include` lines in the parent and place instances there. The root remains the simulation entry when you descend into a child. Editing a shared definition affects all its instances. A repeated pure definition is loaded once in the temporary render and simulation inputs. The source files retain their direct references.
 
+For a compact read-only view, call `chipdock_workbench(operation="read_source", arguments={"view":"electrical"})`. It keeps headers, developer comments and semantic annotations while omitting RNL graphics. Add `instance_path` to select a child. Search offsets and `sha256` refer to the filtered view. Use `source_sha256` to identify the original and edit only the raw file.
+
 Use native file tools to edit managed sources. Locate children with read_source and instance_path. Use apply_changes with canonical hashes for registered files if native access is unavailable. Submit the workspace_ref for simulation. Only execution inputs rebase includes.
 
 Existing libraries and historical runs are left intact. A managed file containing multiple Cell definitions must be separated before editing. Missing definitions, include cycles and conflicting definitions block preparation. Historical signals remain viewable when the design hash differs, with schematic probing disabled.

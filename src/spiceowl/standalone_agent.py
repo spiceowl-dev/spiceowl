@@ -96,23 +96,9 @@ def _resolve_library_host(controller, host_id=None):
 
 
 def _strip_rnl_preview(text, limit=12000):
-    # Keep semantic-only blocks visible while omitting bulky layout records.
-    lines, block = [], []
-    depth = 0
-    for line in str(text or '').splitlines():
-        if depth and not re.match(r'^\s*(?://|\*)', line):
-            depth, block = 0, []
-        if depth or re.match(r'^\s*(?://|\*)\s*@RNL\b', line):
-            block.append(line)
-            depth = max(0, depth + _count_rnl_braces(line))
-            if not depth:
-                record = '\n'.join(block)
-                if re.search(r'@(?:AS|TEXT)\b', record) and not _PLACE_OR_WIRE_RE.search(record):
-                    lines.extend(block)
-                block = []
-        else:
-            lines.append(line)
-    clean = '\n'.join(lines).strip()
+    from spiceowl.rnl_electrical import electrical_text
+
+    clean = electrical_text(str(text or '')).strip()
     return clean[:limit] + ('\n... (truncated)' if len(clean) > limit else '')
 
 
@@ -179,29 +165,7 @@ def _apply_netlist_edits(netlist_text: str, edits: list) -> str:
     return updated
 
 
-_PLACE_OR_WIRE_RE = re.compile(r'@PLACE\s*\(|@WIRE\b')
 _SHA256_HEX_RE = re.compile(r'^[a-f0-9]{64}$')
-def _count_rnl_braces(line: str) -> int:
-    delta = 0
-    in_str = False
-    i = 0
-    while i < len(line):
-        ch = line[i]
-        if in_str:
-            if ch == '\\':
-                i += 2
-                continue
-            if ch == '"':
-                in_str = False
-        else:
-            if ch == '"':
-                in_str = True
-            elif ch == '{':
-                delta += 1
-            elif ch == '}':
-                delta -= 1
-        i += 1
-    return delta
 
 
 def validate_chipdock_schematic_status(payload: object) -> dict:

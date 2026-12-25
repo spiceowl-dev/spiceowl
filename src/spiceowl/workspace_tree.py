@@ -335,9 +335,16 @@ def read(w, op, a):
             external=meta["model_bindings"],
         )
         p = graph.target(file=a.get("file"), cell=a.get("cell"), instance_path=a.get("instance_path"))
-        out = dict(
-            file=p, text=graph.sources[p], sha256=digest(s.files[p]), design_sha256=meta["design_sha256"]
-        )
+        require(a.get("view", "raw") in ("raw", "electrical"), "Expected raw or electrical view")
+        if a.get("view") == "electrical":
+            from .agent_source import source_page
+
+            conflict(a.get("design_sha256", graph.digest) == graph.digest, "Design changed")
+            out = source_page(graph.sources[p], a, p, graph.digest)
+        else:
+            out = dict(
+                file=p, text=graph.sources[p], sha256=digest(s.files[p]), design_sha256=meta["design_sha256"]
+            )
     elif op == "preview_unregistered":
         directory = relative_path(a.get("directory"))
         require(directory in pending(s, s.view.catalog()["libraries"]), "Not an unregistered cell")
