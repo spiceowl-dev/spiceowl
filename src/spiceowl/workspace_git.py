@@ -368,10 +368,25 @@ def restore(s, a):
                 "lib/" + lib + "/library.json", json.dumps(current[lib], ensure_ascii=False, indent=2) + "\n"
             )
     changes = sorted(s.changes())
+    proposed = WorkspaceSnapshot(s.w, files=s.files, base=s.initial)
+    scope = impact(proposed, changes)
+    conflicts = []
+    try:
+        validate(s, s.files)
+    except (ValueError, DomainError) as exc:
+        conflicts.append(str(exc))
+    others = [r for r in scope["dependents"] if (r["library_id"], r["cell_id"]) not in selected]
+    shared = []
+    for lib, name in sorted(selected):
+        own = [p for p in changes if p.startswith(f"lib/{lib}/{name}/")]
+        if own and any((r["library_id"], r["cell_id"]) not in selected
+                       for r in impact(proposed, own)["dependents"]):
+            shared.append(dict(library_id=lib, cell_id=name))
     return dict(
-        files=changes,
-        preview_id=digest([s.rev, a["target"], mode, changes, s.info()["workspace_revision"]]),
-        **impact(s, changes),
+        files=changes, shared_cells=shared, affected_designs=others, conflicts=conflicts,
+        dirty_files=[p for p in changes if s.initial.get(p) != s.base.get(p)],
+        preview_id=digest([s.w.workspace_id, s.rev, a["target"], lid, cid, a.get("view_id"), mode, changes, s.info()["workspace_revision"]]),
+        **scope,
     )
 
 
@@ -389,11 +404,12 @@ def git_read(s, op, a):
             return {"history": []}
         rows = s.w._git("log", "-100", "--format=%H%x09%at%x09%s", "--", "lib").stdout.decode().splitlines()
         return {"history": [dict(zip(("commit", "timestamp", "title"), r.split("\t", 2))) for r in rows]}
+    if op == "impact":
+        from .library_analysis import impact_query
+        return impact_query(s, a)
     paths = [relative_path(p) for p in a.get("paths", sorted(s.changes_from_base()))]
     if op == "diff":
         return {"files": changeset(s, paths)}
-    if op == "impact":
-        return impact(s, paths)
     from .workspace_tree import pending
 
     def records(prefix):
@@ -472,7 +488,12 @@ def git_write(s, op, a):
     if op == "restore_checkpoint":
         key = a.get("checkpoint", "")
         require(re.fullmatch("[0-9a-f]{32}", key), "Invalid checkpoint")
-        old, new = unpack(json.loads((w.journal / (key + ".json")).read_bytes()))
+        path = w.journal / (key + ".json")
+        require(path.is_file(), "Unknown checkpoint")
+        checkpoint = json.loads(path.read_bytes())
+        conflict(checkpoint["branch"] == s.branch and checkpoint["head"] == s.head,
+                 "Checkpoint belongs to a different branch or commit")
+        old, new = unpack(checkpoint)
         for p, v in old.items():
             conflict(s.files.get(p) == new[p], "Source changed: " + p)
             if v is None:

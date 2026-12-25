@@ -74,6 +74,42 @@ class WorkingDesign(unittest.TestCase):
         self.assertFalse(self.w.read("check_library")["valid"])
         self.assertTrue(self.w.read("check_library", {"source_mode": "commit", "commit": self.head})["valid"])
 
+    def test_domain_tools_keep_git_history_and_restore_drafts(self):
+        from spiceowl.library_analysis import agent_operation
+        from spiceowl.workspace_tree import reference
+
+        d = self.tree()
+        commit = self.commit(["lib/catalog.json", *d["untracked_files"]])
+        def call(op, **args):
+            return agent_operation(self.w, op, args, reference(d))
+
+        info = call("workspace_info")
+        self.assertEqual(info["active_design"]["entry"], self.p)
+        self.assertNotIn("changes", info)
+        self.assertIsNone(agent_operation(self.w, "workspace_info", {}, local=False)["workspace_root"])
+        report = call("impact", library_id="analog", cell_id="C", direction="both")
+        self.assertEqual(report["testbenches"][0]["cell_id"], "tb")
+        self.assertEqual(report["dependencies"][0]["entry"], self.c)
+        self.assertIn(["I0", "I1"], [r["instances"] for r in report["dependents"]])
+        review = call("review", action="create", base_commit=self.head, target_commit=commit, title="test")
+        self.assertEqual(call("review", action="list")["reviews"][0]["review_id"], review["review_id"])
+        record = call("review", action="get", review_id=review["review_id"])
+        self.assertEqual(record["target"], commit)
+        self.assertTrue(record["testbenches"])
+        args = dict(library_id="analog", cell_id="tb", scope="design", target_commit=commit)
+        stale = call("restore_design", **args)
+        draft = d["sources"][self.c].replace("1k", "4k")
+        (self.root / self.c).write_bytes(draft.encode())
+        with self.assertRaises(LocalLibraryError):
+            call("restore_design", **args, apply=True, preview_id=stale["preview_id"])
+        preview = call("restore_design", **args)
+        self.assertEqual(preview["dirty_files"], [self.c])
+        result = call("restore_design", **args, apply=True, preview_id=preview["preview_id"])
+        self.assertEqual(self.design()["sources"], d["sources"])
+        call("restore_checkpoint", checkpoint=result["checkpoint"])
+        self.assertEqual(self.design()["sources"][self.c], draft)
+        self.assertEqual(self.w._head(), commit)
+
     def test_tree_and_commit(self):
         d = self.tree()
         self.assertIn(self.c, d["untracked_files"])
