@@ -4,9 +4,9 @@ import http.client
 import json
 from pathlib import Path
 import sys
-import threading
 import types
 import unittest
+from tests.support import start_server
 from unittest.mock import Mock, patch
 
 from spiceowl.domain.common import DomainError
@@ -32,8 +32,7 @@ class LiveHttpTests(unittest.TestCase):
         self.factory = module.LiveSimulationClient
         with patch.dict(sys.modules, {'spiceowl.integrations.live': module}):
             self.server = make_server(self.controller, live_client_config='/fixture/operator-config.json')
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
+        self.thread = start_server(self.server)
         self.port = self.server.server_address[1]
         _, state = self.request('GET', '/api/state')
         self.token = state['csrf_token']
@@ -124,7 +123,7 @@ class LiveHttpTests(unittest.TestCase):
         with patch.dict(sys.modules, {'spiceowl.integrations.live': None}):
             self.server = make_server(self.controller)
         self.port = self.server.server_address[1]
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True); self.thread.start()
+        self.thread = start_server(self.server)
         _, state = self.request('GET', '/api/state'); self.token = state['csrf_token']
         status, result = self.request('GET', '/api/live/runtime')
         self.assertEqual((status, result), (200, {'enabled': False, 'project_id': None, 'runtime': None}))

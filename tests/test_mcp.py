@@ -16,7 +16,7 @@ from spiceowl.mcp.views import MAX_EVENTS, MAX_RESOURCES, ReadViews
 from spiceowl.service import Controller
 from spiceowl.storage.readonly import MAX_RECORDS, ReadStore
 from spiceowl.integrations.ic_workbench import ICGatewayBackend, LoopbackGatewayClient
-from test_ic_workbench import CONFIG as IC_CONFIG, run_fixture as ic_run_fixture, snapshot_fixture as ic_snapshot_fixture
+from tests.test_ic_workbench import CONFIG as IC_CONFIG, run_fixture as ic_run_fixture, snapshot_fixture as ic_snapshot_fixture
 
 
 try:

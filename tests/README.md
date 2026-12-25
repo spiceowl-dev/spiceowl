@@ -1,43 +1,65 @@
-# Tests and validation plan
+# Testing SpiceOwl
 
-Run the one-command cross-platform test workflow on **macOS, Linux, or Windows**:
+Run from the repository root with Python 3.11 or later. These checks use synthetic
+circuits, temporary Git repositories, local loopback HTTP and simulated peers.
+No remote simulator, PDK, SSH account or model credentials are needed.
 
-```bash
-# macOS / Linux
-python3 scripts/run_full_tests.py
+| Command | Coverage |
+|---|---|
+| `python scripts/suites.py --suite library,guidance` | Selected Python modules, once each |
+| `python scripts/suites.py --report .spiceowl/modules.json` | All Python modules, with durations and skip counts |
+| `python scripts/test_fast.py ui` | Offline Node checks including Library Manager |
+| `python scripts/run_full_tests.py --quick` | Local smoke selection, available extras, UI and Pages |
+| `python scripts/run_full_tests.py --require-extras --require-node` | Full checks with required extras and Node |
 
-# Windows (PowerShell)
-py -3 scripts\run_full_tests.py
-```
+The [suite registry](../scripts/suites.py) owns module membership. Each
+`tests/test_*.py` belongs to one group. Add new test modules to the registry
+and update the [router](../scripts/route_ci.py) for new product paths. Run
+`python -m unittest tests.test_ci_routes` to check coverage. The independent
+discovery command is `python -m unittest discover -s tests` with PYTHONPATH=src.
 
-Or run the Python unit test suite directly with `PYTHONPATH=src python3 -m unittest discover -s tests` (Python 3.11+). Tests cover cross-platform primitives and the AST POSIX guardrail (`test_cross_platform.py`), fake connections, strict evidence/proposals, acceptance, synthetic replay, SQLite service recovery, loopback HTTP, bounded SSH peer failures, private profile import, Direct SSH/LSF/Slurm execution, M4 bounded recovery & searchable reports, `RuntimeMonitor`, Codex bridge, standalone/embedded Agent workflows, PDK discovery/LUT/scope, Verilog-A, experiment recipes/measurement, Spectre diagnostics/reports, and read-only storage. Install `.[mcp]` and `.[adctools]` to include stdio MCP protocol and numerical ADCToolbox tests. Temporary local data is isolated per test. No credentials, provider inference requests, real SSH hosts or real simulations are used. See [cross-platform support and maintenance](../docs/cross-platform.md) for the GitHub Actions macOS/Windows/Linux CI matrix and compatibility rules.
+| Suite | Responsibility |
+|---|---|
+| core | Service, mocks, diagnostics and routing |
+| guidance | Agent workbench operations, Skills and RNL guidance |
+| library | Git workspaces, shared Cells, OA and Virtuoso export |
+| agent | ACP and Codex discovery, session lifecycle and recovery |
+| contracts | MCP, cache-only reads, SDK and integration contracts |
+| execution | Simulation, orchestration, measurement workflows and recovery |
+| remote | SSH, host onboarding and server lifecycle |
+| pdk | Model discovery, scope, LUT and Verilog-A |
+| waveform | Formats, analysis, reports and waveform staging |
+| numerical | Optional numerical dependencies and ADCToolbox |
+| web | HTTP handlers, static build and workbench integration |
+| platform | CLI help, Connector and OS guardrails |
+| packaging | Developer environment and distribution checks |
 
-Browser verification covers connection creation/probing, the host page and explicit probe controls, manual run replay, diagnostic events, persisted-session reload, escaped content and narrow layouts. The [local guide](../docs/local-console.md) records the implemented scope.
+## CI
 
-The optional `node tests/ui-host-onboarding.mjs` checks production host-page logic in a Node VM with local DOM/fetch stubs. It covers selected batch limits, invalid/future observation timestamps, request payloads, and rejecting delayed replies after selection changes. It needs no external packages or network access. These checks do not replace real-browser layout, accessibility and interaction verification. Node is a development test dependency only; the shipped console does not require it.
+The [workflow](../.github/workflows/tests.yml) runs on pull requests, main
+pushes, a daily schedule and manual dispatch. PRs use the union of changed paths,
+including deleted paths. Empty or unknown diffs select full checks. Documentation
+changes still get link checks. Skill Markdown triggers guidance tests.
+Linux Python 3.12 modules run in up to four independent shards. OS-sensitive
+changes add Windows and macOS. The daily and manual full matrices also exercise
+Python 3.11 and 3.13 on Linux and all groups on Windows and macOS. Manual dispatch
+accepts comma-separated suite names. Use the summary job for branch protection.
+Each Python job uploads module timings. The extras job exercises real MCP stdio,
+JSON Schema and pinned ADC tests and fails on unexpected skips.
 
-## Additional public tests for later milestones
+Node 24 runs offline UI checks. The Linux browser job exercises the built demo,
+guide and live console on desktop and mobile. Browser checks require Playwright
+and Chromium. Set CHROME_PATH for an existing browser. The three benchmark_pdk
+scripts are opt-in performance experiments.
 
-- Domain model validation, including explicit units and immutable attempt identity.
-- Duplicate/out-of-order observations and log rotation.
-- Lost connection while the original job remains running.
-- Controller restart after dispatch but before the submission receipt is persisted.
-- Confirmed OOM, time limit, license wait, and incomplete artifact retrieval.
-- Missing signals, mismatched inputs, and invalid measurement windows.
-- A valid measurement that fails a circuit specification.
-- Bounded recovery, ambiguous outcomes, and unsupported checkpoint requests.
-- Model unavailability and malicious instructions embedded in log text.
+## Isolation and compatibility
 
-## Fixtures
+Use [support.py](support.py) for temporary Git repositories and loopback servers.
+Keep private paths, real PDK data, credentials and private waveforms out of
+fixtures. The [disconnect sample](fixtures/synthetic/disconnected-running.json)
+is synthetic. A disconnected peer does not prove a job failed.
 
-[fixtures/synthetic/disconnected-running.json](fixtures/synthetic/disconnected-running.json) is authored synthetic data. It is not a captured Spectre log or a test result. A future mock executor should consume this scenario deterministically.
-
-Public fixtures must be original, synthetic, or explicitly redistributable. `.log` fixtures under `tests/fixtures/synthetic/` are allowed by the repository ignore rules. Native waveforms, private logs, PDKs, and model credentials do not belong here.
-
-## Real-tool checks
-
-Add opt-in integration tests only after selecting the first backend. Run them in a configured private environment with user-provided tools and inputs. They must be skipped by default and must not be required for a public pull request to run its normal tests.
-
-## IC Workbench read integration
-
-`test_ic_workbench.py`, `test_ic_cli.py`, and `test_ic_integration_verifier.py` cover bounded gateway reads, native identity preservation, failed-read caching, submission-key reconciliation, and CLI behavior. Fixtures are synthetic. MCP/readonly tests also cover the three cache-only IC tools, including independent stdio calls and unchanged database bytes. Live checks are opt-in and must use saved-record endpoints; a single-run status endpoint can perform SSH and is not part of a passive check.
+Set CIRCUITGIT_ROOT to a paired checkout for the runtime and report schema
+comparison. Only a historical producer with tools/workbench/supervision.py
+can run `python -m unittest tests.legacy_supervision_contract`. This explicit
+compatibility check is separate from current AInalog verification.

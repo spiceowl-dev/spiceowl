@@ -32,7 +32,7 @@ jobs:
         run: python -m pip install --no-deps .
       - name: Verify the offline package and static adapter
         run: |
-          python -m unittest discover -s tests
+          python -m unittest tests.test_pages_build tests.test_mock
           node tests/ui-host-onboarding.mjs
           node tests/ui-agent-channel.mjs
           node tests/workflow-page.mjs

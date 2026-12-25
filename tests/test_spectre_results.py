@@ -8,7 +8,7 @@ from spiceowl.integrations.spectre_results import (
     MAX_METADATA_BYTES, MAX_PSF_BYTES, MAX_SAMPLES, MAX_SIGNALS, PsfError,
     parse_psf_ascii, summarize_psf_ascii,
 )
-from test_smoke_results import psf_fixture, results as legacy_results
+from tests.test_smoke_results import psf_fixture, results as legacy_results
 
 
 class SpectreResultsTests(unittest.TestCase):

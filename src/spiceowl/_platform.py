@@ -719,8 +719,13 @@ def _windows_codex_app_executables() -> list[Path]:
         return []
 
 
-def resolve_codex_executable(*, windows: bool | None = None, macos: bool | None = None) -> str | None:
+_known_store_cli: Path | None = None
+
+
+def resolve_codex_executable(*, windows: bool | None = None, macos: bool | None = None,
+                             allow_package_query: bool = True) -> str | None:
     """Resolve the local Codex CLI executable even under minimal GUI/LaunchAgent PATHs."""
+    global _known_store_cli
     override = os.environ.get("SPICEOWL_CODEX_EXECUTABLE")
     if override and Path(override).is_file():
         return override
@@ -773,9 +778,14 @@ def resolve_codex_executable(*, windows: bool | None = None, macos: bool | None 
         except OSError:
             continue
     if use_windows:
+        # Read-only backend lists may reuse a verified path but never launch PowerShell.
+        if not allow_package_query:
+            cached = _known_store_cli
+            return str(cached) if cached and cached.is_file() else None
         for path in _windows_codex_app_executables():
             try:
                 if path.is_file():
+                    _known_store_cli = path
                     return str(path)
             except OSError:
                 continue

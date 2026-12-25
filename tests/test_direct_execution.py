@@ -18,6 +18,7 @@ import signal
 import tempfile
 from types import SimpleNamespace
 import unittest
+from tests.support import start_server
 from unittest.mock import patch
 
 from spiceowl.adapters.executors import direct as transport
@@ -29,7 +30,6 @@ from spiceowl.service import Controller
 from spiceowl.standalone_agent import build_standalone_dispatcher
 from spiceowl.web.server import make_server
 import http.client
-import threading
 
 
 PROFILE = {
@@ -577,8 +577,7 @@ class DirectWebApiTests(unittest.TestCase):
         self.app = Controller(self.data_dir, agent_mode="standalone")
         self.server = make_server(self.app, 0)
         self.port = self.server.server_address[1]
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
+        self.thread = start_server(self.server)
         status, state = self._req("GET", "/api/state")
         self.assertEqual(status, 200)
         self.token = state["csrf_token"]

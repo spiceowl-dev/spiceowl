@@ -2,7 +2,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from tests.test_local_library import _seed_library_repo
+import shutil
+from tests.support import seed_library_repo
 from spiceowl.local_library import LocalLibraryWorkflow, LocalLibraryError
 from spiceowl.circuit_vcs import CircuitVcsStore
 from spiceowl.rnl_design import Design, sha
@@ -14,7 +15,7 @@ class WorkingDesign(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name) / "repo"
-        self.head = _seed_library_repo(self.root)
+        self.head = seed_library_repo(self.root)
         self.w = LocalLibraryWorkflow(self.root, self.root.parent / "state")
         self.n = 0
 
@@ -24,7 +25,20 @@ class WorkingDesign(unittest.TestCase):
             op, {"library_id": "analog", "base_commit": self.w._head(), **kw}, "op-key-000" + str(self.n)
         )
 
+    @classmethod
+    def setUpClass(cls):
+        tmp = TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.fixture = Path(tmp.name) / "lib"
+        cls.paths = None
+
     def tree(self):
+        cls = type(self)
+        if cls.paths:
+            self.c, self.p = cls.paths
+            shutil.copytree(cls.fixture, self.root / "lib", dirs_exist_ok=True)
+            return self.design()
+
         self.do("create_library")
         self.c = self.do(
             "create_cell", cell_id="C", content="subckt C a b\nR0 (a b) resistor r=1k\nends C\n"
@@ -36,6 +50,8 @@ class WorkingDesign(unittest.TestCase):
             content='include "../../C/schematic/C.scs"\nI0 (a b) C\nI1 (b a) C\n',
         )["entry"]
         self.assertEqual(self.head, self.w._head())
+        shutil.copytree(self.root / "lib", cls.fixture)
+        cls.paths = self.c, self.p
         return self.design()
 
     def design(self, **kw):
@@ -323,6 +339,7 @@ class WorkingDesign(unittest.TestCase):
         self.assertEqual(call("review", action="list")["reviews"], [])
         report = call("impact", library_id="analog", cell_id="C", direction="both")
         self.assertEqual(report["testbenches"][0]["cell_id"], "tb")
+        self.assertEqual(call("read_design", **d["root"])["sources"], d["sources"])
         state = call("read_state")["active_circuit"]
         self.assertEqual(state["workspace_ref"], reference(d))
         canonical = call("read_source", **d["root"], file=self.c)

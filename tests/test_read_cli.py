@@ -11,7 +11,7 @@ from unittest.mock import patch
 from spiceowl.cli.main import main, parser
 from spiceowl.service import Controller
 from spiceowl.integrations.ic_workbench import ICGatewayBackend, LoopbackGatewayClient
-from test_ic_workbench import CONFIG, run_fixture, snapshot_fixture
+from tests.test_ic_workbench import CONFIG, run_fixture, snapshot_fixture
 
 
 class ReadCliTests(unittest.TestCase):

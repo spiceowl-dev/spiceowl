@@ -15,7 +15,7 @@ from spiceowl.adapters.hosts import probe_resources, validate_host_profile
 from spiceowl.adapters.executors import ssh
 from spiceowl.adapters.resources import RESOURCE_FIELDS, empty_resources, parse_resource_sample
 from spiceowl.domain.common import DomainError
-from test_ssh_hosts import FakeSSH, profile, transcript
+from tests.test_ssh_hosts import FakeSSH, profile, transcript
 
 
 def v2_profile():

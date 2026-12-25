@@ -12,7 +12,7 @@ from spiceowl.domain.common import DomainError
 from spiceowl.embedded import dispatch_read_tool, read_tool_definitions
 from spiceowl.read_api import open_read_views
 from spiceowl.simulation_tools import SimulationToolDispatcher
-from test_read_api import seed, CALLS
+from tests.test_read_api import seed, CALLS
 
 
 class SimulationToolsTests(unittest.TestCase):

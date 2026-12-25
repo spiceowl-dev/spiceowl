@@ -5,8 +5,8 @@ import copy
 import http.client
 import json
 import tempfile
-import threading
 import unittest
+from tests.support import start_server
 from unittest.mock import patch
 
 from spiceowl.domain.common import utcnow
@@ -29,8 +29,7 @@ class HostOnboardingTests(unittest.TestCase):
         self.app = Controller(self.temp.name)
         self.server = make_server(self.app)
         self.port = self.server.server_address[1]
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
+        self.thread = start_server(self.server)
         _, state = self.request("GET", "/api/state")
         self.token = state["csrf_token"]
 

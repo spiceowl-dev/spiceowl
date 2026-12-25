@@ -43,6 +43,24 @@ class CodexDiscoveryTests(unittest.TestCase):
             self.assertEqual(platform.resolve_codex_executable(windows=True), str(cli))
             query.assert_not_called()
 
+    def test_passive_backend_list_only_reuses_existing_store_path(self):
+        from spiceowl.acp_bridge.presets import discover_agent_backends
+
+        def installed():
+            return next(row["installed"] for row in discover_agent_backends() if row["id"] == "codex")
+
+        cli = self.file("Store/app/resources/codex.exe")
+        with (patch.object(platform, "IS_WINDOWS", True),
+              patch.object(platform, "_known_store_cli", None),
+              patch.object(platform, "_windows_codex_app_executables", return_value=[cli]) as query):
+            self.assertFalse(installed())
+            query.assert_not_called()
+            self.assertEqual(platform.resolve_codex_executable(), str(cli))
+            self.assertTrue(installed())
+            cli.unlink()
+            self.assertFalse(installed())
+            query.assert_called_once_with()
+
     def test_store_package_without_path(self):
         cli = self.file('Other Drive/OpenAI.Codex_26.1/app/resources/codex.exe')
         result = subprocess.CompletedProcess([], 0, json.dumps(str(cli.parents[2])), '')
