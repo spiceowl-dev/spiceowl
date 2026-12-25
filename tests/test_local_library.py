@@ -1,34 +1,13 @@
 import http.client
 import json
 from pathlib import Path
-import subprocess
 import tempfile
-import threading
 import unittest
 
 from spiceowl.local_library import LocalLibraryError, LocalLibraryManager, LocalLibraryWorkflow
 from spiceowl.service import Controller
 from spiceowl.web.server import make_server
-
-
-def _seed_library_repo(root: Path) -> str:
-    subprocess.run(["git", "init", "--initial-branch=main", str(root)], check=True, capture_output=True)
-    lib_dir = root / "lib"
-    lib_dir.mkdir(parents=True, exist_ok=True)
-    (lib_dir / "catalog.json").write_bytes(
-        (json.dumps({"schema": "circuitgit.libraries.v1", "libraries": []}, indent=2) + "\n").encode("utf-8")
-    )
-    subprocess.run(["git", "-C", str(root), "add", "--", "lib/catalog.json"], check=True, capture_output=True)
-    subprocess.run(
-        [
-            "git", "-C", str(root),
-            "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-            "commit", "-m", "Seed empty library catalog",
-        ],
-        check=True,
-        capture_output=True,
-    )
-    return subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+from tests.support import git, seed_library_repo, start_server
 
 
 class LocalLibraryUnitTests(unittest.TestCase):
@@ -38,7 +17,7 @@ class LocalLibraryUnitTests(unittest.TestCase):
         self.data_dir = self.root / "data"
         self.repo_dir = self.root / "repo"
         self.data_dir.mkdir()
-        self.head = _seed_library_repo(self.repo_dir)
+        self.head = seed_library_repo(self.repo_dir)
         self.wf = LocalLibraryWorkflow(self.repo_dir, self.data_dir)
 
     def tearDown(self):
@@ -190,12 +169,12 @@ class LocalLibraryUnitTests(unittest.TestCase):
         shared_scs = "lib/analog/sub_ota/schematic/sub_ota.scs"
         sub_cell["views"].append({"id": "netlist", "label": "Netlist", "kind": "spectre", "entry": shared_scs, "files": [shared_scs]})
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        subprocess.run(["git", "-C", str(self.repo_dir), "add", "--", "lib/analog/library.json"], check=True, capture_output=True)
-        subprocess.run(
+        git(["git", "-C", str(self.repo_dir), "add", "--", "lib/analog/library.json"], check=True, capture_output=True)
+        git(
             ["git", "-C", str(self.repo_dir), "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "Add shared netlist view"],
             check=True, capture_output=True,
         )
-        h = subprocess.check_output(["git", "-C", str(self.repo_dir), "rev-parse", "HEAD"], text=True).strip()
+        h = git(["git", "-C", str(self.repo_dir), "rev-parse", "HEAD"], text=True, check=True, capture_output=True).stdout.strip()
 
         # Create analog/amp_top referencing sub_ota via include + subckt instance
         amp_scs = (
@@ -217,12 +196,12 @@ class LocalLibraryUnitTests(unittest.TestCase):
         top_manifest = json.loads(top_manifest_path.read_text(encoding="utf-8"))
         top_manifest["cells"][0]["views"][0]["files"].append(shared_scs)
         top_manifest_path.write_text(json.dumps(top_manifest, indent=2) + "\n", encoding="utf-8")
-        subprocess.run(["git", "-C", str(self.repo_dir), "add", "--", "lib/top_lib/library.json"], check=True, capture_output=True)
-        subprocess.run(
+        git(["git", "-C", str(self.repo_dir), "add", "--", "lib/top_lib/library.json"], check=True, capture_output=True)
+        git(
             ["git", "-C", str(self.repo_dir), "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "Add cross-lib manifest ref"],
             check=True, capture_output=True,
         )
-        h = subprocess.check_output(["git", "-C", str(self.repo_dir), "rev-parse", "HEAD"], text=True).strip()
+        h = git(["git", "-C", str(self.repo_dir), "rev-parse", "HEAD"], text=True, check=True, capture_output=True).stdout.strip()
 
         # Preview delete on cell sub_ota -> detects amp_top (include + subckt) and chip_tb (manifest_file)
         prev_cell = self.wf.read("delete_preview", {"scope": "cell", "library_id": "analog", "cell_id": "sub_ota"})
@@ -345,8 +324,7 @@ class LocalLibraryHttpTests(unittest.TestCase):
         self.app = Controller(self.temp.name)
         self.server = make_server(self.app)
         self.port = self.server.server_address[1]
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
+        self.thread = start_server(self.server)
         self.token = ""
         _, state, _ = self.request("GET", "/api/state")
         self.token = state["csrf_token"]
@@ -465,7 +443,7 @@ class LocalLibraryHttpTests(unittest.TestCase):
             self.assertFalse(lazy_data_dir.exists())
 
             repo_dir = base / "repo"
-            head = _seed_library_repo(repo_dir)
+            head = seed_library_repo(repo_dir)
             lazy_state_dir = base / "lazy-state-dir"
             wf = LocalLibraryWorkflow(repo_dir, lazy_state_dir)
             self.assertFalse(lazy_state_dir.exists())

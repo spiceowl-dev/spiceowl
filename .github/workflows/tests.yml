@@ -2,38 +2,66 @@ name: Cross-platform automated test workflow
 
 on:
   push:
+    branches: [main]
   pull_request:
+  schedule:
+    - cron: '17 3 * * *'
   workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [quick, full]
+        default: full
+      suites:
+        description: Comma-separated Python suites (empty uses mode)
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  PYTHONUTF8: '1'
+  MPLBACKEND: Agg
+
 jobs:
+  route:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.scope.outputs.matrix }}
+      run: ${{ steps.scope.outputs.run }}
+      web: ${{ steps.scope.outputs.web }}
+      extras: ${{ steps.scope.outputs.extras }}
+      systems: ${{ steps.scope.outputs.systems }}
+      setup: ${{ steps.scope.outputs.setup }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MODE: ${{ inputs.mode }}
+          SUITES: ${{ inputs.suites }}
+        run: python3 -m scripts.route_ci
+      - if: steps.scope.outputs.docs == 'true'
+        run: python3 scripts/check_links.py
+
   test:
-    name: Core suite (${{ matrix.os }} / py${{ matrix.python }})
+    needs: route
+    if: needs.route.outputs.run == 'true'
+    name: ${{ matrix.os }} / py${{ matrix.python }} / ${{ matrix.suite }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            python: '3.11'
-          - os: ubuntu-latest
-            python: '3.12'
-          - os: ubuntu-latest
-            python: '3.13'
-          - os: macos-latest
-            python: '3.12'
-          - os: windows-latest
-            python: '3.12'
-    env:
-      PYTHONUTF8: '1'
-      MPLBACKEND: Agg
+      matrix: ${{ fromJSON(needs.route.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,8 +71,6 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Install the local package
         run: python -m pip install --no-deps .
-      - name: Verify cross-platform primitives and AST POSIX guardrail
-        run: python -m unittest tests.test_cross_platform -v
       - name: Verify CLI and MCP stdio under legacy non-UTF8 Windows mode (PYTHONUTF8=0)
         if: runner.os == 'Windows'
         env:
@@ -52,9 +78,15 @@ jobs:
         run: |
           python -m unittest tests.test_cross_platform.PlatformPrimitivesTests.test_mcp_stdio_and_cli_utf8_safety_under_legacy_codepage -v
           spiceowl --version
-      - name: Run full offline Python test suite
-        run: python -m unittest discover -s tests
+      - name: Run selected suites
+        run: python scripts/suites.py --installed --suite "${{ matrix.suite }}" --report reports/modules.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: timings-${{ strategy.job-index }}
+          path: reports/modules.json
       - name: Verify CLI, packaged web assets, and loopback console smoke
+        if: contains(matrix.suite, 'platform')
         shell: bash
         run: |
           spiceowl --version
@@ -88,14 +120,11 @@ jobs:
           PY
           git diff --check
 
-  ui:
-    name: Frontend & demo pages (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+  browser-e2e:
+    needs: route
+    if: needs.route.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -111,6 +140,7 @@ jobs:
         run: |
           node tests/ui-host-onboarding.mjs
           node tests/ui-agent-channel.mjs
+          node tests/ui-library-manager.mjs
           node tests/workflow-page.mjs
       - name: Build and verify static demo pages
         shell: bash
@@ -120,25 +150,6 @@ jobs:
           node tests/pages-demo.mjs dist/pages
           node tests/pages-browser.mjs --self-test
           PAGES_DIR=dist/pages node tests/pages-browser.mjs --build-check
-
-  browser-e2e:
-    name: Browser E2E & layout checks (ubuntu-latest)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - name: Build static Pages bundle
-        run: |
-          python -m pip install --no-deps .
-          python scripts/build_pages.py --output dist/pages
       - name: Install Playwright Chromium for headless UI verification
         run: |
           npm install --no-save playwright
@@ -157,36 +168,16 @@ jobs:
             .spiceowl/live-browser-qa
           if-no-files-found: warn
 
-  mcp:
-    name: Optional MCP stdio protocol (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    env:
-      PYTHONUTF8: '1'
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Install optional MCP SDK and local package
-        run: python -m pip install '.[mcp]'
-      - name: Test real stdio MCP protocol against local fixtures
-        run: python -m unittest discover -s tests -p test_mcp.py -v
-
-  adctools:
-    name: Numerical ADCTools extra (${{ matrix.os }})
+  extras:
+    needs: route
+    if: needs.route.outputs.extras == 'true'
+    name: Numerical, schemas & MCP (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(needs.route.outputs.systems) }}
     env:
       MPLBACKEND: Agg
       PYTHONUTF8: '1'
@@ -200,7 +191,7 @@ jobs:
       - name: Install numerical extra and verify dependency consistency
         shell: bash
         run: |
-          python -m pip install '.[adctools]'
+          python -m pip install '.[adctools,mcp]'
           python -m pip check
           python -VV
       - name: Run actual numerical and pinned upstream tests without skips
@@ -215,19 +206,31 @@ jobs:
               unittest.defaultTestLoader.discover('tests', pattern='test_adctools.py'),
               unittest.defaultTestLoader.discover('tests', pattern='test_ac_dc.py'),
           ])
+          import jsonschema, mcp
+          for name in (
+              'tests.test_mcp.MCPIntegrationTests',
+              'tests.test_ic_execution_target.ICExecutionTargetTests.test_json_schema_and_runtime_accept_same_resource_target_cases',
+              'tests.test_ic_library_context.ICLibraryContextTests.test_published_json_schema_accepts_legacy_and_extension_and_rejects_bad_context',
+              'tests.test_simulation_contracts.SimulationContractTests.test_embedded_report_enforces_the_same_positive_scope_constraints',
+              'tests.test_spectre_report.SpectreReportTests.test_new_schema_and_synthetic_example_validate_without_remote_refs',
+              'tests.test_spectre_report.SpectreReportTests.test_schema_rejects_positive_status_with_incomplete_scope',
+          ):
+              suite.addTests(unittest.defaultTestLoader.loadTestsFromName(name))
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           assert result.wasSuccessful() and not result.skipped
           PY
           spiceowl-adctools --help
 
   developer-setup:
-    name: Developer setup & full runner (${{ matrix.os }})
+    needs: route
+    if: needs.route.outputs.setup == 'true'
+    name: Developer setup (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(needs.route.outputs.systems) }}
     env:
       MPLBACKEND: Agg
       PYTHONUTF8: '1'
@@ -238,25 +241,23 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - name: Set up the pinned editable developer environment
-        run: python scripts/setup_dev.py --no-python-download
-      - name: Recheck setup, links, and run one-command full verification
-        shell: bash
+      - run: python scripts/setup_dev.py --no-python-download
+      - run: python scripts/setup_dev.py --check-only
+
+  summary:
+    if: always()
+    needs: [route, test, browser-e2e, extras, developer-setup]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
         run: |
-          python scripts/setup_dev.py --check-only
-          if [ -x ".venv/Scripts/python.exe" ]; then
-            VENV_PY=".venv/Scripts/python.exe"
-          else
-            VENV_PY=".venv/bin/python"
-          fi
-          "$VENV_PY" scripts/run_full_tests.py --quick --require-extras --require-node --report .spiceowl/test-report.json
-      - name: Upload cross-platform test report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-report-${{ matrix.os }}
-          path: .spiceowl/test-report.json
-          if-no-files-found: warn
+          python3 - <<'PY'
+          import json, os
+          results = {k: v['result'] for k, v in json.loads(os.environ['RESULTS']).items()}
+          print(results)
+          assert results['route'] == 'success'
+          for job, flag in [('test', 'run'), ('browser-e2e', 'web'), ('extras', 'extras'), ('developer-setup', 'setup')]:
+              enabled = json.loads(os.environ['RESULTS'])['route']['outputs'][flag] == 'true'
+              assert results[job] == ('success' if enabled else 'skipped'), job
+          PY

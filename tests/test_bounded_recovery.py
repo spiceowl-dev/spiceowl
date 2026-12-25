@@ -8,8 +8,8 @@ import io
 import json
 from pathlib import Path
 import tempfile
-import threading
 import unittest
+from tests.support import start_server
 from unittest.mock import patch
 
 from spiceowl.adapters.executors import direct as transport
@@ -316,8 +316,7 @@ class BoundedRecoveryWebApiTests(unittest.TestCase):
         self.app = Controller(self.data_dir, agent_mode="standalone")
         self.server = make_server(self.app, 0)
         self.port = self.server.server_address[1]
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
+        self.thread = start_server(self.server)
         _, state = self._req("GET", "/api/state")
         self.token = state["csrf_token"]
 

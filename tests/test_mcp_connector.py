@@ -6,8 +6,8 @@ import http.client
 import json
 from pathlib import Path
 import tempfile
-import threading
 import unittest
+from tests.support import start_server
 from unittest import mock
 
 from spiceowl.acp_bridge.mcp_connector import (
@@ -208,8 +208,7 @@ class McpHttpServerTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.app = Controller(self.temp.name, agent_mode="standalone")
         self.server = make_server(self.app)
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
+        self.thread = start_server(self.server)
         self.port = self.server.server_address[1]
         self.csrf = self.req("GET", "/api/state")[1]["csrf_token"]
 
@@ -233,6 +232,47 @@ class McpHttpServerTests(unittest.TestCase):
             return resp.status, (json.loads(raw) if raw else None)
         finally:
             client.close()
+
+    def test_managed_design_over_http_mcp(self):
+        from spiceowl.local_library import LocalLibraryWorkflow
+        from tests.support import seed_library_repo
+
+        root = Path(self.temp.name) / "fixture"
+        head = seed_library_repo(root)
+        workflow = LocalLibraryWorkflow(root, root.parent / "state")
+        self.app.local_library = workflow
+        base = {"library_id": "analog", "base_commit": head}
+        workflow.execute("create_library", base, "mcp-test-library")
+        child = "subckt Amp p n\nR0 (p n) resistor r=1k\nends Amp\n" + "// synthetic geometry\n" * 14000
+        workflow.execute("create_cell", dict(base, cell_id="Amp", content=child), "mcp-test-child")
+        workflow.execute("create_cell", dict(base, cell_id="tb", kind="testbench",
+                         content='include "../../Amp/schematic/Amp.scs"\nI0 (a b) Amp\nI1 (c d) Amp\n'),
+                         "mcp-test-parent")
+        args = dict(library_id="analog", cell_id="tb", view_id="schematic")
+        design = workflow.read("read_design", args)
+        chunks = []
+        for _ in range(30):
+            code, reply = self.req("POST", "/mcp", {
+                "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                "params": {"name": "chipdock_workbench",
+                           "arguments": {"operation": "read_design", "arguments": args}},
+            }, headers={"Authorization": "Bearer " + self.server.get_mcp_token()})
+            self.assertEqual(code, 200)
+            payload = json.loads(reply["result"]["content"][0]["text"])
+            self.assertFalse(reply["result"]["isError"], str(payload)[:200])
+            self.assertEqual(payload["view"], "json_fragment")
+            chunks.append(payload["text"])
+            if payload["next_page"] is None:
+                break
+            args["page"] = dict(payload["next_page"], limit=16384)
+        else:
+            self.fail("Managed design did not finish paging")
+        self.assertGreater(len(chunks), 1)
+        payload = json.loads("".join(chunks))
+        self.assertEqual(payload["design_sha256"], design["design_sha256"])
+        self.assertEqual(payload["sources"], design["sources"])
+        self.assertEqual(len(payload["sources"]), 2)
+        self.assertEqual(payload["owners"], json.loads(json.dumps(design["owners"])))
 
     def test_streamable_http_mcp_endpoint_and_setup_api(self):
         # 1. /api/mcp/status works and exposes token + 7 clients

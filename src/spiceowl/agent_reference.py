@@ -99,7 +99,7 @@ HELP = {
     "focus_panel": "panel: " + PANELS + "|library_manager|import_local|import_ssh, [spiceowl_page]",
     "manage_panels": "Choose at least one: open[], close[], focus, maximize, restore:true, reset_layout:true, preset: chat_only|schematic|simulate|analyze|waveforms|full. Panels: " + PANELS,
     "workspace_status": "{} or [paths[]] → workspace_id, branch, base_commit, workspace_revision, changes, pending_registration, dependents, testbenches, reviews and ci_runs. No automatic validation run.",
-    "read_design": ROOT + ", [" + MODE + "] → root, sources, manifest, model_status and canonical design_sha256. No HEAD fallback. Declarations alone do not verify host bindings.",
+    "read_design": ROOT + ", [" + MODE + "] → root, sources, manifest, model_status and canonical design_sha256. For json_fragment repeat with page=next_page (limit up to 16384), join text before parsing. No HEAD fallback. Declarations alone do not verify host bindings.",
     "apply_changes": REF + ", changes: {canonical_path: full new text}, hashes: {canonical_path: old sha256} including newly referenced dependencies. [file_edit:true for registered config/raw files, allow_invalid:true only for an explicit incomplete draft]. Re-read disk and resolve issues before commit or run.",
     "impact": "[paths: array of exact lib/... paths, default all working changes] → dependents and affected testbenches across old and new graphs. Pending does not launch runs.",
     "diff": "[paths: array of exact lib/... paths, default all working changes] → classified files and text diff against HEAD.",

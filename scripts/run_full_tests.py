@@ -45,6 +45,7 @@ QUICK_SUITES = (
 NODE_UI_TESTS = (
     "tests/ui-host-onboarding.mjs",
     "tests/ui-agent-channel.mjs",
+    "tests/ui-library-manager.mjs",
     "tests/workflow-page.mjs",
 )
 
@@ -142,12 +143,12 @@ print(json.dumps({"ok": True, "version": __version__}))
     )
 
 
-def _check_optional_extras(python_exe: str, *, require_extras: bool) -> list[dict]:
+def _check_optional_extras(python_exe: str, *, require_extras: bool, quick: bool) -> list[dict]:
     results = []
     env = _child_env()
     for extra, probe_mod, unittest_args in (
         ("adctools", "adctoolbox", ["-m", "unittest", "tests.test_adctools", "tests.test_ac_dc"]),
-        ("mcp", "mcp", ["-m", "unittest", "discover", "-s", "tests", "-p", "test_mcp.py"]),
+        ("mcp", "mcp", ["-m", "unittest", "tests.test_mcp.MCPIntegrationTests"]),
     ):
         probe = subprocess.run(
             [python_exe, "-c", f"import {probe_mod}"],
@@ -166,7 +167,8 @@ def _check_optional_extras(python_exe: str, *, require_extras: bool) -> list[dic
                 "output_tail": msg,
             })
             continue
-        results.append(_run_step(f"extra:{extra}", [python_exe, *unittest_args], timeout=180))
+        if quick:
+            results.append(_run_step(f"extra:{extra}", [python_exe, *unittest_args], timeout=180))
     return results
 
 
@@ -223,20 +225,17 @@ def main(argv: list[str] | None = None) -> int:
     print(f"SpiceOwl Cross-Platform Test Workflow | OS={platform.system()} ({sys.platform}) | Python={platform.python_version()}")
     print(f"Interpreter: {python_exe}")
 
-    # 1. Cross-platform primitives & AST static POSIX guardrail
-    steps.append(_run_step("cross_platform_guard", [python_exe, "-m", "unittest", "tests.test_cross_platform", "-v"], timeout=120))
-
-    # 2. Full Python unit test suite (or quick core subset)
+    # Both selections already contain the platform guard.
     if args.quick:
         steps.append(_run_step("python_core_suite", [python_exe, "-m", "unittest", *QUICK_SUITES], timeout=300))
     else:
-        steps.append(_run_step("python_full_suite", [python_exe, "-m", "unittest", "discover", "-s", "tests"], timeout=600))
+        steps.append(_run_step("python_full_suite", [python_exe, "scripts/suites.py", "--report", str(args.report.with_suffix(".modules.json"))], timeout=600))
 
     # 3. CLI & live loopback web console smoke
     steps.append(_smoke_cli_and_web(python_exe))
 
     # 4. Optional extras verification (adctools + mcp)
-    steps.extend(_check_optional_extras(python_exe, require_extras=args.require_extras))
+    steps.extend(_check_optional_extras(python_exe, require_extras=args.require_extras, quick=args.quick))
 
     # 5. Offline frontend JavaScript tests
     steps.extend(_run_node_ui_tests(require_node=args.require_node))
