@@ -198,7 +198,7 @@ def scan(path, text):
 class Design:
     """One canonical definition per path, no expansion of instance trees."""
     def __init__(self, text, support=None, *, entry=ROOT, aliases=None, loader=None, strict=True,
-                 external=(), allow_remote=False):
+                 external=(), allow_remote=False, allow_unresolved=False):
         self.entry = checked_path(entry)
         if not isinstance(text, str) or "\0" in text:
             fail(f"{entry}: expected UTF-8 text")
@@ -208,6 +208,7 @@ class Design:
         self.definitions = {}
         self.external = []
         self.issues = []
+        self.unresolved = set()
         self.aliases = {}
         self._loader = loader
         self._aliases = aliases or {}
@@ -246,7 +247,11 @@ class Design:
                     elif decl.get("port_count") and len(item["nodes"]) != decl['port_count']:
                         self.issues.append(f"{at}: external port mismatch {model}")
                 elif item["model"].lower() not in NATIVE and item["model"] not in local:
-                    self.issues.append(f"{at}: unresolved Cell {item['model']}")
+                    if allow_unresolved:
+                        self.unresolved.add(item["model"])
+                        self.models.setdefault(item["model"], {})
+                    else:
+                        self.issues.append(f"{at}: unresolved Cell {item['model']}")
         self._check_recursion()
         if strict and self.issues:
             fail("; ".join(self.issues[:8]))

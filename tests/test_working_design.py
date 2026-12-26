@@ -104,6 +104,59 @@ class WorkingDesign(unittest.TestCase):
             with self.assertRaises(DomainError):
                 Design(prefix + "0 (a b) Missing")
         self.assertFalse(Design("Xc (a b) cfmom_2t", external=["cfmom_2t"]).issues)
+        lenient = Design("M1 (d g s b) nch_18_mac w=1u", allow_unresolved=True)
+        self.assertEqual(lenient.unresolved, {"nch_18_mac"})
+        self.assertEqual(lenient.models, {"nch_18_mac": {}})
+        self.assertFalse(lenient.issues)
+
+    def test_external_models_open_and_edit(self):
+        self.tree()
+        created = self.do(
+            "create_cell",
+            cell_id="pdkmos",
+            content="subckt pdkmos d g s b\nM1 (d g s b) nch_18_mac w=1u l=0.1u\nends pdkmos\n",
+        )
+        desc = self.w.read("describe", {"library_id": "analog", "cell_id": "pdkmos"})
+        self.assertTrue(desc["cell"]["requires_external_models"])
+        design = self.w.read("read_design", {"library_id": "analog", "cell_id": "pdkmos"})
+        self.assertEqual(design["manifest"]["model_bindings"], {"nch_18_mac": {}})
+        self.assertEqual(design["model_status"], {"nch_18_mac": "declared_unverified"})
+        source = self.w.read(
+            "read_source", {"library_id": "analog", "cell_id": "pdkmos", "file": created["entry"]}
+        )
+        self.assertIn("nch_18_mac", source["text"])
+        saved = self.do(
+            "save_design",
+            cell_id="pdkmos",
+            branch=design["branch"],
+            design_sha256=design["manifest"]["design_sha256"],
+            changes={created["entry"]: design["sources"][created["entry"]].replace("1u", "2u")},
+            hashes={created["entry"]: design["manifest"]["files"][created["entry"]]["sha256"]},
+        )
+        self.assertEqual(saved["files"], [created["entry"]])
+        self.assertIn(b"2u", self.w._file(created["entry"]))
+        self.assertIn("nch_18_mac", saved["manifest"]["model_bindings"])
+        imported = self.do(
+            "create_cell",
+            cell_id="pdktb",
+            content=(
+                'include "cells/Amp.scs"\nsubckt pdktb a b\nX1 (a b) Amp\n'
+                "M0 (a b b a) pch_18_mac w=1u l=0.1u\nends pdktb\n"
+            ),
+            support_files={"cells/Amp.scs": "subckt Amp p n\nR1 (p n) resistor r=1k\nends Amp\n"},
+        )
+        imported_design = self.w.read("read_design", {"library_id": "analog", "cell_id": "pdktb"})
+        self.assertIn("lib/analog/Amp/schematic/Amp.scs", imported_design["sources"])
+        self.assertEqual(imported_design["manifest"]["model_bindings"], {"pch_18_mac": {}})
+        self.assertIn(imported["entry"], imported_design["sources"])
+        self.do(
+            "create_cell",
+            cell_id="broken",
+            content='include "missing.scs"\nsubckt broken a b\nR0 (a b) resistor r=1k\nends broken\n',
+        )
+        with self.assertRaises(LocalLibraryError) as broken:
+            self.w.read("read_design", {"library_id": "analog", "cell_id": "broken"})
+        self.assertIn("missing include", str(broken.exception))
 
     def test_old_ci_and_rollback(self):
         store = CircuitVcsStore(self.root.parent / "vcs")
