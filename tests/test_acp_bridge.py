@@ -459,6 +459,17 @@ class AcpBridgeProtocolTests(unittest.TestCase):
             if e["method"] == "item/agentMessage/delta"
         )
 
+    def test_resume_timeout_preserves_current_session(self):
+        from spiceowl.codex_bridge import BridgeError
+
+        self.bridge.connect({"backend": "acp_custom"})
+        original = self.bridge.create_thread()["thread_id"]
+        with patch.object(self.bridge.rpc, "call", side_effect=BridgeError("timeout", "acp_timeout")):
+            with self.assertRaises(BridgeError) as err:
+                self.bridge.select_thread("archived-session")
+        self.assertEqual(err.exception.code, "acp_timeout")
+        self.assertEqual(self.bridge.status()["thread_id"], original)
+
     def test_connect_models_auth_and_mcp_read_tool_roundtrip(self):
         st = self.bridge.connect({"backend": "acp_custom"})
         self.assertTrue(st["connected"])

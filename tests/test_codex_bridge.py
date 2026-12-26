@@ -195,6 +195,15 @@ class CodexBridgeTests(unittest.TestCase):
             for profile in ({'credentials':{}},{'executable':'shell'},{'env':{}},{'profile':'bad name'}):
                 with self.assertRaises(BridgeError):bridge.connect(profile)
 
+    def test_resume_disconnect_preserves_current_thread(self):
+        bridge = self.bridge()
+        original = self.ready(bridge)
+        with patch.object(bridge.rpc, "call", side_effect=BridgeError("offline", "codex_outcome_unknown")):
+            with self.assertRaises(BridgeError) as err:
+                bridge.select_thread("archived-thread")
+        self.assertEqual(err.exception.code, "codex_outcome_unknown")
+        self.assertEqual(bridge.status()["thread_id"], original)
+
     def test_official_handshake_restricted_thread_and_stream(self):
         bridge = self.bridge()
         thread = self.ready(bridge)

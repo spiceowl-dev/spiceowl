@@ -125,6 +125,25 @@ class WorkingDesign(unittest.TestCase):
             store.rollback(*k, v1["source_sha256"])
         self.assertEqual(store.rollback(*k, v1["design_sha256"])["restored"]["support_files"], dep(1))
 
+    def test_freeze_distinguishes_embedded_and_invalid_base(self):
+        from spiceowl.workspace_sim import freeze, reference
+
+        self.tree()
+        child = self.root / self.c
+        valid = child.read_bytes()
+        for text, embedded in [("subckt C a b\nends C\nsubckt D a b\nends D\n", True),
+                               ("subckt C a b\n", False)]:
+            child.write_text(text)
+            self.w._git("add", "lib")
+            self.w._git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-m", "historical base")
+            child.write_bytes(valid)
+            ref = reference(self.design())
+            if embedded:
+                freeze(self.w, ref)
+            else:
+                with self.assertRaisesRegex(DomainError, "Cannot compare baseline interface"):
+                    freeze(self.w, ref)
+
     def test_freeze_and_replay(self):
         from spiceowl.workspace_sim import reference, wire
         from spiceowl.direct import DirectExecutionManager

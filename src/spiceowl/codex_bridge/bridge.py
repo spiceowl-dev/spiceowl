@@ -761,11 +761,10 @@ class CodexBridge:
                             'permission_mode': mode, 'resumed': True}
                 rpc = self.rpc
                 mode = self.data.get('permission_mode', 'safe')
-            try:
-                reply = rpc.call('thread/resume', {'threadId': thread_id})
-                resumed_id = _id((reply.get('thread') or {}).get('id') or thread_id, 'thread ID')
-            except Exception:
-                raise BridgeError('Thread is no longer active in this session.', 'codex_thread_not_found') from None
+            reply = rpc.call('thread/resume', {'threadId': thread_id})
+            resumed_id = _id((reply.get('thread') or {}).get('id'), 'thread ID')
+            if resumed_id != thread_id:
+                raise BridgeError('Codex resumed a different thread.', 'codex_protocol')
             with self.lock:
                 self._live_threads[resumed_id] = mode
                 self.data.update(state='ready', thread_id=resumed_id, turn_id=None, request_key=None,

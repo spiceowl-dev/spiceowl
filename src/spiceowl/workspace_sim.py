@@ -90,15 +90,17 @@ def freeze(library, ref, text=None, support=None):
     s.check(ref)
     _, libs = s.view._load_all_manifests(s.head)
     # A reordered port list can pass arity checks. Compare the unchanged consumers.
-    from .rnl_design import scan
+    from .rnl_design import EmbeddedCellError, scan
 
     for path in d["sources"]:
         if path not in s.base or s.base[path] == s.files[path] or not path.endswith((".scs", ".va")):
             continue
         try:
             old = scan(path, s.base[path].decode())
-        except DomainError:
+        except EmbeddedCellError:
             continue  # legacy embedded tree
+        except DomainError as exc:
+            raise DomainError(f"Cannot compare baseline interface for {path}: {exc}", "invalid_design") from exc
         new = scan(path, d["sources"][path])
         if old.name and (old.name, old.ports) != (new.name, new.ports):
             for parent, t in d["sources"].items():
