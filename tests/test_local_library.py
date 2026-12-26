@@ -68,7 +68,12 @@ class LocalLibraryUnitTests(unittest.TestCase):
         self.assertEqual(cat["base_commit"], head2)
         self.assertEqual(cat["libraries"][0]["cells"][0]["id"], "ota_core")
         scs_read = self.wf.read("read_file", {"library_id": "analog", "cell_id": "ota_core", "path": "lib/analog/ota_core/schematic/ota_core.scs"})
-        self.assertIn("subckt ota_core", scs_read["text"])
+        starter = scs_read["text"]
+        self.assertIn("subckt ota_core IN OUT VDD VSS", starter)
+        self.assertEqual(starter.splitlines()[1],
+                         '// @RNL(type="header") { @VERSION("0.4"); @USE-PACKAGE(name="rnl-std-all", version="0.4") }')
+        self.assertIn('{%in::pin #"R0":1}', starter)
+        self.assertIn('{#"R0":2 %out::pin}', starter)
 
         # 3. Create missing view types on ota_core (docs already exists from create_cell)
         head_cur = head2
@@ -86,6 +91,15 @@ class LocalLibraryUnitTests(unittest.TestCase):
             self.assertEqual(v_res["state"], "complete")
             self.assertEqual(v_res["view_id"], vid)
             head_cur = v_res["base_commit"]
+            if vid == "symbol":
+                symbol = self.wf.read("read_file", {
+                    "library_id": "analog", "cell_id": "ota_core", "path": v_res["entry"],
+                })["text"]
+                self.assertIn('@VERSION("0.4");', symbol)
+                self.assertIn('@PACKAGE(name="ota_core_symbol", version="0.1");', symbol)
+                self.assertIn('@USE-PACKAGE(name="rnl-std-basic", version="0.4")', symbol)
+                for index, pin in enumerate(("in", "out", "vdd", "vss"), 1):
+                    self.assertRegex(symbol, rf'%{pin} = \([^)]*\) @PIN\(terminal={index},')
 
         # Duplicate view (docs & veriloga) -> 409 conflict
         for dup_id, key in (("docs", "key-dup-docs1"), ("veriloga", "key-dup-va1")):

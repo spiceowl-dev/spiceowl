@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 import re
 
 from spiceowl._platform import chmod_private
+from spiceowl.rnl_headers import SPECTRE_HEADER, symbol_header
 
 SCHEMA = "circuitgit.library-workflow.v1"
 CATALOG_SCHEMA = "circuitgit.libraries.v1"
@@ -135,7 +136,7 @@ def default_cell_netlist(cell_id: str) -> str:
     safe = safe_subckt_id(cell_id)
     return (
         f"// ChipDock starter schematic for {safe}\n"
-        '// @RNL(type="header") { @VERSION("0.3") }\n'
+        f"{SPECTRE_HEADER}\n"
         "simulator lang=spectre\n"
         f"subckt {safe} IN OUT VDD VSS\n"
         "    R0 (IN OUT) resistor r=1k\n"
@@ -145,8 +146,8 @@ def default_cell_netlist(cell_id: str) -> str:
         '//   %out = $IO_PORT @ATTACH &"OUT" => @PLACE(12, 0) => @ORIENT("R180");\n'
         '//   %vdd = $IO_PORT @ATTACH &"VDD" => @PLACE(0, 10) => @ORIENT("R270");\n'
         '//   %vss = $IO_PORT @ATTACH &"VSS" => @PLACE(0, -10) => @ORIENT("R90");\n'
-        '//   &"IN" @WIRE(mode="straight") {%in:1 #"R0":1};\n'
-        '//   &"OUT" @WIRE(mode="straight") {#"R0":2 %out:1}\n'
+        '//   &"IN" @WIRE(mode="straight") {%in::pin #"R0":1};\n'
+        '//   &"OUT" @WIRE(mode="straight") {#"R0":2 %out::pin}\n'
         "// }\n"
         f"ends {safe}\n"
     )
@@ -159,13 +160,16 @@ def default_view_content(lid: str, cid: str, cell_name: str, vid: str) -> str:
     if vid == "symbol":
         sym, pkg = safe.upper(), f"{safe.lower()}_symbol"
         return (
-            '@RNL(type="header") {\n  @VERSION("0.3");\n'
-            f'  @PACKAGE(name="{pkg}", version="0.1")\n}}\n@RNL {{\n'
+            f"{symbol_header(pkg)}@RNL {{\n"
             f"  ${sym} = @DEFINE-SYMBOL(box=[-4, -3, 4, 3]) {{\n"
             "    @LINE {(-3, -2) (3, -2) (3, 2) (-3, 2) (-3, -2)};\n"
-            '    (-4, 0) @PIN(terminal=1, direction="left");\n'
-            '    (4, 0) @PIN(terminal=2, direction="right");\n'
-            '    ? @TEXT("${name}", key="name", halign="middle") => @PLACE(0, 3)\n'
+            "    @LINE {(-4, 0) (-3, 0)}; @LINE {(3, 0) (4, 0)};\n"
+            "    @LINE {(0, 3) (0, 2)}; @LINE {(0, -2) (0, -3)};\n"
+            '    %in = (-4, 0) @PIN(terminal=1, direction="left");\n'
+            '    %out = (4, 0) @PIN(terminal=2, direction="right");\n'
+            '    %vdd = (0, 3) @PIN(terminal=3, direction="up");\n'
+            '    %vss = (0, -3) @PIN(terminal=4, direction="down");\n'
+            '    ? @TEXT("${name}", key="name", halign="middle") => @PLACE(0, 4)\n'
             "  }\n}\n"
         )
     if vid == "veriloga":

@@ -1,4 +1,4 @@
-"""Universal Cadence Virtuoso OpenAccess -> RNL 0.3 geometry & symbol converter.
+"""Universal Cadence Virtuoso OpenAccess -> RNL 0.4 geometry & symbol converter.
 
 Works across arbitrary remote Cadence Virtuoso installations (IC6 / ICADVM / IC23)
 without requiring any custom third-party binary on the remote EDA server:
@@ -9,7 +9,7 @@ without requiring any custom third-party binary on the remote EDA server:
    graphics & pin offsets, wire paths, net labels, I/O pins, and Spectre CDF
    ``termOrder`` into bounded JSON (``oa_geometry.json``).
 3. ``inject_rnl_geometry()`` aligns that OA geometry with the Cadence ``si``
-   Spectre netlist and emits self-contained RNL 0.3 comments (``// @RNL { ... }``)
+   Spectre netlist and emits self-contained RNL 0.4 comments (``// @RNL { ... }``)
    directly inside each ``subckt ... ends`` block and the top-level circuit so the
    resulting ``.scs`` file BOTH simulates directly in Spectre AND renders with full
    Virtuoso coordinates, orientations, symbols, wires, labels, and hierarchy in
@@ -22,6 +22,8 @@ from collections import defaultdict
 import math
 import re
 from typing import Any
+
+from spiceowl.rnl_headers import SPECTRE_HEADER
 
 VALID_ORIENTS = frozenset({"R0", "R90", "R180", "R270", "MX", "MY", "MXR90", "MYR90"})
 _PRIMITIVE_NON_ELECTRICAL_LIBS = frozenset({"basic"})
@@ -653,47 +655,29 @@ def _build_symbol_definition(
                 rot = ", rotate=90" if orient in ("R90", "R270", "MXR90", "MYR90") else ""
                 stmts.append(f'    {_fmt_pt(lx, ly)} @TEXT({_rnl_quote(txt)}, size=1, halign="middle", valign="middle"{rot})')
 
-    # Pins
+    # A vector pin is one geometric anchor for all its electrical terminals.
     pin_local_coords: dict[int | str, tuple[float, float]] = {}
-    emitted_terminals: set[int | str] = set()
+    pins = []
     for tm in terms:
         tname = str(tm.get("name") or "").strip()
         if not tname or tname not in terminal_binding:
             continue
         bound = terminal_binding[tname]
-        if isinstance(bound, list):
-            members = [m for m in bound if m not in emitted_terminals]
-            if not members:
-                continue
-            ctr = _box_center(tm.get("bBox"))
-            if ctr is None:
-                continue
-            px, py = _scale_val(ctr[0], scale), _scale_val(ctr[1], scale)
-            add_xy(px, py)
-            for member in members:
-                emitted_terminals.add(member)
-                pin_local_coords[member] = (px, py)
-            values = ", ".join(
-                str(member) if isinstance(member, int) else _rnl_quote(member)
-                for member in members
-            )
-            stmts.append(
-                f"    {_fmt_pt(px, py)} @PIN(terminal=[{values}], label={_rnl_quote(tname)})"
-            )
-            continue
-        if bound in emitted_terminals:
-            continue
+        ids = bound if isinstance(bound, list) else [bound]
+        members = [m for m in ids if m not in pin_local_coords]
         ctr = _box_center(tm.get("bBox"))
-        if ctr is None:
+        if not members or ctr is None:
             continue
         px, py = _scale_val(ctr[0], scale), _scale_val(ctr[1], scale)
         add_xy(px, py)
-        emitted_terminals.add(bound)
-        pin_local_coords[bound] = (px, py)
-        if isinstance(bound, int):
-            stmts.append(f"    {_fmt_pt(px, py)} @PIN(terminal={bound})")
-        else:
-            stmts.append(f"    {_fmt_pt(px, py)} @PIN(terminal={_rnl_quote(bound)})")
+        for member in members:
+            pin_local_coords[member] = (px, py)
+        values = ", ".join(str(m) if isinstance(m, int) else _rnl_quote(m) for m in members)
+        if isinstance(bound, list):
+            values = f"[{values}], label={_rnl_quote(tname)}"
+        # The standard virtual role has a public ::pin endpoint.
+        pin_name = "%pin" if bound == "p" else f"%_pin_{len(pins) + 1}"
+        pins.append((pin_name, px, py, values))
 
     if not xs or not ys:
         bb = sym_data.get("bBox")
@@ -716,6 +700,13 @@ def _build_symbol_definition(
     # Ensure there is at least a subtle outline if symbol had no drawable geometry
     if not any(s.lstrip().startswith(("@LINE", "@RECTANGLE", "@CIRCLE", "@ARC")) for s in stmts):
         stmts.insert(0, f"    @RECTANGLE {{{_fmt_pt(min_x, min_y)} {_fmt_pt(max_x, max_y)}}}")
+
+    # RNL 0.4 label stubs require an outward direction. OA's input/output
+    # property is electrical, so use the nearest edge in symbol-local space.
+    for pin_name, px, py, values in pins:
+        distances = {"left": px - min_x, "right": max_x - px, "down": py - min_y, "up": max_y - py}
+        direction = min(distances, key=distances.__getitem__)
+        stmts.append(f'    {pin_name} = {_fmt_pt(px, py)} @PIN(terminal={values}, direction="{direction}")')
 
     if emit_labels:
         nx, ny = name_pos if name_pos is not None else (max_x + 0.5, max_y + 0.5)
@@ -971,13 +962,13 @@ def _build_cell_rnl_block(
                     if sym_data and (sym_data.get("terms") or []):
                         t0 = str(sym_data["terms"][0].get("name") or "").strip()
                         if t0:
-                            cache_key = (f"tap:{mkey}", ((t0, 1),))
+                            cache_key = (f"tap:{mkey}", ((t0, "p"),))
                             if cache_key not in sym_cache:
                                 tap_sym_var = f"%symbol_{len(sym_cache)}"
                                 sym_def, tap_pin_locals = _build_symbol_definition(
                                     sym_data,
                                     tap_sym_var,
-                                    terminal_binding={t0: 1},
+                                    terminal_binding={t0: "p"},
                                     is_block_symbol=False,
                                     emit_labels=False,
                                 )
@@ -988,11 +979,12 @@ def _build_cell_rnl_block(
                     if tap_sym_var:
                         tvar = f"%tap_{tap_counter}"
                         tap_counter += 1
+                        tap_kind = "$GROUND" if icell.lower() == "gnd" or tap_net == "0" else "$SUPPLY"
                         statements.append(
-                            f"  {tvar} = $IO_PORT @ATTACH &{_rnl_quote(tap_net)} => @PLACE({_fmt_num(ox)}, {_fmt_num(oy)}) => @ORIENT({_rnl_quote(orient)})"
+                            f"  {tvar} = {tap_kind} @ATTACH &{_rnl_quote(tap_net)} => @PLACE({_fmt_num(ox)}, {_fmt_num(oy)}) => @ORIENT({_rnl_quote(orient)})"
                         )
                         statements.append(f"  {tvar} @SET-SYMBOL {tap_sym_var}")
-                        lx, ly = tap_pin_locals.get(1, (0.0, 0.0))
+                        lx, ly = tap_pin_locals.get("p", (0.0, 0.0))
                         wx, wy = _transform_point(lx, ly, ox, oy, orient)
                         port_world_lookup[_snap_key(wx, wy)] = (tvar, tap_net)
                         stats["ports"] += 1
@@ -1120,7 +1112,7 @@ def _build_cell_rnl_block(
                     statements.append(
                         '  %output_port_symbol = @DEFINE-SYMBOL(box=[0, -1, 2, 1]) {\n'
                         '    @LINE(fill="linecolor", linestyle="none") {(0, -0.9) (0, 0.9) (1.1, 0.9) (2, 0) (1.1, -0.9) (0, -0.9)};\n'
-                        '    (0, 0) @PIN(terminal=1, direction="left");\n'
+                        '    %pin = (0, 0) @PIN(terminal="p", direction="left");\n'
                         '    ? @TEXT("${name}", key="name", halign="middle") => @PLACE(1, 1.6)\n'
                         '  }'
                     )
@@ -1131,7 +1123,7 @@ def _build_cell_rnl_block(
                     statements.append(
                         '  %input_port_symbol = @DEFINE-SYMBOL(box=[-2, -1, 0, 1]) {\n'
                         '    @LINE(fill="linecolor", linestyle="none") {(-2, -0.9) (-2, 0.9) (-0.9, 0.9) (0, 0) (-0.9, -0.9) (-2, -0.9)};\n'
-                        '    (0, 0) @PIN(terminal=1, direction="right");\n'
+                        '    %pin = (0, 0) @PIN(terminal="p", direction="right");\n'
                         '    ? @TEXT("${name}", key="name", halign="middle") => @PLACE(-1, 1.6)\n'
                         '  }'
                     )
@@ -1146,12 +1138,15 @@ def _build_cell_rnl_block(
             # connected through the bus wires and symbol pin arrays.
             display_name = port_names[0]
             hidden_members = port_names[1:]
-            if hidden_members:
+            if hidden_members and not is_top:
                 hidden_set = " ".join(f"&{_rnl_quote(name)}" for name in hidden_members)
                 statements.append(f"  {{{hidden_set}}} @REMOVE-FROM $PORT_FILL_SET")
+            # A top-level OA pin is a local net in a flat SI export. Only
+            # subckt ports satisfy the RNL 0.4 $IO_PORT net assertion.
+            port_kind = "$NET_LABEL" if is_top else "$IO_PORT"
             pvar = f"%port_{idx}"
             statements.append(
-                f"  {pvar} = $IO_PORT @ATTACH &{_rnl_quote(display_name)} => @PLACE({_fmt_num(px)}, {_fmt_num(py)}) => @ORIENT({_rnl_quote(orient)})"
+                f"  {pvar} = {port_kind} @ATTACH &{_rnl_quote(display_name)} => @PLACE({_fmt_num(px)}, {_fmt_num(py)}) => @ORIENT({_rnl_quote(orient)})"
             )
             statements.append(f"  {pvar} @SET-SYMBOL {psym}")
             statements.append(f"  {pvar} @TEXT({_rnl_quote(raw_tname)}, key=\"name\")")
@@ -1187,7 +1182,7 @@ def _build_cell_rnl_block(
                     return f"#{_rnl_quote(iname)}:{tid}"
                 return f"#{_rnl_quote(iname)}:{_rnl_quote(tid)}"
         if sk in port_world_lookup and port_world_lookup[sk][1] in nets:
-            return f"{port_world_lookup[sk][0]}:1"
+            return f"{port_world_lookup[sk][0]}::pin"
         if sk not in point_vars:
             pvar = f"%p{len(point_vars)}"
             point_vars[sk] = pvar
@@ -1258,7 +1253,7 @@ def inject_rnl_geometry(
     netlist_text: str,
     oa_geometry: dict[str, Any],
 ) -> tuple[str, dict[str, Any]]:
-    """Inject RNL 0.3 geometry blocks into a Spectre netlist exported by Cadence ``si``.
+    """Inject RNL 0.4 geometry blocks into a Spectre netlist exported by Cadence ``si``.
 
     Returns ``(annotated_netlist_text, summary_stats)``.
     """
@@ -1310,18 +1305,18 @@ def inject_rnl_geometry(
     raw_lines = netlist_text.splitlines()
     out_lines: list[str] = []
     # RNL spec 2.2: line 1 of a SPICE/Spectre file is the title line and is never read as RNL.
-    # Always place the RNL 0.3 header record on line 2 so both Spectre and RNL parsers accept it cleanly.
+    # Always place the RNL 0.4 header record on line 2 so both Spectre and RNL parsers accept it cleanly.
     start_idx = 0
     if '@RNL(type="header")' not in netlist_text:
         if raw_lines and raw_lines[0].lstrip().startswith(("//", "*")):
             out_lines.append(raw_lines[0])
-            out_lines.append('// @RNL(type="header") { @VERSION("0.3") }')
+            out_lines.append(SPECTRE_HEADER)
             if 0 in insertions:
                 out_lines.extend(insertions[0])
             start_idx = 1
         else:
             out_lines.append("// Exported from Cadence Virtuoso schematic")
-            out_lines.append('// @RNL(type="header") { @VERSION("0.3") }')
+            out_lines.append(SPECTRE_HEADER)
     for idx in range(start_idx, len(raw_lines)):
         out_lines.append(raw_lines[idx])
         if idx in insertions:

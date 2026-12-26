@@ -96,7 +96,7 @@ _OWNER = [
             'query': {'type': 'string', 'minLength': 1, 'maxLength': 512},
             'max_depth': {'type': 'integer', 'minimum': 1, 'maximum': 6},
         }), 'read'),
-    _definition('spiceowl_library_open', 'Read-only open a remote netlist or export a Virtuoso OA schematic (with Maestro simulation setup and RNL 0.3 geometry) directly into the user webpage editor and Library Manager state. Remote import only. Use chipdock_workbench read_design for local managed Cells. Does not write remote files or launch simulation.',
+    _definition('spiceowl_library_open', 'Read-only open a remote netlist or export a Virtuoso OA schematic (with Maestro simulation setup and RNL 0.4 geometry) directly into the user webpage editor and Library Manager state. Remote import only. Use chipdock_workbench read_design for local managed Cells. Does not write remote files or launch simulation.',
         _object({
             'host_id': _ID,
             'mode': {'type': 'string', 'enum': ['schematic', 'netlist']},
