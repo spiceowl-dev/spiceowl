@@ -13,6 +13,7 @@ from spiceowl._platform import default_state_dir, windows_no_window_kwargs
 from spiceowl.local_library_deps import (
     DELETE_SCOPES,
     collect_view_removable_paths,
+    external_model_usage,
     find_dependents, clone_text, plan_import, resolve_design, save_design,
 )
 from spiceowl.local_library_templates import (
@@ -441,6 +442,10 @@ class LocalLibraryWorkflow:
             definition = scan(scs_path, scs_text)
         except DomainError as exc:
             raise LocalLibraryError("invalid_design", str(exc), 409) from exc
+        if not req_ext and external_model_usage(
+            self, scs_path, scs_text, dependencies, external=manifest.get("model_bindings", {})
+        ):
+            req_ext = True
         validate_text_content(readme_path, readme_text)
 
         schematic_view: dict = {"id": "schematic", "label": "Schematic", "kind": "rnl", "entry": scs_path, "files": [scs_path, *attachments]}
