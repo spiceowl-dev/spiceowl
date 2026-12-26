@@ -1,26 +1,5 @@
 'use strict';
 /* SpiceOwl Web — Direct simulation refresh, watch scripts, reports, Markdown, and Agent setup. */
-function renderLocalEdaOnboardingPanel() {
-  const st = wizardState.status;
-  const aliases = st?.ssh_aliases || [];
-  const hosts = st?.workspace?.hosts || state.hosts || [];
-  const templates = st?.templates || [];
-  const activeTpl = templates.find(t => t.id === wizardDraft.template_id) || templates[0] || null;
-  const fRun = wizardState.firstSim?.run || null;
-  const selHostId = wizardDraft.selected_host_id || hosts[0]?.host_id || '';
-  const fTerminal = fRun && ['simulator_complete_pending_measurements', 'simulator_failed', 'job_setup_failed', 'input_hash_failure'].includes(fRun.state);
-
-  let html = `<section class="panel wizard-eda-panel">`;
-  html += `<div class="wizard-step-block"><h3>跑一条零 PDK 烟雾仿真（1-3 秒验证远端仿真器）</h3><form id="wizard-first-sim-form"><div class="direct-grid"><label>目标服务器<select id="wiz-target-host" ${hosts.length ? '' : 'disabled'}>${hosts.length ? hosts.map(h => `<option value="${escape(h.host_id)}" ${h.host_id === selHostId ? 'selected' : ''}>${escape(h.label)}${h.last_probe?.identity?.verified ? ' · 已就绪 ✓' : ''}</option>`).join('') : '<option value="">请先点击上方服务器完成连通</option>'}</select></label><label>执行方式<select id="wiz-backend"><option value="ssh_direct" ${wizardDraft.backend === 'ssh_direct' ? 'selected' : ''}>SSH 直连工作站</option><option value="lsf" ${wizardDraft.backend === 'lsf' ? 'selected' : ''}>LSF 集群 (bsub)</option><option value="slurm" ${wizardDraft.backend === 'slurm' ? 'selected' : ''}>Slurm 集群 (sbatch)</option></select></label><label>烟雾网表<select id="wiz-template">${templates.map(t => `<option value="${escape(t.id)}" ${t.id === wizardDraft.template_id ? 'selected' : ''}>${escape(t.title)}</option>`).join('')}<option value="custom" ${wizardDraft.template_id === 'custom' ? 'selected' : ''}>自定义粘贴网表 (.scs / .sp)</option></select></label>${wizardDraft.backend === 'lsf' ? `<label>LSF Queue<input id="wiz-queue" value="${escape(wizardDraft.queue)}" required placeholder="analog_short"></label>` : wizardDraft.backend === 'slurm' ? `<label>Slurm Partition<input id="wiz-partition" value="${escape(wizardDraft.partition)}" required placeholder="sim_compute"></label>` : `<label>远端目录<input id="wiz-remote-root" value="${escape(wizardDraft.remote_root)}" placeholder=".spiceowl-runs"></label>`}</div>${wizardDraft.template_id === 'custom' ? `<textarea id="wiz-custom-netlist" class="direct-netlist" placeholder="在此粘贴你的 Spectre 或 ngspice 网表…">${escape(wizardDraft.custom_netlist)}</textarea>` : (activeTpl ? `<p class="subtle-note">${escape(activeTpl.description)}</p>` : '')}<div class="direct-actions"><button type="submit" class="button primary small" ${wizardState.busy || !hosts.length ? 'disabled' : ''}>准备烟雾仿真 (Prepare)</button></div></form>`;
-  if (fRun) {
-    html += `<div class="direct-rec-card" style="margin-top:10px"><div class="section-title"><strong><code>${escape(fRun.run_id)}</code>（${escape(fRun.host_id)} · ${escape(fRun.simulator)}）</strong>${directRunChip(fRun)}</div><div class="direct-actions"><button type="button" class="button secondary small" data-action="wizard-sim-op" data-op="stage" data-id="${escape(fRun.run_id)}" ${wizardState.busy || !['prepared', 'stage_incomplete'].includes(fRun.state) ? 'disabled' : ''}>① 上传</button><button type="button" class="button primary small" data-action="wizard-sim-op" data-op="launch" data-id="${escape(fRun.run_id)}" ${wizardState.busy || fRun.state !== 'staged' || fRun.dispatch_claimed ? 'disabled' : ''}>② 启动</button><button type="button" class="button secondary small" data-action="wizard-sim-op" data-op="status" data-id="${escape(fRun.run_id)}" ${wizardState.busy || fRun.state === 'prepared' ? 'disabled' : ''}>③ 状态</button><button type="button" class="button primary small" data-action="wizard-sim-op" data-op="collect" data-id="${escape(fRun.run_id)}" ${wizardState.busy || !fTerminal || fRun.collection_phase === 'complete' ? 'disabled' : ''}>④ 收集波形</button><button type="button" class="button secondary small" data-action="wizard-goto" data-route="#direct" data-tab="runs" data-run="${escape(fRun.run_id)}" data-batch="">查看完整报告 →</button></div>${fRun.last_error ? `<p class="error-text">${escape(fRun.last_error.message || fRun.last_error.code)}</p>` : ''}</div>`;
-  }
-  html += `</div>`;
-  html += `<details class="host-form-details"><summary>高级：手动覆盖远端身份或自定义仿真器绝对路径</summary><form id="wizard-host-form" style="margin-top:10px"><div class="direct-grid">${aliases.length ? `<label class="direct-wide">SSH 别名<select id="wiz-alias-pick"><option value="">— 选择别名 —</option>${aliases.map(a => `<option value="${escape(a.alias)}" ${a.alias === wizardDraft.alias_pick ? 'selected' : ''}>${escape(a.alias)}</option>`).join('')}</select></label>` : ''}<label>SSH 别名<input id="wiz-ssh-target" value="${escape(wizardDraft.ssh_target)}" required placeholder="eda-sim"></label><label>服务器 ID<input id="wiz-host-id" value="${escape(wizardDraft.host_id)}" required pattern="[A-Za-z0-9][A-Za-z0-9_\\-]*" placeholder="eda-sim-01"></label><label>远端 hostname<input id="wiz-expected-host" value="${escape(wizardDraft.expected_host)}" required placeholder="sim-node-01"></label><label>远端用户名<input id="wiz-expected-user" value="${escape(wizardDraft.expected_user)}" required placeholder="your_user"></label><label>仿真器<select id="wiz-simulator"><option value="spectre" ${wizardDraft.simulator === 'spectre' ? 'selected' : ''}>Cadence Spectre</option><option value="ngspice" ${wizardDraft.simulator === 'ngspice' ? 'selected' : ''}>ngspice</option></select></label><label>仿真器绝对路径（可选）<input id="wiz-sim-exe" value="${escape(wizardDraft.simulator_executable)}" placeholder="/opt/cadence/tools/bin/spectre"></label></div><div class="direct-actions"><button type="submit" class="button secondary small" data-probe="0" ${wizardState.busy ? 'disabled' : ''}>仅保存</button><button type="button" class="button primary small" data-action="wizard-register-probe" ${wizardState.busy ? 'disabled' : ''}>保存并校验</button></div></form></details>`;
-  html += `</section>`;
-  return html;
-}
-
 function clearDirectLivePoll() {
   if (directState.directPollTimer !== null) {
     if (typeof clearInterval === 'function') clearInterval(directState.directPollTimer);
@@ -62,7 +41,6 @@ async function pollDirectRunsSilently() {
       directState.detail = detail.run;
       directState.report = detail.report || null;
       directState.aiReport = detail.ai_report || null;
-      directState.wfIndex = detail.waveforms || null;
     }
     renderSidebarRecentRuns();
     const activeEl = document.activeElement;
@@ -114,7 +92,6 @@ async function refreshDirect() {
   }
   directState.loading = true;
   directState.pendingRefresh = false;
-  let shouldAutoPlotWf = false;
   try {
     const data = await api('/api/direct/runs');
     directState.runs = Array.isArray(data.runs) ? data.runs : [];
@@ -125,26 +102,17 @@ async function refreshDirect() {
     if (location.hash === '#overview' && overviewState.selectedRunId && directState.runs.some(r => r.run_id === overviewState.selectedRunId)) {
       directState.selectedId = overviewState.selectedRunId;
     } else if (!directState.selectedId || !directState.runs.some(r => r.run_id === directState.selectedId)) {
-      const wfRun = directState.runs.find(r => r.run_id === 'demo-psfbin-500c');
-      directState.selectedId = (directState.activeTab === 'waveforms' && wfRun) ? wfRun.run_id : (directState.runs[0]?.run_id || null);
+      directState.selectedId = directState.runs[0]?.run_id || null;
     }
-    const prevRunId = directState.detail?.run_id || null;
     if (directState.selectedId) {
       const detail = await api(`/api/direct/runs/${encodeURIComponent(directState.selectedId)}`);
       directState.detail = detail.run;
       directState.report = detail.report || null;
       directState.aiReport = detail.ai_report || null;
-      directState.wfIndex = detail.waveforms || null;
-      syncWaveformSelection(prevRunId !== directState.selectedId);
-      if (directState.activeTab === 'waveforms' && directState.wfIndex?.datasets?.length && !directState.wfQuery) {
-        shouldAutoPlotWf = true;
-      }
     } else {
       directState.detail = null;
       directState.report = null;
       directState.aiReport = null;
-      directState.wfIndex = null;
-      syncWaveformSelection(true);
     }
     const qParams = new URLSearchParams();
     if (directState.recoveryQuery.trim()) qParams.set('q', directState.recoveryQuery.trim());
@@ -161,21 +129,6 @@ async function refreshDirect() {
       directState.recoveryDetail = await api(`/api/direct/recovery-reports/${encodeURIComponent(directState.selectedRecoveryId)}`);
     } else {
       directState.recoveryDetail = null;
-    }
-    const bList = await api('/api/direct/batches');
-    directState.batches = Array.isArray(bList.batches) ? bList.batches : [];
-    if (directState.selectedBatchId && !directState.batches.some(b => b.batch_id === directState.selectedBatchId)) {
-      directState.selectedBatchId = directState.batches[0]?.batch_id || null;
-    } else if (!directState.selectedBatchId && directState.batches.length) {
-      directState.selectedBatchId = directState.batches[0].batch_id;
-    }
-    if (directState.selectedBatchId) {
-      directState.batchDetail = await api(`/api/direct/batches/${encodeURIComponent(directState.selectedBatchId)}`);
-      const mKeys = Object.keys(directState.batchDetail?.summary?.metric_stats || {});
-      if (!mKeys.includes(directState.batchMetric)) directState.batchMetric = mKeys[0] || '';
-    } else {
-      directState.batchDetail = null;
-      directState.batchMetric = '';
     }
     try {
       const wData = await api('/api/direct/watch-events');
@@ -199,10 +152,6 @@ async function refreshDirect() {
       directState.pendingRefresh = false;
       void refreshDirect();
     }
-  }
-  if (shouldAutoPlotWf && location.hash === '#direct') {
-    await runWaveformQuery();
-    if (directState.wfClock || directState.wfPeriod) await runWaveformCycles();
   }
 }
 

@@ -109,7 +109,7 @@ _OWNER = [
     _definition('spiceowl_ui_configure', 'Update any option on the active SpiceOwl webpage immediately (target server, simulator, backend, CPUs, memory, wall time, output format, run name, netlist text, surgical netlist_edits, or appended statements, include dirs, remote env, LSF/Slurm scheduler, overnight recovery policy, or active page/tab: setup, recovery on direct; overview for run history & control). Only updates UI drafts and view options. For managed source edits use chipdock_workbench. This tool neither writes library files nor launches simulation.',
         _object({
             'page': {'type': 'string', 'enum': ['quickstart', 'hosts', 'direct', 'overview', 'agents']},
-            'direct_tab': {'type': 'string', 'enum': ['setup', 'runs', 'recovery', 'watch', 'monitor', 'waveforms', 'batch']},
+            'direct_tab': {'type': 'string', 'enum': ['setup', 'recovery']},
             'host_id': _ID,
             'target_mode': {'type': 'string', 'enum': ['host', 'pool']},
             'simulator': {'type': 'string', 'enum': ['spectre', 'ngspice']},
@@ -139,7 +139,6 @@ _OWNER = [
             'remote_root': {'type': 'string', 'maxLength': 256},
             'scheduler': _JSON,
             'recovery_policy': _JSON,
-            'batch': _JSON,
         }), 'read'),
     _definition('spiceowl_open_ui', 'Open SpiceOwl UI or report. Return markdown_link; use available host preview if requested.',
         _object({

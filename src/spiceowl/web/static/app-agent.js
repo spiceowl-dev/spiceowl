@@ -294,25 +294,8 @@ function applyAgentUiPatch(patch) {
       }
       changed.push('recovery_policy');
     }
-    if (data.batch && typeof data.batch === 'object') {
-      const b = data.batch;
-      for (const k of Object.keys(batchDraft)) {
-        if (b[k] !== undefined) {
-          batchDraft[k] = Array.isArray(b[k]) ? b[k].join(', ') : b[k];
-        }
-      }
-      changed.push('batch');
-    }
     if (typeof data.direct_tab === 'string') {
-      const tabMap = {watch: 'recovery', monitor: 'runs'};
-      let mapped = tabMap[data.direct_tab] || data.direct_tab;
-      if (!isPublicDemo()) {
-        if (['runs', 'waveforms', 'batch', 'batches'].includes(mapped)) {
-          if (!data.page) data.page = 'overview';
-          mapped = 'setup';
-        }
-      }
-      directState.activeTab = mapped;
+      directState.activeTab = data.direct_tab === 'recovery' ? 'recovery' : 'setup';
       changed.push('direct_tab');
     }
     if (typeof data.page === 'string' && location.hash !== `#${data.page}`) {
@@ -935,10 +918,6 @@ function nativeChat() {
   return html;
 }
 
-function planSummary(plan) {
-  return `<div class="plan-summary"><strong>${escape(title(plan.status))} · ${escape(plan.host_id || 'No host selected')}</strong><p>${escape(plan.reason)}</p><p>Origin: ${escape(title(plan.source_kind))}<br>Reference: ${escape(plan.origin?.input_ref || plan.native_run_ref || 'Unknown')}<br>Resources are not reserved. No simulation has been launched.</p><details><summary>View plan record</summary><pre class="plan-json">${escape(JSON.stringify(plan, null, 2))}</pre></details></div>`;
-}
-
 function renderNativeResponse() {
   const target = $('#native-response');
   if (!target) return;
@@ -1339,11 +1318,11 @@ document.addEventListener('click', async event => {
   }
   if (action === 'close-pool-dialog') { $('#pool-dialog').close(); return; }
   if (action === 'host-select-all') {
-    if (!poolScanning && state.hosts.length <= 32) { selectedHostIds = new Set(state.hosts.map(host => host.host_id)); invalidateHostPlans(); }
+    if (!poolScanning && state.hosts.length <= 32) { selectedHostIds = new Set(state.hosts.map(host => host.host_id)); }
     updateHostSelectionUI(); return;
   }
   if (action === 'host-select-none') {
-    if (!poolScanning) { selectedHostIds = new Set(); invalidateHostPlans(); }
+    if (!poolScanning) { selectedHostIds = new Set(); }
     updateHostSelectionUI(); return;
   }
   button.disabled = true;
@@ -1353,11 +1332,11 @@ document.addEventListener('click', async event => {
       if (!isPublicDemo()) return;
       await api('/api/demo/reset', {method: 'POST'});
       routeEpoch++; selectedSession = null; sessionView = null; selectedConnection = '';
-      selectedQa = null; qaView = null; selectedHostIds = null; placement = null; executionPlan = null;
+      selectedQa = null; qaView = null; selectedHostIds = null;
       draftQuestion = 'Explain this run and suggest the next read-only check.';
       demoPendingRequests.clear();
-      directState.loaded = false; directState.wfQuery = null; directState.wfCycles = null;
-      directState.selectedId = null; directState.selectedBatchId = null; directState.aiReport = null; directState.scopeReports = []; directState.activeTab = 'waveforms';
+      directState.loaded = false;
+      directState.selectedId = null; directState.aiReport = null; directState.scopeReports = []; directState.activeTab = 'setup';
       resetWatchScriptState();
       clearDirectLivePoll();
       closeReportModal();
@@ -1373,7 +1352,7 @@ document.addEventListener('click', async event => {
         directDraft.target_mode = 'host';
         directDraft.host_id = best;
       }
-      directState.activeTab = isPublicDemo() ? 'waveforms' : 'setup';
+      directState.activeTab = 'setup';
       location.hash = '#direct';
       return;
     }
@@ -1625,7 +1604,6 @@ document.addEventListener('click', async event => {
       poolScanning = true; button.textContent = 'Checking selected hosts…'; updateHostSelectionUI();
       try {
         const result = await api('/api/hosts/scan', {method: 'POST', body: {host_ids}});
-        placement = null; executionPlan = null;
         toast(`Pool check saved. ${result.results.filter(r => r.error).length} host(s) remain unknown or incomplete.`);
       } finally { poolScanning = false; updateHostSelectionUI(); }
     }
@@ -1663,20 +1641,15 @@ document.addEventListener('click', async event => {
     return;
   }
   if (action === 'goto') {
-    const route = button.dataset.route || '#overview';
+    let route = button.dataset.route || '#overview';
     const targetTab = button.dataset.tab || '';
     const targetRun = button.dataset.run || '';
-    const targetBatch = button.dataset.batch || '';
-    if (targetTab) directState.activeTab = targetTab;
-    if (targetRun) directState.selectedId = targetRun;
-    if (targetBatch) directState.selectedBatchId = targetBatch;
+    if (['runs','waveforms','batch','batches'].includes(targetTab)) route = '#overview';
+    if (targetTab === 'setup' || targetTab === 'recovery') directState.activeTab = targetTab;
+    if (targetRun) overviewState.selectedRunId = directState.selectedId = targetRun;
     location.hash = route;
     if (route === '#direct') {
       await refreshDirect();
-      if (targetTab === 'waveforms' || targetRun === 'demo-psfbin-500c') {
-        if (!directState.wfQuery) await runWaveformQuery();
-        if (!directState.wfCycles && (directState.wfClock || directState.wfPeriod)) await runWaveformCycles();
-      }
     }
     return;
   }
@@ -1692,22 +1665,6 @@ document.addEventListener('click', async event => {
     } catch (error) { wizardState.error = error.message; toast(error.message); }
     finally { wizardState.busy = false; await refreshWizard(); }
     return;
-  }
-  if (action === 'register-probe') {
-    await submitWizardHost(true);
-    return;
-  }
-  if (action === 'sim-op') {
-    const op = button.dataset.op, id = button.dataset.id;
-    if (!op || !id) return;
-    wizardState.busy = true; wizardState.error = null; render();
-    try {
-      const body = op === 'launch' ? {recheck_resources: false} : {};
-      const res = await api(`/api/direct/runs/${encodeURIComponent(id)}/${op}`, {method: 'POST', body});
-      if (res.run) wizardState.firstSim = {...(wizardState.firstSim || {}), run: res.run, report: res.report || null};
-      toast(`首个仿真操作 ${op} 已完成。`);
-    } catch (error) { wizardState.error = error.message; toast(error.message); }
-    finally { wizardState.busy = false; await refreshWizard(); }
   }
 });
 

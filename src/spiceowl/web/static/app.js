@@ -1,102 +1,5 @@
 'use strict';
-/* SpiceOwl Web — Host forms, placement engine, page router, event delegation, and bootstrap. */
-async function submitWizardHost(probeAfter = false) {
-  if (wizardState.busy) return;
-  const payload = {
-    host_id: wizardDraft.host_id.trim(),
-    label: (wizardDraft.label || wizardDraft.host_id).trim(),
-    ssh_target: wizardDraft.ssh_target.trim(),
-    expected_host: wizardDraft.expected_host.trim(),
-    expected_user: wizardDraft.expected_user.trim(),
-    simulator: wizardDraft.simulator || 'spectre',
-    simulator_executable: wizardDraft.simulator_executable.trim() || null,
-    probe: !!probeAfter,
-  };
-  if (!payload.host_id || !payload.ssh_target || !payload.expected_host || !payload.expected_user) {
-    wizardState.error = '请完整填写服务器 ID、OpenSSH 别名、期望远端主机名与用户名。';
-    render();
-    return;
-  }
-  wizardState.busy = true; wizardState.error = null; render();
-  try {
-    const res = await api('/api/wizard/register-host', {method: 'POST', body: payload});
-    wizardState.lastProbe = res.probe || null;
-    wizardDraft.selected_host_id = res.host.host_id;
-    await refresh();
-    toast(probeAfter
-      ? (res.probe?.identity?.verified && !res.probe?.error ? `服务器 ${res.host.host_id} 验证通过！可以继续第 3 步。` : '服务器已登记，但连接验证未通过，请查看提示。')
-      : `服务器 ${res.host.host_id} 已登记到本地。`);
-  } catch (error) { wizardState.error = error.message; toast(error.message); }
-  finally { wizardState.busy = false; await refreshWizard(); }
-}
-
-// Interactive waveform drag-to-zoom & trend click-to-drill-down
-let wfDrag = null;
-function svgClientToViewX(svg, clientX) {
-  const rect = svg.getBoundingClientRect();
-  const W = Number(svg.dataset.w || 760);
-  if (!rect.width) return 0;
-  return ((clientX - rect.left) / rect.width) * W;
-}
-document.addEventListener('pointerdown', event => {
-  const svg = event.target.closest('svg[data-wf-zoom-svg="1"]');
-  if (!svg || directState.wfBusy) return;
-  const padL = Number(svg.dataset.padl || 66), padR = Number(svg.dataset.padr || 18), W = Number(svg.dataset.w || 760);
-  const x = Math.max(padL, Math.min(W - padR, svgClientToViewX(svg, event.clientX)));
-  if (directState.wfToolMode === 'cursor') {
-    const plotW = W - padL - padR;
-    const xMin = Number(svg.dataset.xmin), xMax = Number(svg.dataset.xmax);
-    const valX = xMin + ((x - padL) / Math.max(1, plotW)) * (xMax - xMin);
-    if (directState.wfCursorNext === 'A') {
-      directState.wfCursorA = valX;
-      directState.wfCursorNext = 'B';
-    } else {
-      directState.wfCursorB = valX;
-      directState.wfCursorNext = 'A';
-    }
-    render();
-    return;
-  }
-  wfDrag = {svg, startX: x, curX: x, padL, padR, W};
-  const brush = svg.querySelector('.wf-zoom-brush');
-  if (brush) { brush.setAttribute('x', x); brush.setAttribute('width', '0'); brush.hidden = false; }
-});
-document.addEventListener('pointermove', event => {
-  if (!wfDrag) return;
-  const x = Math.max(wfDrag.padL, Math.min(wfDrag.W - wfDrag.padR, svgClientToViewX(wfDrag.svg, event.clientX)));
-  wfDrag.curX = x;
-  const brush = wfDrag.svg.querySelector('.wf-zoom-brush');
-  if (brush) {
-    brush.setAttribute('x', Math.min(wfDrag.startX, x).toFixed(1));
-    brush.setAttribute('width', Math.abs(x - wfDrag.startX).toFixed(1));
-  }
-});
-document.addEventListener('pointerup', async () => {
-  if (!wfDrag) return;
-  const d = wfDrag; wfDrag = null;
-  const brush = d.svg.querySelector('.wf-zoom-brush');
-  if (brush) brush.hidden = true;
-  if (Math.abs(d.curX - d.startX) < 12) return;
-  const plotW = d.W - d.padL - d.padR;
-  const xMin = Number(d.svg.dataset.xmin), xMax = Number(d.svg.dataset.xmax);
-  const f0 = (Math.min(d.startX, d.curX) - d.padL) / plotW;
-  const f1 = (Math.max(d.startX, d.curX) - d.padL) / plotW;
-  const newMin = xMin + f0 * (xMax - xMin);
-  const newMax = xMin + f1 * (xMax - xMin);
-  if (newMax > newMin) await runWaveformQuery({xMin: String(newMin), xMax: String(newMax)});
-});
-document.addEventListener('click', async event => {
-  const svg = event.target.closest('svg[data-wf-trend-svg="1"]');
-  if (!svg || directState.wfBusy) return;
-  const count = Number(svg.dataset.count || 0);
-  if (count <= 0) return;
-  const padL = Number(svg.dataset.padl || 66), padR = Number(svg.dataset.padr || 18), W = Number(svg.dataset.w || 760);
-  const x = Math.max(padL, Math.min(W - padR, svgClientToViewX(svg, event.clientX)));
-  const frac = (x - padL) / Math.max(1, W - padL - padR);
-  const idx = Math.max(0, Math.min(count - 1, Math.round(frac * Math.max(0, count - 1))));
-  await runWaveformCycles(idx);
-});
-
+/* SpiceOwl Web — Host forms, page router, event delegation, and bootstrap. */
 $('#connection-form').addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -138,7 +41,6 @@ $('#host-form').addEventListener('submit', async event => {
   try {
     await api('/api/hosts', {method: 'POST', body: profile});
     $('#host-dialog').close(); form.reset();
-    placement = null; executionPlan = null;
     await refresh(); render(); toast('Host registered locally. Use Check connection to verify it.');
   } catch (error) {
     if ($('#host-dialog').open) $('#host-form-error').textContent = error.message;
@@ -170,7 +72,6 @@ $('#pool-import-form').addEventListener('submit', async event => {
     setHostFormBusy(form, true);
     await api('/api/hosts/import-pool', {method: 'POST', body: request});
     $('#pool-dialog').close(); form.reset(); resetPoolPreview();
-    placement = null; executionPlan = null;
     await refresh(); render(); toast('Pool registered locally. Use Check selected hosts to verify the hosts and resources.');
   } catch (error) {
     if ($('#pool-dialog').open) $('#pool-form-error').textContent = error.message;
@@ -209,25 +110,6 @@ document.addEventListener('input', event => {
   };
   if (directInputs[event.target.id]) directDraft[directInputs[event.target.id]] = event.target.value;
   if (event.target.id === 'direct-rec-query') directState.recoveryQuery = event.target.value;
-  if (event.target.id === 'wf-xmin') directState.wfWindow.xMin = event.target.value;
-  if (event.target.id === 'wf-xmax') directState.wfWindow.xMax = event.target.value;
-  if (event.target.id === 'wf-maxpts') directState.wfMaxPoints = Number(event.target.value) || 1200;
-  if (event.target.id === 'wf-period') directState.wfPeriod = event.target.value;
-  if (event.target.id === 'wf-jump-cycle') directState.wfJumpCycle = event.target.value;
-  const batchInputs = {
-    'batch-id': 'batch_id', 'batch-corners': 'corners', 'batch-voltages': 'voltages',
-    'batch-temps': 'temps', 'batch-mc-samples': 'mc_samples', 'batch-mc-seed': 'mc_base_seed',
-    'batch-max-conc': 'max_concurrency', 'batch-spec-name': 'spec_name',
-    'batch-spec-signal': 'spec_signal', 'batch-spec-min': 'spec_min', 'batch-spec-max': 'spec_max',
-  };
-  if (batchInputs[event.target.id]) batchDraft[batchInputs[event.target.id]] = event.target.value;
-  const wizInputs = {
-    'wiz-ssh-target': 'ssh_target', 'wiz-host-id': 'host_id', 'wiz-expected-host': 'expected_host',
-    'wiz-expected-user': 'expected_user', 'wiz-sim-exe': 'simulator_executable',
-    'wiz-queue': 'queue', 'wiz-partition': 'partition', 'wiz-remote-root': 'remote_root',
-    'wiz-custom-netlist': 'custom_netlist',
-  };
-  if (wizInputs[event.target.id]) wizardDraft[wizInputs[event.target.id]] = event.target.value;
   if (event.target.id === 'diagnostic-question') draftQuestion = event.target.value;
   if (event.target.closest('#pool-import-form')) resetPoolPreview();
 });
@@ -270,7 +152,6 @@ document.addEventListener('change', event => {
       selectedHostIds ??= new Set();
       if (event.target.checked) selectedHostIds.add(event.target.dataset.hostSelect);
       else selectedHostIds.delete(event.target.dataset.hostSelect);
-      invalidateHostPlans();
     }
     updateHostSelectionUI();
   }
@@ -300,38 +181,6 @@ document.addEventListener('change', event => {
       watchScriptState.testScenario = val || 'queue_timeout';
     }
   }
-  if (event.target.id === 'wf-dataset') {
-    directState.wfDataset = event.target.value;
-    syncWaveformSelection(true);
-    render();
-  }
-  if (event.target.matches('[data-wf-signal]')) {
-    const name = event.target.dataset.wfSignal;
-    if (event.target.checked) {
-      if (!directState.wfSignals.includes(name)) directState.wfSignals = [...directState.wfSignals, name];
-    } else {
-      directState.wfSignals = directState.wfSignals.filter(s => s !== name);
-    }
-    syncWaveformSelection(false);
-    render();
-  }
-  if (event.target.id === 'wf-clock') { directState.wfClock = event.target.value; render(); }
-  if (event.target.id === 'wf-worst-metric') directState.wfWorstMetric = event.target.value;
-  if (event.target.id === 'wf-worst-signal') directState.wfWorstSignal = event.target.value;
-  if (event.target.id === 'batch-kind') { batchDraft.kind = event.target.value; render(); }
-  if (event.target.id === 'batch-metric-select') { directState.batchMetric = event.target.value; render(); }
-  if (event.target.id === 'wiz-alias-pick') {
-    const picked = (wizardState.status?.ssh_aliases || []).find(a => a.alias === event.target.value);
-    if (picked) { applySshAliasToDraft(picked); render(); }
-  }
-  if (event.target.id === 'wiz-simulator') {
-    wizardDraft.simulator = event.target.value;
-    wizardDraft.template_id = event.target.value === 'ngspice' ? 'ngspice_rc_smoke' : 'spectre_rc_smoke';
-    render();
-  }
-  if (event.target.id === 'wiz-target-host') wizardDraft.selected_host_id = event.target.value;
-  if (event.target.id === 'wiz-backend') { wizardDraft.backend = event.target.value; render(); }
-  if (event.target.id === 'wiz-template') { wizardDraft.template_id = event.target.value; render(); }
   if (event.target.id === 'direct-netlist-file' && event.target.files?.[0]) {
     const reader = new FileReader();
     reader.onload = () => {
@@ -346,14 +195,6 @@ document.addEventListener('change', event => {
   if (event.target.id === 'session-picker') { selectedSession = event.target.value; sessionView = null; routeEpoch++; pollSession(); }
   if (event.target.closest('#pool-import-form')) resetPoolPreview();
 });
-
-function placementRequirements() {
-  requestedCpus = Number($('#pool-cpus').value);
-  requestedMemory = Number($('#pool-memory').value);
-  requestedSimulator = $('#pool-simulator').value;
-  if (!Number.isInteger(requestedCpus) || requestedCpus < 1 || !Number.isFinite(requestedMemory) || requestedMemory <= 0) throw new Error('Enter positive CPU and memory requirements.');
-  return {cpu_count: requestedCpus, memory_bytes: Math.ceil(requestedMemory * 2**30), simulator: requestedSimulator};
-}
 
 document.addEventListener('click', async event => {
   const button = event.target.closest('button[data-action]');
@@ -560,40 +401,6 @@ document.addEventListener('click', async event => {
 });
 
 document.addEventListener('submit', async event => {
-  const id = event.target.id;
-  if (!['placement-form', 'execution-plan-form'].includes(id)) return;
-  event.preventDefault();
-  if (isPublicDemo()) { location.hash = '#local'; return; }
-  if (planningBusy) return;
-  const button = event.target.querySelector('[type=submit]');
-  button.disabled = true;
-  try {
-    if (id === 'placement-form') {
-      const host_ids = selectedPoolIds(), revision = hostSelectionRevision;
-      planningBusy = true; updateHostSelectionUI();
-      const result = await api('/api/placement/recommend', {method: 'POST', body: {...placementRequirements(), host_ids}});
-      if (revision !== hostSelectionRevision) throw new Error('The host selection changed during evaluation. Evaluate the selected hosts again.');
-      placement = result;
-      executionPlan = null; render();
-    } else if (id === 'execution-plan-form') {
-      const form = new FormData(event.target), kind = form.get('kind'), reference = form.get('reference');
-      plannedKind = kind; plannedReference = reference; plannedHost = form.get('host');
-      const origin = kind === 'standalone' ? {kind, simulator: requestedSimulator, input_ref: reference} : {kind, simulator: 'spectre', host_id: form.get('host'), native_run_ref: reference};
-      const requirements = placementRequirements();
-      if (kind === 'standalone') origin.simulator = requirements.simulator;
-      const host_ids = selectedPoolIds(), revision = hostSelectionRevision;
-      planningBusy = true; updateHostSelectionUI();
-      const result = await api('/api/execution/plan', {method: 'POST', body: {origin, requirements, host_ids}});
-      if (revision !== hostSelectionRevision) throw new Error('The host selection changed during planning. Prepare a plan for the selected hosts again.');
-      executionPlan = result;
-      render();
-    }
-  } catch (error) {
-    toast(error.message);
-  } finally { if (button.isConnected) button.disabled = false; planningBusy = false; updateHostSelectionUI(); }
-});
-
-document.addEventListener('submit', async event => {
   if (event.target.id === 'sim-agent-form') {
     event.preventDefault();
     await sendPromptToSimAgent(codexPanelState.draft);
@@ -648,115 +455,6 @@ document.addEventListener('submit', async event => {
   } finally { codexPanelState.busy = false; renderCodexActivity(); }
 });
 
-document.addEventListener('submit', async event => {
-  if (event.target.id === 'wizard-host-form') {
-    event.preventDefault();
-    if (!isPublicDemo()) await submitWizardHost(false);
-    return;
-  }
-  if (event.target.id === 'wizard-first-sim-form') {
-    event.preventDefault();
-    if (isPublicDemo() || wizardState.busy) return;
-    const hostId = wizardDraft.selected_host_id || (wizardState.status?.workspace?.hosts?.[0]?.host_id) || '';
-    if (!hostId) { toast('请先在第 2 步登记至少一台 EDA 服务器。'); return; }
-    wizardState.busy = true; wizardState.error = null; render();
-    try {
-      const payload = {
-        host_id: hostId,
-        simulator: wizardDraft.template_id === 'ngspice_rc_smoke' ? 'ngspice' : wizardDraft.simulator || 'spectre',
-        backend: wizardDraft.backend || 'ssh_direct',
-        remote_python: wizardDraft.remote_python.trim() || '/usr/bin/python3',
-        remote_root: wizardDraft.remote_root.trim() || '.spiceowl-runs',
-      };
-      if (wizardDraft.template_id === 'custom') payload.netlist_text = wizardDraft.custom_netlist;
-      else payload.template_id = wizardDraft.template_id;
-      if (payload.backend === 'lsf') payload.queue = wizardDraft.queue.trim();
-      if (payload.backend === 'slurm') payload.partition = wizardDraft.partition.trim();
-      wizardState.firstSim = await api('/api/wizard/first-sim', {method: 'POST', body: payload});
-      directState.selectedId = wizardState.firstSim.run.run_id;
-      toast(`首个仿真计划 ${wizardState.firstSim.run.run_id} 已冻结！现在点击第 4 步「① 上传输入」即可开始运行。`);
-    } catch (error) { wizardState.error = error.message; toast(error.message); }
-    finally { wizardState.busy = false; await refreshWizard(); }
-    return;
-  }
-  if (event.target.id !== 'direct-batch-form') return;
-  event.preventDefault();
-  if (isPublicDemo() || directState.batchBusy) return;
-  const tpl = directDraft.netlist_text.trim();
-  if (!tpl) { toast('请先在上方「1. 冻结并准备实验」中填入或导入网表模板。'); return; }
-  directState.batchBusy = true; directState.batchError = null; render();
-  try {
-    const parseNums = s => String(s || '').split(/[,\s]+/).map(x => x.trim()).filter(Boolean).map(Number);
-    const parseStrs = s => String(s || '').split(/[,\s]+/).map(x => x.trim()).filter(Boolean);
-    const payload = {
-      batch_id: batchDraft.batch_id.trim(),
-      kind: batchDraft.kind,
-      ...(simSourceState.origin==='circuitgit'&&simSourceState.workspaceRef?{workspace_ref:simSourceState.workspaceRef}:{}),
-      netlist_template: tpl,
-      support_files: {...simSourceState.supportFiles},
-      process_corners: parseStrs(batchDraft.corners),
-      voltages: parseNums(batchDraft.voltages),
-      temperatures: parseNums(batchDraft.temps),
-      max_concurrency: Number(batchDraft.max_concurrency) || 4,
-      backend: directDraft.backend,
-      simulator: directDraft.simulator,
-      output_format: directDraft.output_format,
-      cpus: Number(directDraft.cpus) || 1,
-      memory_gib: Number(directDraft.memory_gib) || 4,
-      wall_seconds: Number(directDraft.wall_seconds) || 3600,
-      remote_python: directDraft.remote_python.trim() || '/usr/bin/python3',
-      remote_root: directDraft.remote_root.trim() || '.spiceowl-runs',
-    };
-    if (batchDraft.kind !== 'pvt') {
-      payload.mc_samples = Number(batchDraft.mc_samples) || 10;
-      payload.mc_base_seed = Number(batchDraft.mc_base_seed) || 1001;
-      payload.mc_variation = batchDraft.mc_variation || 'mismatch';
-    }
-    if (batchDraft.spec_name.trim()) {
-      const sp = {
-        name: batchDraft.spec_name.trim(),
-        signal: batchDraft.spec_signal.trim() || null,
-        metric: batchDraft.spec_metric || 'max',
-        unit: batchDraft.spec_unit || '',
-      };
-      if (batchDraft.spec_min !== '') sp.min = Number(batchDraft.spec_min);
-      if (batchDraft.spec_max !== '') sp.max = Number(batchDraft.spec_max);
-      payload.specs = [sp];
-    }
-    if (directDraft.target_mode === 'pool') payload.host_ids = state.hosts.slice(0, 32).map(h => h.host_id);
-    else payload.host_id = directDraft.host_id;
-    const res = await api('/api/direct/batches/prepare', {method: 'POST', body: payload});
-    directState.selectedBatchId = res.batch.batch_id;
-    batchDraft.batch_id = '';
-    toast(`批量计划 ${res.batch.batch_id}（共 ${res.summary.counts.total} 个任务）已冻结在本地。`);
-  } catch (error) {
-    directState.batchError = error.message;
-    toast(error.message);
-  } finally {
-    directState.batchBusy = false;
-    await refreshDirect();
-  }
-});
-
-document.addEventListener('submit', async event => {
-  if (event.target.id !== 'direct-prepare-form') return;
-  event.preventDefault();
-  if (isPublicDemo() || directState.busy) return;
-  directState.busy = true; directState.error = null; render();
-  try {
-    const payload = buildDirectPreparePayload();
-    const res = await api('/api/direct/prepare', {method: 'POST', body: payload});
-    directState.selectedId = res.run.run_id;
-    directDraft.run_key = '';
-    toast(`计划 ${res.run.run_id} 已冻结在本地，可以执行上传与启动。`);
-  } catch (error) {
-    directState.error = error.message;
-    toast(error.message);
-  } finally {
-    directState.busy = false;
-    await refreshDirect();
-  }
-});
 
 // Library Manager dialog interactions (reused CircuitGit SSH & local folder import flow)
 document.addEventListener('click', async event => {
@@ -842,7 +540,7 @@ document.addEventListener('click', event => {
   }
   const newSim = event.target.closest('a[data-action="overview-new-sim"]');
   if (newSim) {
-    directState.activeTab = isPublicDemo() ? 'waveforms' : 'setup';
+    directState.activeTab = 'setup';
   }
 });
 
@@ -1358,7 +1056,6 @@ setInterval(() => {
       && !document.activeElement?.closest('.live-input-grid')) refreshLive();
   if (!isPublicDemo() && location.hash === '#direct' && !directState.busy && !directState.loading && !document.hidden
       && directState.monitor?.watches?.some(w => w?.watch_state === 'armed')
-      && !document.activeElement?.closest('#direct-prepare-form')
       && !document.activeElement?.closest('#watch-script-editor, #watch-script-ai-form, .watch-studio-card')
       && !(directState.activeTab === 'recovery' && watchScriptState.dirty)) refreshDirect();
 }, 3000);
