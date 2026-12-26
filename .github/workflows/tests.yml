@@ -171,7 +171,7 @@ jobs:
   extras:
     needs: route
     if: needs.route.outputs.extras == 'true'
-    name: Numerical, schemas & MCP (${{ matrix.os }})
+    name: Numerical & schemas (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -191,7 +191,7 @@ jobs:
       - name: Install numerical extra and verify dependency consistency
         shell: bash
         run: |
-          python -m pip install '.[adctools,mcp]'
+          python -m pip install '.[adctools,schema]'
           python -m pip check
           python -VV
       - name: Run actual numerical and pinned upstream tests without skips
@@ -206,9 +206,8 @@ jobs:
               unittest.defaultTestLoader.discover('tests', pattern='test_adctools.py'),
               unittest.defaultTestLoader.discover('tests', pattern='test_ac_dc.py'),
           ])
-          import jsonschema, mcp
+          import jsonschema
           for name in (
-              'tests.test_mcp.MCPIntegrationTests',
               'tests.test_ic_execution_target.ICExecutionTargetTests.test_json_schema_and_runtime_accept_same_resource_target_cases',
               'tests.test_ic_library_context.ICLibraryContextTests.test_published_json_schema_accepts_legacy_and_extension_and_rejects_bad_context',
               'tests.test_simulation_contracts.SimulationContractTests.test_embedded_report_enforces_the_same_positive_scope_constraints',

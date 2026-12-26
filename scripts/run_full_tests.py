@@ -147,8 +147,8 @@ def _check_optional_extras(python_exe: str, *, require_extras: bool, quick: bool
     results = []
     env = _child_env()
     for extra, probe_mod, unittest_args in (
+        ("schema", "jsonschema", ["-m", "unittest", "tests.test_simulation_contracts"]),
         ("adctools", "adctoolbox", ["-m", "unittest", "tests.test_adctools", "tests.test_ac_dc"]),
-        ("mcp", "mcp", ["-m", "unittest", "tests.test_mcp.MCPIntegrationTests"]),
     ):
         probe = subprocess.run(
             [python_exe, "-c", f"import {probe_mod}"],
@@ -211,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--python", help="Explicit Python interpreter to run test suites with (defaults to current Python).")
     parser.add_argument("--quick", action="store_true", help="Run fast cross-platform guard + core suites instead of full discovery.")
-    parser.add_argument("--require-extras", action="store_true", help="Fail if optional [adctools] or [mcp] extras are not installed.")
+    parser.add_argument("--require-extras", action="store_true", help="Fail if optional [adctools] or [schema] extras are not installed.")
     parser.add_argument("--require-node", action="store_true", help="Fail if Node.js is not available for offline frontend tests.")
     parser.add_argument("--skip-docs", action="store_true", help="Skip link checker and static pages build.")
     parser.add_argument("--report", type=Path, default=ROOT / ".spiceowl" / "test-report.json",
@@ -234,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
     # 3. CLI & live loopback web console smoke
     steps.append(_smoke_cli_and_web(python_exe))
 
-    # 4. Optional extras verification (adctools + mcp)
+    # 4. Optional extras verification (adctools + schema)
     steps.extend(_check_optional_extras(python_exe, require_extras=args.require_extras, quick=args.quick))
 
     # 5. Offline frontend JavaScript tests

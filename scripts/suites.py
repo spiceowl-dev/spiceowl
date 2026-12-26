@@ -11,8 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 GROUPS = {
     "guidance": "agent_rnl workbench_tools".split(),
     "library": "circuit_vcs local_library working_design library_import library_handoff oa_names virtuoso_export".split(),
-    "agent": "acp_bridge agent_channel agent_e2e_eval ai codex_bridge codex_discovery codex_history codex_http native_agent native_questions runtime_feedback standalone_agent zcode_desktop_index".split(),
-    "contracts": "embed_circuitgit ic_cli ic_execution_target ic_library_context ic_workbench live_client live_http mcp mcp_connector read_api read_cli readonly simulation_authority simulation_contracts simulation_tools".split(),
+    "agent": "acp_bridge agent_channel agent_e2e_eval ai codex_bridge codex_discovery codex_history codex_http runtime_feedback standalone_agent zcode_desktop_index".split(),
+    "contracts": "embed_circuitgit ic_cli ic_execution_target ic_library_context ic_workbench live_client live_http read_views mcp_connector read_api read_cli readonly simulation_authority simulation_contracts simulation_tools".split(),
     "platform": "cli_help cross_platform connector".split(),
     "remote": "host_activity host_onboarding host_registry host_resources onboarding_boundaries onboarding_environment onboarding_recommendations onboarding_wizard pool_registry remote_env_and_templates remote_server ssh_hosts ssh_setup".split(),
     "pdk": "model_dependencies veriloga veriloga_headers pdk_discovery pdk_library pdk_library_scaling_review pdk_library_snapshot pdk_lut pdk_lut_ingestion pdk_scan_index pdk_scope pdk_scope_adversarial pdk_scope_audit pdk_scope_graph pdk_scope_tmi".split(),

@@ -1,6 +1,6 @@
 # P0.2 connectivity slice
 
-**Status: historical contract; MCP onboarding superseded on 2026-11-24.** This document records the original P0.2 slice and compatibility boundaries, not current setup steps. Use [real connectivity and engine reads](../real-connections.md) for host setup and `spiceowl.read_api` / the `read` CLI. AI interaction belongs in [CircuitGit's existing Codex window](../native-agent.md). The retained optional MCP adapter is for compatibility tests; do not register a second SpiceOwl server.
+**Status: historical contract; MCP onboarding superseded on 2026-11-24.** This document records the original P0.2 slice and compatibility boundaries, not current setup steps. Use [real connectivity and engine reads](../real-connections.md) for host setup and `spiceowl.read_api` / the `read` CLI. AI interaction belongs in [CircuitGit's existing Codex window](../native-agent.md). The historical MCP adapter has been removed.
 
 Later extension: the separately configured [standalone runtime](../standalone-runtime.md) adds finite real CLI/web operations through CircuitGit’s existing Runner. Original SSH probes retain their narrower scope.
 
@@ -44,7 +44,7 @@ Tool errors may add a bounded `error` object per tool. Never infer job state or 
 
 `spiceowl.storage.readonly.ReadStore(directory)` opens an existing version-1 database with SQLite `mode=ro`; it never creates/migrates/chmods files, claims a controller lock, recovers turns, or imports provider backends. Missing state returns an actionable error. Query snapshots use short read transactions.
 
-`spiceowl.mcp.server.create_server(directory)` and `serve(directory)` remain lower-level compatibility-test entry points for the official Python SDK stdio adapter. The former user-facing MCP launcher is retired. Current applications use `spiceowl.read_api.ReadViews` / `open_read_views(directory)`; the neutral engine API needs no MCP dependency. The original five compatibility tool names were:
+The old SDK stdio adapter has been removed. Current applications use `spiceowl.read_api.ReadViews` / `open_read_views(directory)`; the neutral engine API needs no MCP dependency. The original five compatibility tool names were:
 
 - `spiceowl_status`: version/capability/count summary.
 - `spiceowl_list_runs`: bounded stored run summaries.

@@ -23,7 +23,6 @@ import unittest
 from unittest.mock import patch
 
 from spiceowl import _platform
-from spiceowl.agent.native_support import transport as native_transport
 from spiceowl.codex_bridge import transport as codex_transport
 
 
@@ -275,8 +274,7 @@ class PlatformPrimitivesTests(unittest.TestCase):
                     proc3.stdout.close()
                     proc3.stderr.close()
 
-    def test_windows_mode_native_and_codex_transports_work_over_stdio(self):
-        # Exercise NativeProcess threaded path (Windows mode) against a local echo peer
+    def test_windows_mode_codex_transport_work_over_stdio(self):
         peer = (
             "import json, sys\n"
             "line = sys.stdin.readline()\n"
@@ -285,11 +283,6 @@ class PlatformPrimitivesTests(unittest.TestCase):
             "sys.stdout.flush()\n"
         )
         with tempfile.TemporaryDirectory() as temp:
-            with patch.object(native_transport, "IS_WINDOWS", True):
-                with native_transport.NativeProcess([sys.executable, "-c", peer], temp, 5.0) as proc:
-                    reply = proc.request("ping", {"hello": 1}, lambda _msg: None)
-                    self.assertEqual(reply, {"ok": True})
-
             received = []
             with patch.object(codex_transport, "IS_WINDOWS", True):
                 rpc = codex_transport.StdioTransport([sys.executable, "-c", peer], temp, received.append, timeout=5.0)

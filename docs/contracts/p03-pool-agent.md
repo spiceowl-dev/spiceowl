@@ -1,6 +1,6 @@
 # P0.3 server pool, placement and native Q&A
 
-**Status: historical contract; native Q&A onboarding superseded on 2026-11-24.** Host/resource and placement interfaces below retain their documented scope. The separate SpiceOwl native-agent inference path is retained as compatibility code and historical records, not current setup guidance. New AI work uses [CircuitGit's existing Codex window](../native-agent.md); engine reads use [the SDK or `read` CLI](../real-connections.md#5-read-saved-state-through-the-engine-sdk).
+**Status: historical contract; native Q&A onboarding superseded on 2026-11-24.** Host/resource and placement interfaces below retain their documented scope. The separate SpiceOwl native-agent inference path has been removed. Historical records remain readable. New AI work uses [CircuitGit's existing Codex window](../native-agent.md); engine reads use [the SDK or `read` CLI](../real-connections.md#5-read-saved-state-through-the-engine-sdk).
 
 Later extension: the separately configured [standalone runtime](../standalone-runtime.md) adds finite real CLI/web operations through CircuitGit’s existing Runner. The original probes and placement-only commands retain their narrower scope.
 
@@ -37,7 +37,7 @@ Collect bounded Linux aggregate data (/proc and home-filesystem capacity), not o
 
 ## Historical native Q&A contract
 
-The following records the old adapter contract for compatibility tests. It does not direct current users to add a native profile, probe a runtime or submit a question from SpiceOwl. Those user-facing launch operations are retired. Existing `agents list` / `agents inspect` and `questions list` / `questions inspect` provide historical inspection only.
+The following records the old adapter contract for reference. It does not direct current users to add a native profile, probe a runtime or submit a question from SpiceOwl. Those user-facing launch operations are retired. Existing `agents list` / `agents inspect` and `questions list` / `questions inspect` provide historical inspection only.
 
 `spiceowl.agent.native.validate_agent_profile(data) -> dict`: strict `{schema:"spiceowl.agent.v1", agent_id, label, executable: absolute codex binary path, model: string|null}`. No keys, tokens, arbitrary flags/commands, external URLs or borrowed thread IDs. Native Codex reads its own existing provider/auth configuration. Do not assume a subscription when the configured provider uses an API route.
 

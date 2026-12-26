@@ -106,7 +106,7 @@ simulators, or credentials required):
    discovery/LUT/scope, Verilog-A, Experiment recipes/measurement, Spectre
    diagnostics/reports/datasets)
 3. **CLI & live loopback web console smoke** (`/` + `/api/state` + `/api/direct/runs` + `/api/direct/recovery-reports`)
-4. **Optional extras** (`[adctools]` numerical/ADCToolbox 0.9.3 tests and `[mcp]` stdio protocol tests; use `--require-extras` to enforce)
+4. **Optional extras** (`[adctools]` numerical/ADCToolbox 0.9.3 tests and `[schema]` JSON Schema tests; use `--require-extras` to enforce)
 5. **Offline frontend JS & static demo pages** (`ui-host-onboarding.mjs`, `ui-agent-channel.mjs`, `ui-library-manager.mjs`, `workflow-page.mjs`, `build_pages.py`, `pages-demo.mjs`; use `--require-node` to enforce)
 6. **Documentation relative link check** (`scripts/check_links.py`)
 7. **Structured JSON report** written to `.spiceowl/test-report.json`
@@ -155,7 +155,7 @@ SpiceOwl 的**本地控制端**（CLI、网页控制台、SQLite 状态库、Ope
 ```
 
 脚本会自动覆盖跨平台 AST 守卫、全量 Python 单元测试（1000+ 用例）、本地回环
-Web 控制台烟雾检查、`[adctools]` / `[mcp]` 可选扩展、前端离线 JS / 静态页构建检查与
+Web 控制台烟雾检查、`[adctools]` / `[schema]` 可选扩展、前端离线 JS / 静态页构建检查与
 文档断链检查，并在 `.spiceowl/test-report.json` 输出结构化报告。
 
 [CI 工作流](../.github/workflows/tests.yml) 按 PR 变更路径分组。main 推送运行 Linux Python 3.12

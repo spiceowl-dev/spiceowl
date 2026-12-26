@@ -25,13 +25,13 @@ support for Python 3.11+ is unchanged.
 
 Setup creates `.venv`, installs exact build-tool pins from
 [`dev-tools.txt`](../requirements/dev-tools.txt) and the Python dependency
-closure from [`dev-lock.txt`](../requirements/dev-lock.txt), including MCP 1.30.0,
-ADCToolbox 0.9.3, NumPy, SciPy, Matplotlib and MCP's cryptography dependencies.
-It installs the checkout as editable `.[mcp,adctools]` without resolving a second
+closure from [`dev-lock.txt`](../requirements/dev-lock.txt), including JSON Schema validation,
+ADCToolbox 0.9.3, NumPy, SciPy, Matplotlib and their dependencies.
+It installs the checkout as editable `.[schema,adctools]` without resolving a second
 dependency set or using an unpinned isolated build environment.
 
 Checks cover `pip check`, every pinned version, editable source identity,
-browser assets, both CLI entry points, MCP import and actual local/upstream sine
+browser assets, both CLI entry points, JSON Schema validation and actual local/upstream sine
 fits over a small original synthetic signal. The receipt at
 `.venv/spiceowl-dev-environment.json` records Python/platform, package versions
 and lock digest. It contains no server credentials.

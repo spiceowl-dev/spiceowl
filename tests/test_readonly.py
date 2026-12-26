@@ -179,7 +179,7 @@ class ReadStoreTests(unittest.TestCase):
 
     def test_imports_do_not_load_controller_store_or_provider_backends(self):
         result = subprocess.run([sys.executable, "-c", (
-            "import sys; import spiceowl.storage.readonly; import spiceowl.mcp.server; "
+            "import sys; import spiceowl.storage.readonly; import spiceowl.read_api; "
             "assert 'spiceowl.service' not in sys.modules; "
             "assert 'spiceowl.storage.sqlite' not in sys.modules; "
             "assert 'mcp' not in sys.modules; "

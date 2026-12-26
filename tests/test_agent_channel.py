@@ -39,10 +39,7 @@ class AgentChannelControllerTests(unittest.TestCase):
         self.assertEqual(self.store.list('agent_profile'), self.saved_profiles)
 
     def test_start_read_and_restart_never_recover_legacy_questions_or_spawn_native(self):
-        with (patch('spiceowl.agent.qa.Questions.recover', side_effect=AssertionError('No automatic recovery')) as recover,
-              patch('spiceowl.agent.native.ask_agent', side_effect=AssertionError('No native inference')) as ask,
-              patch('spiceowl.agent.native.probe_agent', side_effect=AssertionError('No native readiness')) as probe,
-              patch('subprocess.Popen', side_effect=AssertionError('No native process')) as spawn):
+        with patch('subprocess.Popen', side_effect=AssertionError('No native process')) as spawn:
             for _ in range(2):
                 with Controller(self.temp.name) as app:
                     state = app.state()
@@ -65,15 +62,15 @@ class AgentChannelControllerTests(unittest.TestCase):
                     state['agent_channel']['owner'] = 'untrusted-change'
                     self.assertEqual(app.state()['agent_channel']['owner'], 'circuitgit')
                 self.assert_preserved()
-            recover.assert_not_called(); ask.assert_not_called(); probe.assert_not_called(); spawn.assert_not_called()
+            spawn.assert_not_called()
 
     def test_requests_and_readiness_are_rejected_before_claim_or_worker_creation(self):
         with Controller(self.temp.name) as app:
-            with (patch.object(app.questions, 'claim', side_effect=AssertionError('No Q&A claim')) as claim,
-                  patch.object(app.questions, 'run', side_effect=AssertionError('No Q&A execution')) as run,
-                  patch.object(app._workers, 'submit', side_effect=AssertionError('No worker')) as worker,
+            self.assertFalse(hasattr(app.questions, 'claim'))
+            self.assertFalse(hasattr(app.questions, 'recover'))
+            self.assertFalse(hasattr(app.native_agents, 'probe'))
+            with (patch.object(app._workers, 'submit', side_effect=AssertionError('No worker')) as worker,
                   patch.object(app._slots, 'acquire', side_effect=AssertionError('No native queue')) as queue,
-                  patch.object(app.native_agents, 'probe', side_effect=AssertionError('No registry probe')) as probe,
                   patch('subprocess.Popen', side_effect=AssertionError('No native process')) as spawn):
                 for data in (None, {}, {'agent_id': 'legacy-agent', 'question': 'A new question', 'request_key': 'new-key'},
                              {'agent_id': 'legacy-agent', 'question': 'Saved queued question', 'request_key': 'original-queued'}):
@@ -84,8 +81,8 @@ class AgentChannelControllerTests(unittest.TestCase):
                     with self.assertRaises(DomainError) as error:
                         app.probe_native_agent(identity)
                     self.assertEqual(error.exception.code, 'agent_channel_owned_by_circuitgit')
-                claim.assert_not_called(); run.assert_not_called(); worker.assert_not_called()
-                queue.assert_not_called(); probe.assert_not_called(); spawn.assert_not_called()
+                worker.assert_not_called()
+                queue.assert_not_called(); spawn.assert_not_called()
             self.assert_preserved()
 
 

@@ -34,7 +34,8 @@ def check():
         if actual[name] != expected:
             raise ValueError('%s: expected %s, installed %s' % (name, expected, actual[name]))
     from importlib.resources import files
-    from mcp.server.fastmcp import FastMCP
+    from jsonschema import Draft202012Validator
+    Draft202012Validator.check_schema({"type": "object"})
     import numpy as np
     import scipy
     import spiceowl
@@ -59,7 +60,7 @@ def check():
             'python': platform.python_version(), 'platform': platform.platform(),
             'executable': sys.executable, 'dependency_lock_sha256': digest.hexdigest(),
             'packages': actual, 'editable_source': str(ROOT),
-            'checks': ['exact_versions', 'editable_source', 'mcp_import', 'web_assets',
+            'checks': ['exact_versions', 'editable_source', 'json_schema', 'web_assets',
                        'local_sine_fit', 'actual_adctoolbox_sine_fit'],
             'ssh_calls': 0, 'model_calls': 0, 'solver_invocations': 0}
 

@@ -13,7 +13,7 @@ import time
 
 from spiceowl import __version__
 from spiceowl._platform import default_state_dir
-from spiceowl.agent_channel import agent_channel_error, agent_channel_info
+from spiceowl.agent_channel import agent_channel_info
 from spiceowl.cli.formatting import (
     format_batches_table,
     format_direct_report,
@@ -543,8 +543,6 @@ def parser():
             command.add_argument("--timeout", type=float, default=600.0, help="Total waiting deadline in seconds; original IDs are returned on timeout.")
             command.add_argument("--poll-seconds", type=float, default=3.0)
     commands.add_parser("status", help="Print locally stored connection/run/session records as JSON.")
-    commands.add_parser("mcp", help="Retired launcher; use CircuitGit's Codex tool bridge or 'spiceowl read'.",
-                        description="Agent tools belong to CircuitGit's Codex channel. This command starts no MCP server; use 'spiceowl read' for local SDK projections.")
     reads = commands.add_parser("read", help="Read bounded stored SDK views without an Agent or MCP server.").add_subparsers(dest="action", required=True)
     for name in ("status", "runs", "run", "connections", "hosts", "ic-gateways", "ic-runs", "ic-run"):
         command = reads.add_parser(name)
@@ -592,14 +590,7 @@ def parser():
     agents = commands.add_parser("agents", help="Inspect legacy agent metadata; new conversations use CircuitGit.",
         description="Legacy list/inspect remain available. Add/probe/ask are retired; use CircuitGit's Codex conversation and existing authentication.").add_subparsers(dest="action", required=True)
     agents.add_parser("list", help="List saved legacy metadata without launching a runtime.")
-    agent_add = agents.add_parser("add", help="Retired; configure the Agent in CircuitGit.")
-    agent_add.add_argument("--file", required=True)
-    for name in ("inspect", "probe", "ask"):
-        command = agents.add_parser(name, help="Read saved legacy metadata." if name == "inspect" else "Retired; use CircuitGit's Codex channel.")
-        command.add_argument("agent_id")
-        if name == "ask":
-            command.add_argument("--question", required=True)
-            command.add_argument("--request-key", default=None)
+    agents.add_parser("inspect", help="Read saved legacy metadata.").add_argument("agent_id")
     questions = commands.add_parser("questions", help="Read saved legacy Q&A history; does not resume requests.").add_subparsers(dest="action", required=True)
     questions.add_parser("list")
     questions.add_parser("inspect").add_argument("qa_id")
@@ -1152,8 +1143,6 @@ def main(argv=None):
                 output(receipt)
                 return 0 if receipt["observation"]["state"] == "readable" else 1
             return 0
-        if args.command == "mcp" or args.command == "agents" and args.action in ("add", "probe", "ask"):
-            raise agent_channel_error()
         if args.command == "read":
             from spiceowl.read_api import open_read_views
             views = open_read_views(args.data_dir)

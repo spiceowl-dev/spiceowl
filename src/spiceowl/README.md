@@ -1,6 +1,6 @@
 # Source layout
 
-The alpha package implements fake connections, synthetic execution replay, acceptance and policy functions, local persistence, CLI and a bundled web console. It also provides explicit SSH identity/version/resource checks, native Codex text Q&A, a passive IC Workbench cache, and optional read-only stdio MCP queries. General product web/CLI simulation submission, unattended monitoring and recovery remain planned. A separate, explicitly authorized [developer inverter smoke utility](../../examples/inverter/README.md) can run the original MOS1 example on a licensed Spectre installation. See the [local guide](../../docs/local-console.md), [connection guide](../../docs/real-connections.md), and [IC integration guide](../../docs/ic-workbench.md).
+SpiceOwl provides a simulation SDK and CLI, a Connector with Codex and ACP bridges, and a standalone browser console. Archived Q&A is read-only. See the [local guide](../../docs/local-console.md), [connection guide](../../docs/real-connections.md), and [IC integration guide](../../docs/ic-workbench.md).
 
 | Directory | Planned responsibility |
 | --- | --- |
@@ -11,13 +11,12 @@ The alpha package implements fake connections, synthetic execution replay, accep
 | `validation/` | Input integrity, data validity, measurement recipes, specification checks |
 | `recovery/` | Policy evaluation, bounded actions, and recovery lineage |
 | `storage/` | Durable records, event history, and artifact references |
-| `agent/` | Planned agent/model-API connections, sessions, and optional evidence-backed diagnosis |
-| `mcp/` | Optional read-only tools backed by independent SQLite read transactions |
+| `agent/` | Synthetic diagnostics and read-only historical profiles and Q&A |
+| `read_api.py` | Bounded projections backed by independent SQLite read transactions |
+| `acp_bridge/` | Current Agent and MCP transports |
 | `hosts.py` | Private profile import, per-host probe locks and observation persistence |
 | `cli/` | Local control and structured reports over the domain interfaces |
 | `web/` | Loopback HTTP interface and packaged browser assets |
 | `service.py` | Single-owner offline controller shared by CLI and web |
 
 Dependency direction: adapters and interfaces depend on domain contracts; domain code must not depend on an orchestration framework, a model SDK, or a GUI. See [architecture](../../docs/architecture.md).
-
-The [integrated implementation plan](../../docs/design/integration-plan.md) describes additional provider routes beyond the implemented native text-Q&A adapter. An `execution/` package remains planned for general simulator dispatch and postprocessing; the current `service.py` performs neither.

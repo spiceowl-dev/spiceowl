@@ -1,39 +1,19 @@
-"""Model-facing projections and real optional SDK stdio integration."""
+"""Bounded read SDK projections."""
 
-import asyncio
 from copy import deepcopy
-import importlib.util
 import json
-from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from spiceowl.domain.common import DomainError, digest, utcnow
-from spiceowl.mcp.server import create_server, serve
-from spiceowl.mcp.views import MAX_EVENTS, MAX_RESOURCES, ReadViews
+from spiceowl.domain.common import digest, utcnow
+from spiceowl.read_api import MAX_EVENTS, MAX_RESOURCES, ReadViews
 from spiceowl.service import Controller
 from spiceowl.storage.readonly import MAX_RECORDS, ReadStore
 from spiceowl.integrations.ic_workbench import ICGatewayBackend, LoopbackGatewayClient
 from tests.test_ic_workbench import CONFIG as IC_CONFIG, run_fixture as ic_run_fixture, snapshot_fixture as ic_snapshot_fixture
 
 
-try:
-    SDK_AVAILABLE = importlib.util.find_spec("mcp.server.fastmcp") is not None
-except ModuleNotFoundError:
-    SDK_AVAILABLE = False
-
-TOOLS = {
-    "spiceowl_status", "spiceowl_list_runs", "spiceowl_get_run",
-    "spiceowl_list_connections", "spiceowl_list_hosts",
-    "spiceowl_list_ic_gateways", "spiceowl_list_ic_runs", "spiceowl_get_ic_run",
-}
-TOOL_ARGUMENTS = {
-    "spiceowl_get_run": {"run_id": "demo-disconnect"},
-    "spiceowl_list_ic_runs": {"gateway_id": IC_CONFIG["id"]},
-    "spiceowl_get_ic_run": {"gateway_id": IC_CONFIG["id"], "run_id": "fixture-native-run"},
-}
 SENTINEL = "SYNTHETIC_PRIVATE_SENTINEL"
 
 
@@ -185,21 +165,6 @@ class ReadViewTests(unittest.TestCase):
                     self.assertEqual(host["last_probe"]["tools"][0]["version"], expected)
                     self.assertNotIn(SENTINEL, json.dumps(host))
 
-    def test_missing_sdk_is_safe_from_serve_and_factory(self):
-        real_import = __import__
-
-        def missing(name, *args, **kwargs):
-            if name == "mcp" or name.startswith("mcp."):
-                raise ModuleNotFoundError("absent", name="mcp")
-            return real_import(name, *args, **kwargs)
-
-        with patch("builtins.__import__", side_effect=missing):
-            for call in (serve, create_server):
-                with self.subTest(call=call.__name__), self.assertRaises(DomainError) as error:
-                    call(self.temp.name)
-                self.assertEqual(error.exception.code, "missing_dependency")
-                self.assertIn("mcp==1.30.0", str(error.exception))
-
     def test_ic_cached_queries_preserve_identity_dimensions_and_stored_times(self):
         backend = add_ic(self.app)
         stored = backend.run(IC_CONFIG["id"], "fixture-native-run")
@@ -276,89 +241,3 @@ class ReadViewTests(unittest.TestCase):
         self.assertTrue(run["issues_truncated"])
         self.assertEqual(len(run["artifacts"]), 7)
         self.assertEqual(run["artifacts_omitted"], 3)
-
-
-@unittest.skipUnless(SDK_AVAILABLE, "optional official MCP SDK is not installed")
-class MCPIntegrationTests(unittest.TestCase):
-    def test_real_stdio_initialize_list_and_call_while_controller_owns_state(self):
-        from mcp import ClientSession, StdioServerParameters
-        from mcp.client.stdio import stdio_client
-
-        with tempfile.TemporaryDirectory() as directory, Controller(directory) as app:
-            app.seed_demo()
-            add_host(app)
-            context = {"library_id": "Example_ADC", "cell_id": "tb.inverter-1"}
-            add_ic(app, context)
-            # An accepted but unexecuted turn must not be recovered by a reader.
-            turn, _ = app.store.claim_turn("live-pending", digest("live"), "demo-agent", "demo-disconnect", SENTINEL, {})
-            app.store.append_event(turn["turn_id"], "turn.fixture", {}, {"status": "running"})
-            before = app.store.path.read_bytes()
-            entries = sorted(p.name for p in Path(directory).iterdir())
-            source = str(Path(__file__).resolve().parents[1] / "src")
-            params = StdioServerParameters(
-                command=sys.executable,
-                args=["-c", "from spiceowl.mcp.server import serve; import sys; serve(sys.argv[1])", directory],
-                env={"PYTHONPATH": source},
-            )
-
-            async def exercise():
-                async with asyncio.timeout(20):
-                    async with stdio_client(params) as (reader, writer):
-                        async with ClientSession(reader, writer) as client:
-                            initialized = await client.initialize()
-                            self.assertEqual(initialized.serverInfo.name, "SpiceOwl")
-                            self.assertIn("untrusted evidence", initialized.instructions)
-                            listed = await client.list_tools()
-                            self.assertEqual({tool.name for tool in listed.tools}, TOOLS)
-                            for tool in listed.tools:
-                                self.assertTrue(tool.annotations.readOnlyHint)
-                                self.assertFalse(tool.annotations.destructiveHint)
-                                self.assertTrue(tool.annotations.idempotentHint)
-                                self.assertFalse(tool.annotations.openWorldHint)
-                                self.assertFalse(tool.inputSchema["additionalProperties"])
-                                self.assertEqual(set(tool.inputSchema.get("properties", {})),
-                                                 set(TOOL_ARGUMENTS.get(tool.name, {})))
-                            for name in sorted(TOOLS):
-                                result = await client.call_tool(name, TOOL_ARGUMENTS.get(name, {}))
-                                self.assertFalse(result.isError, result.content)
-                                self.assertIsInstance(result.structuredContent, dict)
-                                self.assertTrue(result.structuredContent["read_only"])
-                                self.assertNotIn(SENTINEL, json.dumps(result.structuredContent))
-                                if name in {"spiceowl_list_ic_runs", "spiceowl_get_ic_run"}:
-                                    record = (result.structuredContent["runs"][0] if name == "spiceowl_list_ic_runs"
-                                              else result.structuredContent["run"])
-                                    self.assertEqual({key: record[key] for key in context}, context)
-                            # Strict rejection is enforced by the handler as well
-                            # as the advertised JSON schema. No tool may add actions.
-                            invalid = [
-                                ("spiceowl_probe_host", {}), ("spiceowl_cancel_run", {}),
-                                ("spiceowl_list_runs", {"directory": SENTINEL}),
-                                ("spiceowl_list_hosts", {"ssh_target": SENTINEL}),
-                                ("spiceowl_get_run", {"run_id": "../" + SENTINEL}),
-                                ("spiceowl_get_run", {"run_id": 42}),
-                                ("spiceowl_get_run", {"run_id": "missing"}),
-                                ("spiceowl_get_run", {"run_id": "demo-disconnect", "command": SENTINEL}),
-                                ("spiceowl_sync_ic_gateway", {"gateway_id": IC_CONFIG["id"]}),
-                                ("spiceowl_lookup_ic_submission", {"gateway_id": IC_CONFIG["id"], "key": SENTINEL}),
-                                ("spiceowl_list_ic_runs", {"gateway_id": "../" + SENTINEL}),
-                                ("spiceowl_list_ic_runs", {"gateway_id": 42}),
-                                ("spiceowl_list_ic_runs", {"gateway_id": "missing"}),
-                                ("spiceowl_get_ic_run", {"gateway_id": IC_CONFIG["id"], "run_id": "../" + SENTINEL}),
-                                ("spiceowl_get_ic_run", {"gateway_id": IC_CONFIG["id"], "run_id": 42}),
-                                ("spiceowl_get_ic_run", {"gateway_id": IC_CONFIG["id"], "run_id": "fixture-native-run", "sync": True}),
-                            ]
-                            for name, arguments in invalid:
-                                result = await client.call_tool(name, arguments)
-                                self.assertTrue(result.isError, (name, result))
-                                self.assertNotIn(SENTINEL, json.dumps(result.model_dump(mode="json")))
-
-            asyncio.run(exercise())
-            self.assertEqual(app.store.path.read_bytes(), before)
-            self.assertEqual(sorted(p.name for p in Path(directory).iterdir()), entries)
-            self.assertEqual(app.store.get_turn(turn["turn_id"])["status"], "running")
-            # The parent controller remains able to write after stdio shutdown.
-            self.assertEqual(app.advance("demo-disconnect")["observation"], "unknown")
-
-
-if __name__ == "__main__":
-    unittest.main()

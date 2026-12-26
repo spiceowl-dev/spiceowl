@@ -114,7 +114,7 @@ def main(argv=None):
     pip = [executable, '-m', 'pip', '--disable-pip-version-check']
     run(pip + ['install', '-r', ROOT / 'requirements/dev-tools.txt'])
     run(pip + ['install', '-r', ROOT / 'requirements/dev-lock.txt'])
-    run(pip + ['install', '--no-deps', '--no-build-isolation', '-e', str(ROOT) + '[mcp,adctools]'])
+    run(pip + ['install', '--no-deps', '--no-build-isolation', '-e', str(ROOT) + '[schema,adctools]'])
     run(pip + ['check'])
     run([executable, ROOT / 'scripts/check_dev_env.py', '--receipt', target / 'spiceowl-dev-environment.json'])
     spiceowl_bin = venv_exe(target, 'spiceowl')
