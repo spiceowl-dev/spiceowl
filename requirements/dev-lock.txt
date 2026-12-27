@@ -1,44 +1,21 @@
-# Complete Python dependency closure for .[mcp,adctools], macOS/Linux Python 3.12/3.13.
+# Complete Python dependency closure for .[schema,adctools], macOS/Linux Python 3.12/3.13.
 # Updated deliberately; setup verifies these exact installed versions and pip check.
 adctoolbox==0.9.3
-annotated-types==0.8.0
-anyio==4.16.0
 attrs==26.1.0
-certifi==2026.10.23
-cffi==2.1.1
-click==8.5.1
 contourpy==1.4.0
-cryptography==50.0.2
 cycler==0.12.1
 fonttools==4.68.0
-h11==0.16.0
-httpcore==1.0.9
-httpx==0.28.1
-httpx-sse==0.4.3
-idna==3.20
 jsonschema==4.26.0
 jsonschema-specifications==2025.9.1
 kiwisolver==1.5.1
 matplotlib==3.11.2
-mcp==1.30.0
 numpy==2.5.5
 packaging==26.3
 pillow==13.0.0
-pycparser==3.12
-pydantic==2.14.3
-pydantic-core==2.50.4
-pydantic-settings==2.16.2
-pyjwt==2.15.1
 pyparsing==3.3.3
 python-dateutil==4.0.0
-python-dotenv==1.2.4
-python-multipart==0.0.33
 referencing==0.37.0
 rpds-py==2026.9.1
 scipy==1.18.1
-sse-starlette==3.7.0
-starlette==1.10.0
 typing-extensions==4.16.0
-typing-inspection==0.4.5
 tzdata==2026.6
-uvicorn==0.54.0

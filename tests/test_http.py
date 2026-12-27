@@ -112,7 +112,7 @@ class HttpTests(unittest.TestCase):
         from unittest.mock import patch
         question = {"agent_id": "fixture", "question": "Hello", "request_key": "fixture-question"}
         with patch.object(self.app, "ask", wraps=self.app.ask) as ask, \
-                patch.object(self.app.questions, "claim", side_effect=AssertionError("No question claim")) as claim:
+                patch("subprocess.Popen", side_effect=AssertionError("No question claim")) as claim:
             self.assertEqual(self.request("POST", "/api/agent-questions", question)[0], 403)
             self.assertEqual(self.mutate("POST", "/api/agent-questions", question, {"Origin": "https://evil.example"})[0], 403)
             self.assertEqual(self.request("GET", "/api/agent-questions")[0], 404)
@@ -125,7 +125,7 @@ class HttpTests(unittest.TestCase):
 
     def test_native_readiness_is_rejected_after_origin_and_csrf_checks(self):
         from unittest.mock import patch
-        with patch.object(self.app.native_agents, "probe", side_effect=AssertionError("No native probe")) as probe:
+        with patch("subprocess.Popen", side_effect=AssertionError("No native probe")) as probe:
             path = "/api/native-agents/fixture/probe"
             self.assertEqual(self.request("POST", path, {})[0], 403)
             self.assertEqual(self.mutate("POST", path, {}, {"Origin": "https://evil.example"})[0], 403)

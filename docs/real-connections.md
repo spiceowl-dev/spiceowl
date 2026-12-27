@@ -1,6 +1,6 @@
 # Real connectivity and engine read access
 
-Current setup, **2026-11-24**: configure simulation hosts in SpiceOwl and select [standalone or embedded Codex mode](dual-mode-agent.md) for AI interaction. SpiceOwl exposes its engine through Python and the CLI. The original P0.2 MCP launch instructions have been superseded; the optional MCP transport remains compatibility-test code.
+Current setup, **2026-11-24**: configure simulation hosts in SpiceOwl and select [standalone or embedded Codex mode](dual-mode-agent.md) for AI interaction. SpiceOwl exposes its engine through Python and the CLI. The original P0.2 MCP launch instructions have been superseded.
 
 The [standalone runtime](standalone-runtime.md) uses CircuitGit's existing Runner for finite simulation operations. The SSH checks below establish only their reported connectivity or version evidence. The [server pool](server-pool.md) adds explicit resource observations and placement proposals; it does not discover unlisted servers or reserve capacity.
 
@@ -26,7 +26,7 @@ python3 -m venv .venv
 .venv/bin/python -m pip install .
 ```
 
-The engine SDK, CLI and local console do not need the optional official MCP SDK. That extra is retained for compatibility testing of the historical stdio transport, and is not a CircuitGit setup requirement.
+The historical MCP extra has been removed. The current Connector provides its own MCP transport.
 
 This guide uses these example locations consistently:
 
@@ -176,7 +176,7 @@ For standalone use, explicitly Connect in SpiceOwl's Agent channel as documented
 
 Keep three observations separate: the host has a configured AI runtime; the selected session advertises the intended tool; that session actually invokes the tool successfully. A source-level test or package installation alone does not establish the last two. Follow CircuitGit's existing lifecycle procedure for configuration or reloads, then verify the intended project/run association and result in that session.
 
-Use [the AI migration guide](native-agent.md) for earlier native-agent profiles and saved Q&A. The previous SpiceOwl MCP launch and native question/probe commands are retired. Lower-level `spiceowl.mcp.server.create_server` / `serve` remain for compatibility tests; they are not current installation steps.
+Use [the AI migration guide](native-agent.md) for earlier native-agent profiles and saved Q&A. The previous SpiceOwl MCP launch and native question/probe commands are retired.
 
 ## 7. Troubleshooting by boundary
 

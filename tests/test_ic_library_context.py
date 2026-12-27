@@ -14,7 +14,7 @@ from spiceowl.domain.common import DomainError
 from spiceowl.integrations.ic_workbench import (
     ICGatewayBackend, LoopbackGatewayClient, validate_submission, validate_supervision,
 )
-from spiceowl.mcp.views import ReadViews
+from spiceowl.read_api import ReadViews
 from spiceowl.storage.readonly import ReadStore
 from tests.test_ic_workbench import CONFIG, Response, lookup_fixture, run_fixture, snapshot_fixture
 

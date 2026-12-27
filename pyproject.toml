@@ -41,7 +41,7 @@ classifiers = [
 [project.optional-dependencies]
 # Historical MCP compatibility/protocol tests only. CircuitGit calls the Python
 # SDK through its existing Codex channel; the engine requires no MCP service.
-mcp = ["mcp==1.30.0"]
+schema = ["jsonschema>=4,<5"]
 adctools = ["numpy>=1.26,<3", "scipy>=1.11,<2", "adctoolbox==0.9.3"]
 
 [project.scripts]
