@@ -144,6 +144,14 @@ def agent_operation(library, op, params, bound=None, *, local=True):
     from uuid import uuid4
     from .agent_source import bounded_read
 
+    # OA reads require a configured host but no active circuit workspace.
+    if op in ("find_symbol", "inspect_symbol"):
+        return library.read(op, params)
+    if op == "sync_pdk_symbols":
+        args = dict(params)
+        key = args.pop("idempotency_key", uuid4().hex)
+        return library.execute(op, args, key)
+
     w = library._resolve_workflow() if hasattr(library, "_resolve_workflow") else library
     if hasattr(library, "pdk_lut_path"):
         w.pdk_lut_path = library.pdk_lut_path

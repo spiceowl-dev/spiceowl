@@ -233,6 +233,25 @@ class McpHttpServerTests(unittest.TestCase):
         finally:
             client.close()
 
+    def test_symbol_reads_over_mcp_and_library(self):
+        from tests.test_oa_symbols import ARGS, symbol
+        with mock.patch.object(self.app.hosts, "list", return_value=[{"host_id": "eda"}]), \
+                mock.patch("spiceowl.onboarding.ssh_import._run_remote") as remote:
+            remote.return_value = dict(tool="dbAccess", symbols=[symbol()])
+            code, reply = self.req("POST", "/mcp", {
+                "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                "params": {"name": "chipdock_workbench",
+                           "arguments": {"operation": "inspect_symbol", "arguments": dict(ARGS, cell="Buffer")}},
+            }, headers={"Authorization": "Bearer " + self.server.get_mcp_token()})
+            self.assertEqual(code, 200)
+            self.assertFalse(reply["result"]["isError"], reply)
+            self.assertEqual(json.loads(reply["result"]["content"][0]["text"])["terminal_order"], ["A", "Z"])
+            remote.return_value = dict(tool="dbAccess", found=True, cells=["Buffer"])
+            code, result = self.req("POST", "/api/library/read",
+                                    dict(operation="find_symbol", args=dict(ARGS, query="buf")), csrf=True)
+            self.assertEqual(code, 200, result)
+            self.assertEqual(result["cells"], ["Buffer"])
+
     def test_managed_design_over_http_mcp(self):
         from spiceowl.local_library import LocalLibraryWorkflow
         from tests.support import seed_library_repo

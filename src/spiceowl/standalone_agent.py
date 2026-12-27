@@ -523,7 +523,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
         params = args.get('arguments') if isinstance(args.get('arguments'), dict) else {}
         library=getattr(controller,'local_library',None)
         bound=source_box.get('workspace_ref')
-        if op in ['workspace_info', 'read_design', 'check_library', 'apply_changes', 'impact', 'review', 'restore_design', 'restore_checkpoint'] or (
+        if op in ['find_symbol', 'inspect_symbol', 'sync_pdk_symbols', 'workspace_info', 'read_design', 'check_library', 'apply_changes', 'impact', 'review', 'restore_design', 'restore_checkpoint'] or (
                 op == 'run_tb_ci' and (bound or params.get('workspace_id'))):
             from spiceowl.library_analysis import agent_operation
             if not library:

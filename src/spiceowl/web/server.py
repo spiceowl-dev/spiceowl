@@ -108,6 +108,8 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
     from spiceowl.circuit_vcs import CircuitVcsStore
     direct_manager = DirectExecutionManager(controller.store.directory, hosts=getattr(controller, "hosts", None))
     direct_manager.pdk_lut_path = pdk_lut_path
+    from spiceowl.onboarding.oa_symbols import connector as oa_connector
+    local_library.oa_request = oa_connector(controller, ssh_dir)
     local_library.pdk_lut_path = pdk_lut_path
     local_library.direct_manager = direct_manager if enable_direct_exec else None
     direct_manager.local_library = local_library

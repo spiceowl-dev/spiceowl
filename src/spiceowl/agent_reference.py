@@ -17,6 +17,9 @@ LIBRARY_GUIDANCE = (
     "after staging and before an authorized git commit. review is local only. Use git push and gh pr only "
     "with publication authorization. Preview restore_design before apply:true. "
     "Standalone snapshots stay separate. Only matching frozen runs count for managed CI. "
+    "Before placement and routing use find_symbol in the selected OA library, inspect_symbol to check "
+    "identity, Spectre terminal order, bounding_box and local pin xy, edit library.json model_bindings with explicit symbol "
+    "sources, then sync_pdk_symbols on each entry separately. Re-read disk before layout. Never infer bindings. "
     "Verify actual instance masters and host bindings before claiming PDK use."
 )
 
@@ -93,6 +96,9 @@ HELP = {
     "set_dc_annotation": "enabled: bool or preset: off|nodes|compact|full, [run_id]",
     "focus_panel": "panel: " + PANELS + "|library_manager|import_local|import_ssh, [spiceowl_page]",
     "manage_panels": "Choose at least one: open[], close[], focus, maximize, restore:true, reset_layout:true, preset: chat_only|schematic|simulate|analyze|waveforms|full. Panels: " + PANELS,
+    "find_symbol": "host_id, cds_lib (absolute remote path to cds.lib), library (OA name), query, [view=symbol] → up to 100 openable Cell names by substring. Narrow query if truncated.",
+    "inspect_symbol": "host_id, cds_lib, library, cell, [view=symbol] → OA identity, CDF component/model hints, Spectre terminal_order, terminals with xy and bounding_box in local RNL coordinates. Empty order needs explicit verified names.",
+    "sync_pdk_symbols": REF + ", host_id, cds_lib → sync explicit library.json model_bindings[model].symbol for this .scs entry only before placement/wiring. Check status updated|unchanged|blocked and errors. Refresh design after writes.",
     "workspace_info": "{} → workspace_id, local workspace_root if accessible, library_root, catalog, branch, base_commit, workspace_revision, active_design. Use native git status for changes.",
     "check_library": "[source_mode: working|index|commit|run], [commit: full SHA or run_id], [library_id, cell_id] → valid, tree_id, summary, diagnostics, coverage. Check index before commit. No simulation or geometry signoff.",
     "read_design": ROOT + ", [" + MODE + "] → root, sources, manifest, model_status and canonical design_sha256. For json_fragment repeat with page=next_page (limit up to 16384), join text before parsing. No HEAD fallback. Declarations alone do not verify host bindings.",

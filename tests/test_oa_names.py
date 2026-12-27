@@ -39,6 +39,23 @@ class TestOaEscapedCdsLibNames(unittest.TestCase):
         exec(compile(code, "<ssh_import_remote_py>", "exec"), ns)
         return ns
 
+    def test_symbol_read_isolated_from_schematic_and_netlister(self):
+        from unittest.mock import patch
+        ns = self._load_remote_ns({"action": "oa_symbols", "cds_lib": "/project/cds.lib",
+                                   "skill": "write(__OUT_JSON__)"})
+        work = []
+        def dump(directory, hint, script):
+            work.append(Path(directory))
+            self.assertEqual((work[0] / "cds.lib").read_text(), "INCLUDE /project/cds.lib\n")
+            self.assertIn("oa_geometry.json", script)
+            return {"ok": True, "symbols": []}, "dbAccess", None
+        ns.update(_run_oa_geometry_dump=dump, _discover_cadence_setup_scripts=lambda: [],
+                  resolve_user_path=lambda x: x, _run_si_netlist=lambda *a: self.fail("netlisting"))
+        original = ns["os"].path.isfile
+        with patch.object(ns["os"].path, "isfile", side_effect=lambda p: p == "/project/cds.lib" or original(p)):
+            self.assertEqual(ns["do_symbols"]()["tool"], "dbAccess")
+        self.assertFalse(work[0].exists())
+
     def test_oa_decode_and_encode_roundtrip(self):
         ns = self._load_remote_ns()
         decode = ns["oa_decode_name"]
