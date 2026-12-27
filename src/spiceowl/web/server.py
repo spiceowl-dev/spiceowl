@@ -154,7 +154,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
             "cell_name": cell_name,
             "view_name": view_name,
             "entry_path": res.get("entry_path"), "aliases": res.get("aliases", {}),
-            "workspace_ref":res.get("workspace_ref"),"external_models":res.get("external_models",{}),
+            "workspace_ref":res.get("workspace_ref"),"external_models":res.get("external_models", res.get("model_bindings", {})),
             "source_origin": resolved_origin,
         })
 
@@ -1390,7 +1390,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                         entry["design_sha256"] = data["workspace_ref"]["design_sha256"]
                     else:
                         entry["design_sha256"] = Design(
-                            entry["netlist_text"], entry["support_files"], strict=False
+                            entry["netlist_text"], entry["support_files"], external=entry["model_bindings"], strict=False
                         ).digest
                     with DESIGN_LOCK:
                         expected = entry.pop("base_design_sha256", None)

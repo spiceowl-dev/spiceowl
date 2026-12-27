@@ -435,13 +435,18 @@ class LocalLibraryWorkflow:
         readme_text = f"# {cell_name}\n\n{description.strip() or 'Circuit cell created in ChipDock.'}\n" if readme is None else readme
         validate_text_content(scs_path, scs_text)
         children, dependencies, attachments = [], {}, []
-        if args.get("support_files"):
+        support = args.get("support_files", {})
+        if "model_bindings" in args:
+            from .library_bindings import import_manifest
+            manifest = import_manifest(self, head, manifest, scs_text, support, args["model_bindings"])
+        if support or "model_bindings" in args:
             scs_text, children, dependencies, attachments = plan_import(
-                self, head, manifest, cid, scs_path, scs_text, args["support_files"])
+                self, head, manifest, cid, scs_path, scs_text, support)
         from spiceowl.rnl_design import scan
         from spiceowl.domain.common import DomainError
         try:
             definition = scan(scs_path, scs_text)
+            req_ext = req_ext or any(i["model"] in manifest.get("model_bindings", {}) for i in definition.instances)
         except DomainError as exc:
             raise LocalLibraryError("invalid_design", str(exc), 409) from exc
         validate_text_content(readme_path, readme_text)

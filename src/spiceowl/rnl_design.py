@@ -226,6 +226,7 @@ class Design:
         self._visit(entry)
         ext = dict(external) if isinstance(external,dict) else dict.fromkeys(external,{})
         self.models = {}
+        self.unresolved_models = set()
         local = {name for p in self.units for name in MODEL.findall(self.sources[p])}
         for path, unit in self.units.items():
             names = set()
@@ -251,6 +252,7 @@ class Design:
                     elif decl.get("port_count") and len(item["nodes"]) != decl['port_count']:
                         self.issues.append(f"{at}: external port mismatch {model}")
                 elif item["model"].lower() not in NATIVE and item["model"] not in local:
+                    self.unresolved_models.add(item["model"])
                     self.issues.append(f"{at}: unresolved Cell {item['model']}")
         self._check_recursion()
         if strict and self.issues:

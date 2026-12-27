@@ -1,5 +1,4 @@
 """Pre-layout symbol annotations for exactly one managed Spectre entry."""
-import json
 import re
 
 from .local_library_deps import resolve_design, save_design
@@ -32,22 +31,11 @@ def definition(sym, row, var, modern):
     if not order or len(order) != len(names) or len(set(order)) != len(names) or set(order) != set(names):
         raise ValueError("Missing or inconsistent Spectre terminal order")
     text, pins = _build_symbol_definition(
-        sym, var, terminal_binding={key: i for i, key in enumerate(order, 1)}, require_geometry=True)
+        sym, var, terminal_binding={key: i for i, key in enumerate(order, 1)}, require_geometry=True,
+        terminal_prefix=f"{var}_p" if modern else "")
     if len(pins) != len(order):
         raise ValueError("Missing terminal geometry")
-    # The standard 0.4 routing package needs a geometric exit direction even
-    # before any wires exist. Electrical input/output is unrelated to that.
-    left, bottom, right, top = json.loads(text.split("box=", 1)[1].split(")", 1)[0])
-
-    def pin(m):
-        index = int(m[2])
-        x, y = pins[index]
-        side = min(((abs(x-left), "left"), (abs(right-x), "right"),
-                    (abs(y-bottom), "down"), (abs(top-y), "up")), key=lambda pair: pair[0])[1]
-        prefix = f"{var}_p{index} = " if modern else ""
-        return f'    {prefix}{m[1]}, direction="{side}")'
-
-    return re.sub(r"(?m)^    (\([^\n]+? @PIN\(terminal=(\d+))\)", pin, text)
+    return text
 
 
 def annotate(text, unit, bindings, fetch):

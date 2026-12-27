@@ -71,6 +71,7 @@ class TestCircuitGitEntryContractAndHttp(unittest.TestCase):
                 st, data = req("POST", "/api/library/circuitgit-entry", {
                     "project_id": "demo-proj",
                     "cell_id": "inv_tb",
+                    "model_bindings": {"nfet": {"kind": "pdk", "port_count": 4}},
                     "entry_path": "inv_tb.scs",
                     "netlist_text": "simulator lang=spectre\ninclude \"inv.scs\"\n",
                     "support_files": {"inv.scs": "subckt inv in out\nends inv\n"},
@@ -84,6 +85,8 @@ class TestCircuitGitEntryContractAndHttp(unittest.TestCase):
                 self.assertEqual(st, 200)
                 self.assertTrue(data["active"])
                 self.assertEqual(data["entry"]["file_name"], "inv_tb.scs")
+                self.assertEqual(srv.workspace_source_box["external_models"]["nfet"]["port_count"], 4)
+                self.assertEqual(data["entry"]["model_bindings"], srv.workspace_source_box["external_models"])
 
                 # Register a host and verify /api/direct/prepare forwards support_files
                 st, _ = req("POST", "/api/hosts", {

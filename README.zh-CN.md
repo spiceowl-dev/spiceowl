@@ -120,6 +120,8 @@ SpiceOwl 把这条脆弱的手工链路变成**可审计、会自己盯盘的工
 
 布局布线前可用[单网表 OA 符号同步](docs/oa-symbols.md)，只使用显式登记的来源，不自动映射或修改子 Cell。
 
+打开 Virtuoso 原理图时，OA 几何和外部模型声明保留在临时工程中。显式存入电路库时，声明随草稿合并到 `library.json`。仿真仍需单独核验模型。
+
 MCP 与 ACP 共用按操作查询的帮助。用 `chipdock_workbench(operation="help", arguments={"name":"read_source"})` 查询原文、依赖与配置的读取方式。对语法不熟时用 `spiceowl_direct_read(operation="skill", arguments={"name":"rnl-syntax"})` 读取一次 [RNL 0.4 参考](skills/rnl-syntax/SKILL.md)，后续直接复用上下文。确需核对版本时，附上 `if_sha256` 即可跳过未变化的正文。
 
 新设计用可仿真的无布局网表迭代，按需写语义注释。保留已有人工布局。交付前保存布局和走线，执行 `chipdock_workbench(operation="check_delivery", arguments={})`，再逐层检查。`ui_queued` 仅表示动作已排队，`render_ok` 要求同一版本的画布编译成功。预检无法证明每个端点都已连通或文字清晰。

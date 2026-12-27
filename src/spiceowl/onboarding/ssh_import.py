@@ -2197,10 +2197,12 @@ def export_remote_schematic(
         raise DomainError("Incomplete remote schematic export payload.")
     rnl_stats: dict[str, Any] = {"applied": False, "cells": 0, "placed": 0, "wires": 0, "ports": 0, "labels": 0}
     warnings = list(data.get("warnings") or [])
+    matches = []
     oa_geom = data.get("oa_geometry")
     if preserve_rnl and isinstance(oa_geom, dict) and oa_geom.get("ok"):
-        annotated, rnl_stats = inject_rnl_geometry(text, oa_geom)
+        annotated, rnl_stats = inject_rnl_geometry(text, oa_geom, matches=matches)
         text = annotated
+    from spiceowl.library_bindings import exported_bindings
     from spiceowl.rnl_design import split_export
     text, support = split_export(text, support)
     if (len(support) > MAX_SUPPORT_FILES or any(len(v.encode()) > MAX_FILE_BYTES for v in support.values())
@@ -2210,6 +2212,7 @@ def export_remote_schematic(
         raise DomainError("Exported schematic netlist exceeds 1 MiB import limit.", "too_large")
     return {
         "schema": SCHEMATIC_EXPORT_SCHEMA,
+        "model_bindings": exported_bindings(text, support, matches),
         "ssh_target": target,
         "lib_name": str(data.get("lib_name") or ""),
         "cell_name": str(data.get("cell_name") or ""),
@@ -2251,7 +2254,7 @@ def validate_circuitgit_entry(payload: object) -> dict[str, Any]:
         "schema", "source", "project_id", "project_name", "library_id", "library_name",
         "cell_id", "cell_name", "view_id", "entry_path", "file_name", "netlist_text",
         "support_files", "simulator", "source_commit", "ssh_target", "remote_path",
-        "remote_dir", "return_url", "maestro_config", "base_design_sha256",
+        "remote_dir", "return_url", "maestro_config", "base_design_sha256", "model_bindings",
     }
     extra = set(payload) - allowed
     if extra:
@@ -2313,8 +2316,16 @@ def validate_circuitgit_entry(payload: object) -> dict[str, Any]:
     if maestro_config is not None and not isinstance(maestro_config, dict):
         raise DomainError("maestro_config must be a JSON object if provided.")
 
+    from spiceowl.library_bindings import validate_bindings
+    from spiceowl.local_library_templates import LocalLibraryError
+    try:
+        bindings = validate_bindings(payload.get("model_bindings", {}))
+    except LocalLibraryError as exc:
+        raise DomainError(str(exc)) from exc
+
     return {
         "schema": CIRCUITGIT_ENTRY_SCHEMA,
+        "model_bindings": bindings,
         "source": "circuitgit",
         "base_design_sha256": _opt_text(payload.get("base_design_sha256"), "base_design_sha256", 64),
         "project_id": _opt_text(payload.get("project_id"), "project_id", 180),

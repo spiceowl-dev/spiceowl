@@ -909,17 +909,20 @@ document.addEventListener('click', event => {
   if (action === 'circuitgit-send-rnl') {
     if (!directDraft.netlist_text) return;
     notifyCircuitGitParent('spiceowl.circuitgit.import_rnl', {
-      fileName: simSourceState.fileName || `${simSourceState.cellName || 'schematic'}.scs`,
+      file_name: simSourceState.fileName || `${simSourceState.cellName || 'schematic'}.scs`,
       text: directDraft.netlist_text,
-      supportFiles: simSourceState.supportFiles || {},
-      projectName: simSourceState.projectName || simSourceState.libraryName || '',
-      cellName: simSourceState.cellName || '',
-      sshTarget: simSourceState.sshTarget || '',
-      remotePath: simSourceState.remotePath || '',
-      maestroApplied: Boolean(simSourceState.maestroApplied),
-      maestroConfig: simSourceState.maestroConfig || null,
-      rnlApplied: Boolean(simSourceState.rnlApplied),
-      rnlStats: simSourceState.rnlStats || null,
+      model_bindings: simSourceState.modelBindings,
+      from_schematic: Boolean(simSourceState.fromSchematic),
+      lib_name: simSourceState.libraryName || '',
+      support_files: simSourceState.supportFiles || {},
+      project_name: simSourceState.projectName || simSourceState.libraryName || '',
+      cell_name: simSourceState.cellName || '',
+      ssh_target: simSourceState.sshTarget || '',
+      remote_path: simSourceState.remotePath || '',
+      maestro_applied: Boolean(simSourceState.maestroApplied),
+      maestro_config: simSourceState.maestroConfig || null,
+      rnl_applied: Boolean(simSourceState.rnlApplied),
+      rnl_stats: simSourceState.rnlStats || null,
     });
     toast('已将当前电路与 RNL 几何发送至 ChipDock 原理图画布。');
   }

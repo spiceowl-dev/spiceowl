@@ -407,11 +407,13 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
             'rnl_stats': res.get('rnl_stats') if isinstance(res.get('rnl_stats'), dict) else None,
             'warnings': list(res.get('warnings') or []),
             'source_origin': 'ssh',
+            'external_models': res.get('model_bindings', {}),
         })
         if isinstance(circuitgit_entry_box, dict):
             circuitgit_entry_box['entry'] = {
                 'schema': 'spiceowl.circuitgit-entry.v1',
                 'source': 'spiceowl_library_open',
+                'model_bindings': source_box['external_models'],
                 'project_name': source_box.get('project_name') or source_box.get('file_name'),
                 'library_name': source_box.get('library_name'),
                 'cell_name': source_box.get('cell_name'),
@@ -615,7 +617,7 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                 'cell_name': source_box.get('cell_name') or entry_dict.get('cell_name') or '',
                 'view_name': source_box.get('view_name') or entry_dict.get('view_name') or 'schematic',
                 'workspace_ref':source_box.get('workspace_ref'),
-                'external_models':source_box.get('external_models',{}),
+                'external_models':source_box.get('external_models',entry_dict.get('model_bindings', {})),
                 'support_files': dict(source_box.get('support_files', entry_dict.get('support_files')) or {}),
                 'ssh_target': source_box.get('ssh_target') or entry_dict.get('ssh_target') or source_box.get('host_id') or None,
                 'remote_path': source_box.get('remote_path') or entry_dict.get('remote_path') or None,
@@ -704,6 +706,8 @@ def build_standalone_dispatcher(controller, *, live_client=None, pdk_lut_path=No
                     if v
                 }
                 if use_cached_remote or 'active_remote' in query_toks or (query_toks and (query_toks & cached_toks)):
+                    if not cached.get('workspace_ref') and cached.get('external_models'):
+                        cached['model_bindings'] = cached['external_models']
                     action_payload['import_rnl'] = cached
             revision = ui_patch_sink('chipdock_action', action_payload) if callable(ui_patch_sink) else None
             return {

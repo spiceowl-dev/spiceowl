@@ -112,6 +112,7 @@ async function exportLibrarySchematic(targetPath, {includeMaestro = null, maestr
     simSourceState.remotePath = res.remote_path || target;
     simSourceState.remoteDir = res.remote_dir || '';
     simSourceState.supportFiles = (res.support_files && typeof res.support_files === 'object') ? {...res.support_files} : {};
+    simSourceState.modelBindings = res.model_bindings || {};
     simSourceState.skipped = [];
     simSourceState.sourceCommit = '';
     simSourceState.maestroApplied = Boolean(res.maestro_applied);
@@ -181,6 +182,7 @@ async function importLibrarySsh(filePath) {
     simSourceState.remotePath = res.remote_path || target;
     simSourceState.remoteDir = res.remote_dir || '';
     simSourceState.supportFiles = (res.support_files && typeof res.support_files === 'object') ? {...res.support_files} : {};
+    simSourceState.modelBindings = res.model_bindings || {};
     simSourceState.skipped = Array.isArray(res.skipped) ? res.skipped : [];
     simSourceState.sourceCommit = '';
     directDraft.netlist_text = res.text || '';
@@ -246,6 +248,7 @@ function commitLibraryLocalBundle() {
     simSourceState.remotePath = '';
     simSourceState.remoteDir = '';
     simSourceState.supportFiles = chosen.supportFiles || {};
+    simSourceState.modelBindings = {};
     simSourceState.skipped = libMgrState.localBundle.skipped || [];
     simSourceState.sourceCommit = '';
     directDraft.netlist_text = chosen.text;
@@ -491,6 +494,7 @@ async function handleDirectClick(event) {
   }
   if (action === 'clear-support') {
     simSourceState.supportFiles = {};
+    simSourceState.modelBindings = {};
     render();
     toast('已清除附带的相对 include 依赖文件。');
     return;

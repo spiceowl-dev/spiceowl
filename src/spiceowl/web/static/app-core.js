@@ -364,6 +364,7 @@ function applyCircuitGitEntry(entry, {silent = false} = {}) {
   simSourceState.workspaceRef=entry.workspace_ref||null;
   simSourceState.workingText=entry.netlist_text;
   simSourceState.supportFiles = (entry.support_files && typeof entry.support_files === 'object') ? {...entry.support_files} : {};
+  simSourceState.modelBindings = entry.model_bindings || {};
   simSourceState.skipped = [];
   simSourceState.sourceCommit = String(entry.source_commit || entry.sourceCommit || '');
   simSourceState.returnUrl = String(entry.return_url || entry.returnUrl || '');

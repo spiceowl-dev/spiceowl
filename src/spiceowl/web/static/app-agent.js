@@ -204,6 +204,7 @@ function applyAgentUiPatch(patch) {
     simSourceState.fileName = fileName;
     simSourceState.entryPath = fileName;
     simSourceState.supportFiles = (res.support_files && typeof res.support_files === 'object') ? {...res.support_files} : {};
+    simSourceState.modelBindings = res.model_bindings || {};
     simSourceState.skipped = Array.isArray(res.skipped) ? res.skipped : [];
     simSourceState.sourceCommit = '';
     if (mode === 'schematic') {
@@ -1552,6 +1553,7 @@ document.addEventListener('click', async event => {
         simSourceState.fileName = `${org.testbench || r.run_id || 'input'}.scs`;
         simSourceState.entryPath = simSourceState.fileName;
         simSourceState.supportFiles = (res.support_files && typeof res.support_files === 'object') ? {...res.support_files} : {};
+        simSourceState.modelBindings = res.model_bindings || {};
         directState.agentLinkedRunId = id;
         directState.selectedId = id;
         directState.activeTab = 'setup';

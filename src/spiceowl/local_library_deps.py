@@ -109,11 +109,8 @@ def resolve_design(workflow, args, changes=None):
     entry = relative_path(view["entry"])
     require(entry in files, f"Unregistered entry {entry}")
     try:
-        models = {}
-        for m in manifests.values():
-            for name, decl in m.get("model_bindings",{}).items():
-                if models.setdefault(name,decl) != decl:
-                    models[name] = {"ambiguous":True}
+        from .library_bindings import workspace_models
+        models = workspace_models(manifests, args["library_id"])
         graph = Design(load(entry), entry=entry, loader=load, aliases=aliases, external=models, strict=True)
         require(all(graph.sources[p].strip() for p in graph.units), "Empty source in "+entry, "invalid_design",409)
     except (DomainError, UnicodeError) as exc:
@@ -280,7 +277,7 @@ def plan_import(workflow, head, manifest, root_id, entry, text, support):
                 readme = directory + "/README.md"
                 writes[readme] = f"# {cid}\n"
                 children.append({"id": cid, "name": cid, "directory": directory, "kind": "circuit",
-                                 "description": "", "readme": readme, "requires_external_models": False,
+                                 "description": "", "readme": readme, "requires_external_models": any(i["model"] in graph.models for i in unit.instances),
                                  "project_id": None, "views": [{"id": vid, "kind": kind, "label": vid.title(),
                                  "entry": target, "files": [target], **({} if va else {"level": cid})}]})
         destinations[path] = target

@@ -122,7 +122,7 @@ procedure(soModelIdentity(lib cell)
   )
 )
 
-procedure(soGetTermOrder(lib cell)
+procedure(soGetTermOrder(lib cell spectreOnly)
   let((dd cdf simInfo spec to parts first item)
     to = nil
     errset(
@@ -137,10 +137,10 @@ procedure(soGetTermOrder(lib cell)
               when(spec && listp(spec->termOrder)
                 to = spec->termOrder
               )
-              when(!soSpectreOnly && !to && simInfo->hspiceD && listp(simInfo->hspiceD->termOrder)
+              when(!spectreOnly && !to && simInfo->hspiceD && listp(simInfo->hspiceD->termOrder)
                 to = simInfo->hspiceD->termOrder
               )
-              when(!soSpectreOnly && !to && simInfo->auCdl && listp(simInfo->auCdl->termOrder)
+              when(!spectreOnly && !to && simInfo->auCdl && listp(simInfo->auCdl->termOrder)
                 to = simInfo->auCdl->termOrder
               )
             )
@@ -173,7 +173,8 @@ procedure(soDumpSymbolJson(sym lib cell view)
       ",\"dbu\":" soNum(if(sym~>DBUPerUU sym~>DBUPerUU 160.0))
       ",\"bBox\":" soBoxJson(sym~>bBox)
       ",\"cdf\":" soModelIdentity(lib cell)
-      ",\"termOrder\":" soGetTermOrder(lib cell)
+      ",\"termOrder\":" soGetTermOrder(lib cell soSpectreOnly)
+      ",\"spectreTermOrder\":" soGetTermOrder(lib cell t)
       ",\"terms\":["
     )
     first = t
@@ -605,6 +606,7 @@ def _build_symbol_definition(
     is_block_symbol: bool = False,
     emit_labels: bool = True,
     require_geometry: bool = False,
+    terminal_prefix: str | None = None,
 ) -> tuple[str, dict[int | str, tuple[float, float]]]:
     """Build an RNL @DEFINE-SYMBOL block from OA symbol data and return pin local coords."""
     dbu = float(sym_data.get("dbu") or 160.0)
@@ -699,6 +701,8 @@ def _build_symbol_definition(
             values = f"[{values}], label={_rnl_quote(tname)}"
         # The standard virtual role has a public ::pin endpoint.
         pin_name = "%pin" if bound == "p" else f"%_pin_{len(pins) + 1}"
+        if terminal_prefix is not None and isinstance(bound, int):
+            pin_name = f"{terminal_prefix}{bound}" if terminal_prefix else ""
         pins.append((pin_name, px, py, values))
 
     if not xs or not ys:
@@ -730,7 +734,8 @@ def _build_symbol_definition(
     for pin_name, px, py, values in pins:
         distances = {"left": px - min_x, "right": max_x - px, "down": py - min_y, "up": max_y - py}
         direction = min(distances, key=distances.__getitem__)
-        stmts.append(f'    {pin_name} = {_fmt_pt(px, py)} @PIN(terminal={values}, direction="{direction}")')
+        lhs = f'{pin_name} = ' if pin_name else ''
+        stmts.append(f'    {lhs}{_fmt_pt(px, py)} @PIN(terminal={values}, direction="{direction}")')
 
     if emit_labels:
         nx, ny = name_pos if name_pos is not None else (max_x + 0.5, max_y + 0.5)
@@ -871,6 +876,7 @@ def _build_cell_rnl_block(
     subckt_ports: dict[str, list[str]],
     *,
     is_top: bool,
+    matches=None,
 ) -> tuple[str, dict[str, int]]:
     """Build the complete `// @RNL(author="spiceowl-virtuoso") { ... }` block for one scope."""
     dbu = float(cell_data.get("dbu") or 160.0)
@@ -1031,6 +1037,12 @@ def _build_cell_rnl_block(
         if not matched_names:
             continue
 
+        mkey = f"{ilib}/{icell}/{iview}"
+        sym_data = symbols_by_key.get(mkey)
+        if matches is not None and ilib and icell and iview:
+            for name in matched_names:
+                matches.append((scope_instances[name], (ilib, icell, iview), sym_data))
+
         xy = inst.get("xy")
         if not isinstance(xy, list) or len(xy) < 2:
             continue
@@ -1039,8 +1051,6 @@ def _build_cell_rnl_block(
         if orient not in VALID_ORIENTS:
             orient = "R0"
 
-        mkey = f"{ilib}/{icell}/{iview}"
-        sym_data = symbols_by_key.get(mkey)
         primary_nl = scope_instances[matched_names[0]]
         pin_locals: dict[int | str, tuple[float, float]] = {}
         sym_var = None
@@ -1276,6 +1286,7 @@ def _build_cell_rnl_block(
 def inject_rnl_geometry(
     netlist_text: str,
     oa_geometry: dict[str, Any],
+    *, matches=None,
 ) -> tuple[str, dict[str, Any]]:
     """Inject RNL 0.4 geometry blocks into a Spectre netlist exported by Cadence ``si``.
 
@@ -1311,6 +1322,7 @@ def inject_rnl_geometry(
             symbols_by_key,
             subckt_ports,
             is_top=is_top,
+            matches=matches,
         )
         if not rnl_block:
             continue
