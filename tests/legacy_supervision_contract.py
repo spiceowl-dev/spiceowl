@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 from spiceowl.domain.common import DomainError
 from spiceowl.integrations.ic_workbench import ICGatewayBackend, LoopbackGatewayClient, validate_supervision
-from spiceowl.mcp.views import ReadViews
+from spiceowl.read_api import ReadViews
 from spiceowl.storage.readonly import ReadStore
 from tests.test_ic_execution_target import BAD_TIMES, FIXED, GOOD_TIMES, POOL, bad_targets
 from tests.test_ic_workbench import CONFIG, OBSERVED, run_fixture, snapshot_fixture

@@ -3,8 +3,8 @@ import json
 import re
 
 from .local_library_deps import resolve_design, save_design
-from .local_library_templates import MAX_FILE, digest, identifier, require
-from .onboarding.oa_symbols import master, name
+from .local_library_templates import digest, require
+from .onboarding.oa_symbols import master
 from .onboarding.virtuoso_rnl import _build_symbol_definition, _rnl_quote
 from .rnl_design import scan
 
@@ -22,43 +22,6 @@ def validate_source(src, count):
                 and all(isinstance(t, str) and t.strip() for t in order)
                 and len(set(order)) == count, "Expected one unique terminal name per port")
     return key
-
-
-def register(s, a):
-    lid = identifier(a.get("library_id"))
-    _, libs = s.view._load_all_manifests(s.head)
-    require(lid in libs, "Unknown library")
-    path = f"lib/{lid}/library.json"
-    bindings = libs[lid].setdefault("model_bindings", {})
-    updates = a.get("model_bindings")
-    require(isinstance(updates, dict) and 0 < len(updates) <= 128, "Expected model_bindings")
-    changed = []
-    for model, fields in updates.items():
-        name(model)
-        require(isinstance(fields, dict) and "symbol" in fields, "Supply a symbol source")
-        old = bindings.get(model)
-        if old is not None:
-            require(all(k == "symbol" or old.get(k) == v for k, v in fields.items()),
-                    "Existing electrical declarations cannot be changed here")
-            row = dict(old, symbol=fields["symbol"])
-        else:
-            row = fields
-            require(set(row) <= {"kind", "library", "section", "fingerprint", "port_count", "symbol"}
-                    and row.get("kind") in ("pdk", "standard_cell")
-                    and all(isinstance(row.get(k, ""), str) for k in ("section", "fingerprint")),
-                    "Invalid PDK or standard cell declaration")
-            name(row.get("library"))
-        count = row.get("port_count")
-        require(type(count) is int and count > 0, "Expected a positive port_count")
-        validate_source(row["symbol"], count)
-        if row != old:
-            bindings[model] = row
-            changed.append(model)
-    if changed:
-        content = json.dumps(libs[lid], ensure_ascii=False, indent=2) + "\n"
-        require(len(content.encode()) <= MAX_FILE, "Library manifest too large")
-        s.put(path, content)
-    return dict(operation="register_model_symbols", models=changed, files=[path] if changed else [])
 
 
 def definition(sym, row, var, modern):
@@ -167,8 +130,6 @@ def annotate(text, unit, bindings, fetch):
 def execute(s, op, a):
     require(all(k in a for k in ("workspace_id", "branch", "base_commit", "workspace_revision")),
             "Supply fresh workspace baseline")
-    if op == "register_model_symbols":
-        return register(s, a)
     require(not a.get("recursive") and not a.get("file") and not a.get("instance_path"),
             "Select one Cell view entry only")
     design = resolve_design(s.view, a)

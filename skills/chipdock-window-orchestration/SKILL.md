@@ -22,7 +22,7 @@ description: Stage-aware Dockview window orchestration SOP for ChipDock Agents: 
 | 当前工作流阶段 | 建议调用（1 次零审批） | 界面效果（Dockview 自动就近停靠） |
 |---|---|---|
 | **阶段 0：纯方案讨论 / 规格澄清 / PDK 检索** | 无需打开额外窗口（若需收拢一切回到纯对话起点：`"preset": "chat_only"`） | 仅保留宽屏 `ai` 对话与协同轨迹，绝不提前弹出空白原理图、空仿真或空波形 |
-| **阶段 1：新建空白项目 / 搭对称原理图 / 调尺寸** | `new_project` 自动展开原理图，或显式 `{"preset": "schematic"}`（即 `open: ["schematic"]`, `focus: "schematic"`） | `schematic` 在 `ai` 左侧自动占满 ~73% 全高画布，迭代稿可暂不布局 |
+| **阶段 1：新建空白项目 / 搭对称原理图 / 调尺寸** | 显式使用 `{"preset": "schematic"}`（即 `open: ["schematic"]`, `focus: "schematic"`） | `schematic` 在 `ai` 左侧自动占满 ~73% 全高画布，迭代稿可暂不布局 |
 | **阶段 2：选机 / 提交仿真 / 多轮 DC 迭代调优** | `{"preset": "simulate", "spiceowl_page": "direct"}`（查服务器池用 `"hosts"`，查汇总用 `"overview"`） | `simulation` 自动停靠在 `ai` 上方右侧列跟踪实跑任务；左侧保持全高原理图，配合 DC 工作点回标一目了然发现 `LIN/SUB` 管子并快速迭代 |
 | **阶段 3：仿真收敛验收 / 看 TRAN & STB 波形与全饱和 DC 卡片** | `{"preset": "analyze"}`（等同 `open: ["schematic", "waveforms"]`, `close: ["simulation"]`, `focus: "waveforms"`），随后调用 `open_waveforms` + `set_dc_annotation` | **主动关掉已完成的仿真列表**，左侧 60%/40% 上下呈现「原理图 + 波形」联动探针，右侧留满高 `ai` |
 | **阶段 3b：全屏细看波形 / 大图检查** | `{"preset": "waveforms"}` 或 `{"maximize": "waveforms"}` / `{"maximize": "schematic"}`；看毕用 `{"restore": true}` 还原 | 聚焦单一大图检查，随后一键还原 |
@@ -50,5 +50,5 @@ description: Stage-aware Dockview window orchestration SOP for ChipDock Agents: 
 
 1. **绝不擅自关闭 `ai` 窗口**：用户正通过 AI 面板与你对话，服务端默认拒绝关闭 `ai`；**只有**当用户明确要求“把 AI 窗口也关掉/隐藏”时，才可显式传 `"close": ["ai"], "allow_close_ai": true`。
 2. **多窗编排合并为 1 次调用**：同时打开 A、关闭 B、聚焦 C 时，必须在同一次 `manage_panels` 调用里给出，严禁拆成多次工具调用。
-3. **配合业务操作减少冗余**：`new_project` / `load_rnl` 会自动显示原理图、`open_waveforms` 会自动显示波形；但当需要**关闭不再需要的旧窗口**（例如仿真完毕关闭 `simulation` 切入 `analyze`）、**提前收拢为 `chat_only`**、**最大化/还原**或**恢复默认布局**时，主动调用 `manage_panels`。
+3. **配合业务操作减少冗余**：`open_waveforms` 会自动显示波形；但当需要**关闭不再需要的旧窗口**（例如仿真完毕关闭 `simulation` 切入 `analyze`）、**提前收拢为 `chat_only`**、**最大化/还原**或**恢复默认布局**时，主动调用 `manage_panels`。
 4. **严禁用 Shell 操控窗口**：浏览器 Dockview 状态只能由 `chipdock_workbench` 实时控制。

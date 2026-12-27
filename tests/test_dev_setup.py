@@ -47,8 +47,8 @@ class DeveloperSetupTests(unittest.TestCase):
     def test_required_optional_and_build_dependencies_are_exact(self):
         pins = check_env.pins()
         self.assertEqual(pins['adctoolbox'], '0.9.3')
-        self.assertEqual(pins['mcp'], '1.30.0')
-        for name in ('numpy', 'scipy', 'matplotlib', 'cryptography', 'pip', 'setuptools', 'wheel'):
+        self.assertNotIn('mcp', pins)
+        for name in ('numpy', 'scipy', 'matplotlib', 'jsonschema', 'pip', 'setuptools', 'wheel'):
             self.assertIn(name, pins)
 
 

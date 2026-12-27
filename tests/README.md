@@ -44,8 +44,7 @@ Linux Python 3.12 modules run in up to four independent shards. OS-sensitive
 changes add Windows and macOS. The daily and manual full matrices also exercise
 Python 3.11 and 3.13 on Linux and all groups on Windows and macOS. Manual dispatch
 accepts comma-separated suite names. Use the summary job for branch protection.
-Each Python job uploads module timings. The extras job exercises real MCP stdio,
-JSON Schema and pinned ADC tests and fails on unexpected skips.
+Each Python job uploads module timings. The extras job exercises JSON Schema and pinned ADC tests and fails on unexpected skips.
 
 Node 24 runs offline UI checks. The Linux browser job exercises the built demo,
 guide and live console on desktop and mobile. Browser checks require Playwright

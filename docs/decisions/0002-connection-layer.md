@@ -6,7 +6,7 @@
 
 ## Current decision
 
-AI conversations, provider/model configuration and AI tool interaction use CircuitGit's existing Codex window and IC Workbench host integration. SpiceOwl is the independently usable simulation engine SDK and CLI. Its neutral `spiceowl.read_api` supplies bounded stored reads without requiring MCP. The earlier native-agent chat service and user-facing MCP launcher are retired; their lower-level adapters remain for compatibility tests and earlier records remain inspectable.
+AI conversations, provider/model configuration and AI tool interaction use CircuitGit's existing Codex window and IC Workbench host integration. SpiceOwl is the independently usable simulation engine SDK and CLI. Its neutral `spiceowl.read_api` supplies bounded stored reads without requiring MCP. The earlier native-agent chat service and user-facing MCP launcher and their adapters have been removed. Earlier records remain inspectable.
 
 Use [AI through CircuitGit](../native-agent.md), [current connectivity setup](../real-connections.md), and [the CircuitGit integration profile](../circuitgit-integration.md) for current instructions. The proposal below does not authorize building or configuring a second provider/session manager in SpiceOwl. Its distinctions between evidence, provider state, tool permissions and simulation authority still apply.
 

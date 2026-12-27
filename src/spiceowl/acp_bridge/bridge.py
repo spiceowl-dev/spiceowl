@@ -1086,10 +1086,7 @@ class AcpBridge:
                 cwd = str(self.workspace_dir or self.directory)
                 mcp_servers = self._mcp_server_spec()
             assert rpc is not None
-            try:
-                rpc.call("session/load", {"sessionId": sid, "cwd": cwd, "mcpServers": mcp_servers}, timeout=max(self.timeout, 20.0))
-            except Exception:
-                raise BridgeError("Session is no longer active in this process.", "codex_thread_not_found") from None
+            rpc.call("session/load", {"sessionId": sid, "cwd": cwd, "mcpServers": mcp_servers}, timeout=max(self.timeout, 20.0))
             with self.lock:
                 self._session_turn_counts.setdefault(sid, 0)
                 self.data.update(state="ready", thread_id=sid, turn_id=None, request_key=None, thread_permission_mode=mode)

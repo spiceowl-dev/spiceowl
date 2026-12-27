@@ -66,12 +66,9 @@ class ReadCliTests(unittest.TestCase):
               patch('subprocess.Popen', side_effect=AssertionError('No Agent/MCP process'))):
             for args in cases:
                 with self.subTest(args=args):
-                    code, output, err = self.call(args, absent)
-                    self.assertEqual(code, 1)
-                    self.assertIsNone(output)
-                    error = json.loads(err)['error']
-                    self.assertEqual(error['code'], 'agent_channel_owned_by_circuitgit')
-                    self.assertIn('CircuitGit', error['message'])
+                    with self.assertRaises(SystemExit) as raised:
+                        self.call(args, absent)
+                    self.assertEqual(raised.exception.code, 2)
         self.assertFalse(absent.exists())
 
     def test_read_missing_state_does_not_initialize_it(self):
@@ -90,7 +87,7 @@ class ReadCliTests(unittest.TestCase):
             self.assertEqual(self.call(args)[0], 1)
 
     def test_help_directs_agent_users_to_circuitgit(self):
-        for args in (['--help'], ['mcp', '--help'], ['agents', '--help']):
+        for args in (['--help'], ['agents', '--help']):
             out = io.StringIO()
             with self.subTest(args=args), contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as raised:
                 parser().parse_args(args)

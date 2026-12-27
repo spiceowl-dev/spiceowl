@@ -13,8 +13,7 @@ let polling = false;
 let submitting = false;
 let toastTimer;
 let routeEpoch = 0;
-let placement = null, executionPlan = null, poolScanning = false;
-let requestedCpus = 4, requestedMemory = 8, requestedSimulator = 'spectre';
+let poolScanning = false;
 let plannedKind = 'standalone', plannedReference = '', plannedHost = '';
 let selectedQa = null, qaView = null;
 const codexPanelState = {loaded: false, loading: false, busy: false, interrupting: false, status: null, error: null,
@@ -31,7 +30,6 @@ const CODEX_PENDING_KEY = 'spiceowl.codex-pending';
 const isStandaloneAgent = () => !isPublicDemo() && state.agent_channel?.mode === 'standalone';
 let poolImportPreview = null;
 let selectedHostIds = null;
-let hostSelectionRevision = 0, planningBusy = false;
 let live = {loaded: false, loading: false, enabled: false, projectId: '', runtime: null, error: null, busy: false, receipt: null};
 let liveDraft = {configuration: '', source_commit: '', run_id: ''};
 let directState = {
@@ -44,15 +42,6 @@ let directState = {
   recoveryReports: [], selectedRecoveryId: null, recoveryDetail: null,
   recoveryQuery: '', recoveryOutcome: '', recoveryHistoryOpen: false,
   watchEvents: [], watchPolicy: null, watchAgentConnected: false, watchAgentState: 'disconnected',
-  wfIndex: null, wfDataset: '', wfSignals: [], wfQuery: null,
-  wfWindow: {xMin: '', xMax: ''}, wfMaxPoints: 1200,
-  wfToolMode: 'zoom', wfCursorA: null, wfCursorB: null, wfCursorNext: 'A',
-  wfMeasure: null, wfCompare: null,
-  wfCycles: null, wfCycleTab: 'worst_case', wfClock: '', wfPeriod: '',
-  wfWorstMetric: 'peak_to_peak', wfWorstSignal: '', wfSelectedCycle: null,
-  wfJumpCycle: '', wfBusy: false, wfError: null,
-  batches: [], selectedBatchId: null, batchDetail: null, batchMetric: '',
-  batchBusy: false, batchError: null,
 };
 function createInitialWatchScriptState() {
   return {
@@ -125,15 +114,9 @@ let reportModalState = {
   customPrompt: '',
   error: null,
 };
-let batchDraft = {
-  batch_id: '', title: '', kind: 'pvt', corners: 'tt, ss, ff',
-  voltages: '1.08, 1.20, 1.32', temps: '-40, 27, 125', voltage_param: 'vdd',
-  mc_samples: 20, mc_base_seed: 1001, mc_variation: 'mismatch', max_concurrency: 4,
-  spec_name: '', spec_signal: 'v(out)', spec_metric: 'max', spec_min: '', spec_max: '', spec_unit: 'V',
-};
 let wizardState = {
   loaded: false, loading: false, busy: false, status: null, demo: null,
-  firstSim: null, lastProbe: null, error: null, tutorialStep: 1,
+  lastProbe: null, error: null, tutorialStep: 1,
 };
 let hostLiveState = {
   loading: false,
@@ -146,12 +129,6 @@ let hostLiveState = {
   licenses: null,
   byId: new Map(),
   error: null,
-};
-let wizardDraft = {
-  alias_pick: '', host_id: '', label: '', ssh_target: '', expected_host: '', expected_user: '',
-  simulator: 'spectre', simulator_executable: '', backend: 'ssh_direct', queue: '', partition: '',
-  selected_host_id: '', template_id: 'spectre_rc_smoke', custom_netlist: '',
-  remote_python: '/usr/bin/python3', remote_root: '.spiceowl-runs',
 };
 let directDraft = {
   run_key: '', target_mode: 'host', host_id: '', backend: 'ssh_direct', simulator: 'spectre',
@@ -492,6 +469,9 @@ function readCircuitGitUrlHandoff() {
     const tabParam = params.get('tab') || '';
     if (tabParam === 'setup' || tabParam === 'recovery') {
       directState.activeTab = tabParam;
+    }
+    if (['runs','waveforms','batch','batches','monitor'].includes(tabParam) && (!location.hash || location.hash === '#direct')) {
+      location.hash = '#overview';
     }
     const runParam = params.get('run_id') || '';
     if (runParam) {
@@ -1729,7 +1709,6 @@ async function quickConnectSshAlias(aliasName, {silentOnFail = false} = {}) {
     await refresh();
     await refreshWizard();
     if (res.host?.host_id) {
-      wizardDraft.selected_host_id = res.host.host_id;
     }
     if (res.ok && res.host) {
       toast(`🟢 ${aliasName} 已自动验证并加入服务器池！`);
@@ -1925,10 +1904,6 @@ function publicDemoChrome() {
   if (connMuted && preview) connMuted.textContent = '在浏览器内安全演练不同 AI 故障场景。不会连接任何外部 API，也无需填写密钥。';
 }
 
-function publicDirectPage() {
-  return heading('DIRECT EXECUTION PREVIEW', '不依赖网关，直接驱动 SSH / LSF / Slurm 仿真。', '公共演示页面不连接 SSH 或集群调度器；在本地运行 SpiceOwl 即可直接使用。') + `<section class="panel public-info" data-public-demo-info="direct"><div class="panel-body"><span class="chip">LOCAL WORKFLOW</span><h2>三步在本地控制台完成直连仿真</h2><div class="public-feature-grid"><article><h3>1. 选主机或集群</h3><p>在 Simulation hosts 注册 OpenSSH 别名后，可按 CPU/内存自动选机，或指定 LSF / Slurm 登录节点。</p></article><article><h3>2. 冻结并提交</h3><p>Prepare 仅在本地冻结网表与校验和；Stage 写入隔离目录；Launch 具备原子防重发占位，断线不盲目重提。</p></article><article><h3>3. 盯守与五维报告</h3><p>支持后台 Watch、精准 Cancel、安全收集日志与波形，自动输出五维 Spectre 报告与 SOA/OOM 证据。</p></article></div><div class="public-info-links"><a class="button primary" href="#local">Run locally</a><a class="button secondary" href="./workflow.html">Explore workflow</a></div></div></section>`;
-}
-
 async function refreshWizard() {
   if (isPublicDemo() || wizardState.loading) return;
   wizardState.loading = true;
@@ -1936,22 +1911,6 @@ async function refreshWizard() {
     const data = await api('/api/wizard/status');
     wizardState.status = data;
     wizardState.error = null;
-    const aliases = data.ssh_aliases || [];
-    if (!wizardDraft.ssh_target && aliases.length) {
-      applySshAliasToDraft(aliases[0]);
-    }
-    const hosts = data.workspace?.hosts || [];
-    if (!wizardDraft.selected_host_id && hosts.length) {
-      wizardDraft.selected_host_id = hosts[0].host_id;
-    }
-    if (wizardState.firstSim?.run?.run_id) {
-      try {
-        const d = await api(`/api/direct/runs/${encodeURIComponent(wizardState.firstSim.run.run_id)}`);
-        wizardState.firstSim = {...wizardState.firstSim, run: d.run, report: d.report || null};
-      } catch { /* Keep previous snapshot if removed */ }
-    } else if (data.workspace?.first_sim_runs?.length) {
-      wizardState.firstSim = {run: data.workspace.first_sim_runs[0], template_id: 'saved'};
-    }
   } catch (error) {
     wizardState.error = error.message;
   } finally {
@@ -1959,16 +1918,6 @@ async function refreshWizard() {
     wizardState.loading = false;
     if (!location.hash || location.hash === '#hosts' || location.hash === '#quickstart') render();
   }
-}
-
-function applySshAliasToDraft(aliasObj) {
-  if (!aliasObj) return;
-  wizardDraft.alias_pick = aliasObj.alias;
-  wizardDraft.ssh_target = aliasObj.alias;
-  wizardDraft.host_id = aliasObj.alias.replace(/[^A-Za-z0-9_-]/g, '-');
-  wizardDraft.label = `EDA Server (${aliasObj.alias})`;
-  if (aliasObj.hostname) wizardDraft.expected_host = aliasObj.hostname.split('.')[0];
-  if (aliasObj.user) wizardDraft.expected_user = aliasObj.user;
 }
 
 function renderUnifiedConnectionStrip() {

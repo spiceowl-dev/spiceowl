@@ -64,7 +64,6 @@ vm.runInContext(`(async () => {\n${body}\nglobalThis.__exports = {
   codexApprovalCard,
   applyAgentUiPatch,
   getDirectDraft: () => directDraft,
-  getBatchDraft: () => batchDraft,
   getSimSource: () => simSourceState,
   renderMarkdownHtml,
   stripSimAgentContextEnvelope,
@@ -279,7 +278,6 @@ const appliedCfg = ex.applyAgentUiPatch({
     backend: 'lsf',
     scheduler: {queue: 'analog_fast', exclusive: true},
     recovery_policy: {enabled: true, max_memory_gib: 128},
-    batch: {kind: 'pvt', corners: ['tt', 'ss', 'ff'], max_concurrency: 8},
   },
 });
 assert.equal(appliedCfg, true);
@@ -288,7 +286,6 @@ assert.equal(ex.getDirectDraft().memory_gib, 32);
 assert.equal(ex.getDirectDraft().backend, 'lsf');
 assert.equal(ex.getDirectDraft().queue, 'analog_fast');
 assert.equal(ex.getDirectDraft().rec_enabled, true);
-assert.equal(ex.getBatchDraft().max_concurrency, 8);
 
 // 5. When invoked by CircuitGit, Page 3 directly reuses CircuitGit entry AND CircuitGit Agent channel
 const applied = ex.applyCircuitGitEntry({

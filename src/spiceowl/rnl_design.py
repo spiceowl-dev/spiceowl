@@ -26,6 +26,10 @@ NATIVE = set(PRIMITIVES) | set("iprobe port switch diode bjt mos1 mos2 mos3 mos4
 MODEL = re.compile(r"(?im)^\s*\.?model\s+([^\s(]+)")
 
 
+class EmbeddedCellError(DomainError):
+    """Historical multi-definition netlist, before Cell extraction."""
+
+
 def fail(message):
     raise DomainError(message, "invalid_design")
 
@@ -156,7 +160,7 @@ def scan(path, text):
         sub = SUB.match(line)
         if sub:
             if unit.name or unit.instances:
-                fail(f"{where}: embedded Cell {sub[1]}; provide one definition per file")
+                raise EmbeddedCellError(f"{where}: embedded Cell {sub[1]}; provide one definition per file", "invalid_design")
             unit.name = sub[1]
             for port in sub[2].strip().strip("()").split():
                 if "=" in port or port.lower() in ("parameters", "params:"):
@@ -186,7 +190,7 @@ def scan(path, text):
         else:
             continue
         if unit.name and not inside:
-            fail(f"{where}: embedded {unit.name} and top-level instances must be separate files")
+            raise EmbeddedCellError(f"{where}: embedded {unit.name} and top-level instances must be separate files", "invalid_design")
         unit.instances.append({"name": name, "model": model, "nodes": nodes, "line": start + 1})
     if inside:
         fail(f"{path}: unterminated subckt {unit.name}")

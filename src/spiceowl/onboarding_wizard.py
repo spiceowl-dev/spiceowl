@@ -140,7 +140,7 @@ FIRST_SIM_TEMPLATES: dict[str, dict] = {
 LEGACY_COMPATIBILITY_NOTICES: tuple[dict, ...] = (
     {
         "surface": "spiceowl mcp",
-        "status": "retired_cli_deprecated_adapter",
+        "status": "removed_cli_and_adapter",
         "replacement": "Use the standalone Codex Agent channel (`#agents`), embedded CircuitGit tool bridge, or `spiceowl read`.",
         "doc": "docs/legacy-compatibility.md",
     },

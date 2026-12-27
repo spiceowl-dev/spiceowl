@@ -16,7 +16,7 @@ RULES = [
     (r"src/spiceowl/onboarding/pdk", "pdk execution remote"),
     (r"src/spiceowl/(onboarding/|hosts|remote_|server_|host_)", "remote library execution web platform"),
     (r"src/spiceowl/adctools/", "numerical waveform execution"),
-    (r"docs/contracts/|src/spiceowl/(mcp/|read_api|embedded)", "contracts waveform agent"),
+    (r"docs/contracts/|src/spiceowl/(read_api|embedded)", "contracts waveform agent"),
     (r"docs/.*\.md$|LICENSE$|CONTRIBUTING.md$", ""),
 ]
 SHARDS = ("agent", "library contracts", "execution remote", "core web packaging platform waveform numerical pdk guidance")

@@ -7,6 +7,7 @@
       "branches",
       "capability",
       "catalog",
+      "check_library",
       "commit_preview",
       "delete_preview",
       "describe",
@@ -38,7 +39,6 @@
       "delete_library",
       "delete_view",
       "register_cell",
-      "register_model_symbols",
       "rename_cell",
       "restore",
       "restore_checkpoint",
@@ -55,6 +55,7 @@
     "commit",
     "run"
   ],
+  "index_read_operations": ["check_library", "impact"],
   "default": "working",
   "workspace_ref": [
     "workspace_id",

@@ -10,13 +10,13 @@ and measurement definitions. CircuitGit binds these algorithms to full saved run
 data and owns human review and execution. The generic recipe does not reuse an
 inverter measurement or execute arbitrary authored postprocessing scripts.
 
-The connectivity layer reuses OpenSSH aliases and separates transport from simulator-specific probes. Private profiles and explicit pool members can be registered through the CLI or [browser onboarding](host-onboarding.md); listing never probes a server. CircuitGit reads bounded stored evidence through `spiceowl.read_api.open_read_views(directory)`, using short read-only SQLite transactions without MCP, a controller or provider credentials. All eight original MCP projections delegate to this same SDK implementation.
+The connectivity layer reuses OpenSSH aliases and separates transport from simulator-specific probes. Private profiles and explicit pool members can be registered through the CLI or [browser onboarding](host-onboarding.md); listing never probes a server. CircuitGit reads bounded stored evidence through `spiceowl.read_api.open_read_views(directory)`, using short read-only SQLite transactions without MCP, a controller or provider credentials. The eight stored projections use this SDK implementation.
 
 ## Explicit Agent modes
 
 [Standalone mode](dual-mode-agent.md) starts one local Codex App-Server only after Connect, injects finite dynamic tools, streams SSE and preserves human review. Embedded mode exports SDK tools to CircuitGit's existing conversation and never starts a second process/window. Codex retains authentication. Neither mode creates another simulator Runner or turns tool approval into scientific authorization.
 
-The old `spiceowl mcp` and native `agents add/probe/ask` launchers remain retired; lower-level compatibility symbols and saved Q&A are preserved without replay. `spiceowl.embedded` exports eight strict stored-read schemas and dispatch over an explicitly selected existing ReadViews; it creates no store. Pure engine tools and finite owner bindings are exposed through `spiceowl.agent_channel.export_simulation_management_tools` and `SimulationToolDispatcher`. Model calls cannot access approval endpoints, arbitrary shell or HTTP. The optional MCP extra is not needed in either mode.
+The old `spiceowl mcp` and native `agents add/probe/ask` launchers and their execution modules have been removed. Saved Q&A remains available without replay. `spiceowl.embedded` exports eight strict stored-read schemas and dispatch over an explicitly selected existing ReadViews; it creates no store. Pure engine tools and finite owner bindings are exposed through `spiceowl.agent_channel.export_simulation_management_tools` and `SimulationToolDispatcher`. Model calls cannot access approval endpoints, arbitrary shell or HTTP.
 
 CircuitGit mounts the separate repository at `submodules/spiceowl`. The gitlink and `contracts/spiceowl-integration.lock.json` must identify the same reviewed commit. Dependency updates are paired changes with regression tests, never implicit tracking of a moving branch. See the [SDK mapping and submodule contract](circuitgit-integration.md).
 
@@ -38,7 +38,7 @@ Keep these responsibilities separate:
 | `recovery` | Allowed actions, limits, decision records, recovery attempts | Executing arbitrary agent-generated shell commands |
 | `storage` | Durable identities, events, receipts, artifact references | Keeping large waveform payloads inside the event database |
 | `read_api` | Eight bounded, redacted stored views usable directly from Python | Opening an Agent channel, refreshing a host or mutating state |
-| `agent` / `mcp` compatibility | Synthetic diagnostics, saved legacy data and old import/protocol symbols | A parallel supported Agent/MCP deployment or direct lifecycle authority |
+| `agent` | Synthetic diagnostics and archived records | A parallel supported Agent/MCP deployment or direct lifecycle authority |
 | CircuitGit Codex bridge | Conversation, authentication, dynamic tools and existing human review | Treating a tool result as user approval |
 | `cli` | User commands and structured presentation | Keeping a simulation alive through a terminal connection |
 

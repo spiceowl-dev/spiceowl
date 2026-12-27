@@ -1,9 +1,11 @@
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from spiceowl.library_analysis import agent_operation
 from spiceowl.local_library import LocalLibraryWorkflow, LocalLibraryError
 from spiceowl.onboarding.oa_symbols import connector
 from spiceowl.onboarding import ssh_import
@@ -84,9 +86,14 @@ class Symbols(unittest.TestCase):
             def write(op, key, **fields):
                 state = w.read("workspace_status", {})
                 args = {k: state[k] for k in ("workspace_id", "branch", "base_commit", "workspace_revision")}
+                if op == "sync_pdk_symbols":
+                    return agent_operation(w, op, dict(args, library_id="analog", idempotency_key="request-" + key, **fields))
                 return w.execute(op, dict(args, library_id="analog", **fields), "request-" + key)
             write("create_library", "lib")
-            write("register_model_symbols", "reg", model_bindings={"buf1": BIND})
+            manifest = root / "lib/analog/library.json"
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            data.setdefault("model_bindings", {})["buf1"] = BIND
+            manifest.write_text(json.dumps(data), encoding="utf-8")
             child = write("create_cell", "child", cell_id="C",
                           content="subckt C a b\nI0 (a b) buf1\nends C\n")["entry"]
             parent = write("create_cell", "parent", cell_id="tb", kind="testbench",

@@ -11,7 +11,6 @@ from unittest.mock import patch
 
 from spiceowl import read_api
 from spiceowl.domain.common import DomainError
-from spiceowl.mcp import views as legacy_views
 from spiceowl.storage.readonly import MAX_RECORDS
 
 
@@ -108,16 +107,9 @@ class ReadApiTests(unittest.TestCase):
     def read_all(self, views):
         return {name: getattr(views, name)(*arguments) for name, arguments in CALLS}
 
-    def test_all_eight_methods_are_identical_through_legacy_alias_and_neutral_sdk(self):
-        self.assertIs(legacy_views.ReadViews, read_api.ReadViews)
-        self.assertIs(legacy_views._probe, read_api._probe)
-        self.assertIs(legacy_views._ic_detail, read_api._ic_detail)
-        self.assertEqual(legacy_views.MAX_EVENTS, read_api.MAX_EVENTS)
-        self.assertEqual(legacy_views.MAX_RESOURCES, read_api.MAX_RESOURCES)
+    def test_all_eight_methods_through_neutral_sdk(self):
         with patch.object(read_api, 'utcnow', return_value=READ_AT):
             neutral = self.read_all(read_api.open_read_views(self.directory))
-            legacy = self.read_all(legacy_views.ReadViews(read_api.ReadStore(self.directory)))
-        self.assertEqual(neutral, legacy)
         self.assertEqual(neutral['status']['mode'], 'read_only_sdk')
         self.assertEqual(neutral['status']['agent_channel']['owner'], 'circuitgit')
         self.assertEqual(neutral['status']['agent_channel']['connection_status'], 'not_checked')

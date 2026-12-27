@@ -167,7 +167,7 @@ PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_read_api.
 PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_read_cli.py'
 ```
 
-The tests cover the serialized gateway envelope, direct SDK/CLI projections, imports with MCP unavailable, unchanged old caches, independent/null fields, exact ID bounds, immutable associations, atomic conflict handling and lookup expectations. Optional `test_mcp.py` retains the historical stdio protocol tests. These tests do not contact CircuitGit, SSH, an AI provider or a simulator.
+The tests cover the serialized gateway envelope, direct SDK/CLI projections, imports with MCP unavailable, unchanged old caches, independent/null fields, exact ID bounds, immutable associations, atomic conflict handling and lookup expectations. The SDK projections are covered in `test_read_views.py`. These tests do not contact CircuitGit, SSH, an AI provider or a simulator.
 
 ## Resource-aware execution through CircuitGit
 
