@@ -84,6 +84,23 @@ def inventory(manifests):
     return files, aliases, owners
 
 
+def external_model_usage(workflow, entry, text, pending=None, *, external=None):
+    """External masters referenced by a new design; optional for incomplete drafts."""
+    pending = dict(pending or {})
+
+    def load(path):
+        if path in pending:
+            return pending[path]
+        raw = workflow._file(path)
+        return raw.decode("utf-8") if raw is not None else None
+
+    try:
+        graph = Design(text, entry=entry, loader=load, external=external or {}, strict=False, allow_unresolved=True)
+    except (DomainError, UnicodeError):
+        return set()
+    return set(graph.models)
+
+
 def resolve_design(workflow, args, changes=None):
     head = workflow._head()
     require(args.get("base_commit", head) == head, "Library changed, refresh catalog", "conflict", 409)
@@ -114,7 +131,8 @@ def resolve_design(workflow, args, changes=None):
             for name, decl in m.get("model_bindings",{}).items():
                 if models.setdefault(name,decl) != decl:
                     models[name] = {"ambiguous":True}
-        graph = Design(load(entry), entry=entry, loader=load, aliases=aliases, external=models, strict=True)
+        graph = Design(load(entry), entry=entry, loader=load, aliases=aliases, external=models, strict=True,
+                       allow_unresolved=True)
         require(all(graph.sources[p].strip() for p in graph.units), "Empty source in "+entry, "invalid_design",409)
     except (DomainError, UnicodeError) as exc:
         raise LocalLibraryError("invalid_design", str(exc), 409) from exc
@@ -253,7 +271,7 @@ def plan_import(workflow, head, manifest, root_id, entry, text, support):
     """Relocate only reachable inputs. Resolve every destination before writing anything."""
     from spiceowl.local_library_templates import validate_text_content
     try:
-        graph = Design(text, support, external=manifest.get("model_bindings",{}))
+        graph = Design(text, support, external=manifest.get("model_bindings",{}), allow_unresolved=True)
     except DomainError as exc:
         raise LocalLibraryError("invalid_design", str(exc), 409) from exc
     destinations = {graph.entry: entry}
@@ -305,7 +323,8 @@ def plan_import(workflow, head, manifest, root_id, entry, text, support):
         require(workflow._file(dest) is None,
                 f"Import would overwrite {dest}", "conflict", 409)
     try:
-        result = Design(relocated.pop(entry), relocated, entry=entry,external=manifest.get("model_bindings",{}))
+        result = Design(relocated.pop(entry), relocated, entry=entry,external=manifest.get("model_bindings",{}),
+                        allow_unresolved=True)
         require(len(result.units) == len(destinations), "Imported design has disconnected files")
     except DomainError as exc:
         raise LocalLibraryError("invalid_design", str(exc), 409) from exc
