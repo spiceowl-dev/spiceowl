@@ -57,6 +57,106 @@ I0 (in out vdd 0) Stage
         )
         self.assertIn("dbClose(master)", REMOTE_OA_DUMP_SKILL)
 
+    def test_remote_dump_collects_pin_text_display_geometry(self):
+        from spiceowl.onboarding.virtuoso_rnl import REMOTE_OA_DUMP_SKILL
+
+        self.assertIn("procedure(soPinLabelJson(p0)", REMOTE_OA_DUMP_SKILL)
+        self.assertIn("p0~>figs", REMOTE_OA_DUMP_SKILL)
+        self.assertIn('ch~>objType == "textDisplay"', REMOTE_OA_DUMP_SKILL)
+        self.assertIn('soPinLabelJson(p0)', REMOTE_OA_DUMP_SKILL)
+
+    def test_pin_text_display_anchor_and_orientation_are_exported(self):
+        from spiceowl.onboarding.virtuoso_rnl import (
+            _rnl_label_text_options,
+            inject_rnl_geometry,
+        )
+
+        netlist = "\n".join([
+            "// Generated for: spectre",
+            "simulator lang=spectre",
+            "global 0",
+            "R0 (VREFP VREFN) resistor r=1k",
+            "R1 (PHI2P VREFN) resistor r=1k",
+            "R2 (DN VREFN) resistor r=1k",
+        ]) + "\n"
+        oa_geom = {
+            "ok": True,
+            "top": {"lib": "demo_lib", "cell": "tb_top", "view": "schematic"},
+            "cells": [
+                {
+                    "lib": "demo_lib", "cell": "tb_top", "view": "schematic", "dbu": 160.0,
+                    "instances": [],
+                    "terminals": [
+                        {
+                            "name": "VREFP", "dir": "inputOutput",
+                            "xy": [-1.0, -2.9375], "bBox": None, "orient": "R0",
+                            "label": {
+                                "text": "name", "xy": [-1.15625, -2.9375],
+                                "orient": "R0", "justify": "centerRight", "height": 0.0625,
+                            },
+                        },
+                        {
+                            "name": "VREFN", "dir": "inputOutput",
+                            "xy": [-1.0, -3.0625], "bBox": None, "orient": "R0",
+                            "label": {
+                                "text": "name", "xy": [-1.15625, -3.0625],
+                                "orient": "R0", "justify": "centerRight", "height": 0.0625,
+                            },
+                        },
+                        {
+                            "name": "PHI2P", "dir": "input",
+                            "xy": [1.375, 1.0], "bBox": None, "orient": "R270",
+                            "label": {
+                                "text": "name", "xy": [1.375, 1.1875],
+                                "orient": "R270", "justify": "centerRight", "height": 0.0625,
+                            },
+                        },
+                        {
+                            "name": "DN", "dir": "output",
+                            "xy": [2.625, 0.0], "bBox": None, "orient": "R0",
+                            "label": {
+                                "text": "name", "xy": [2.78125, 0.0],
+                                "orient": "R0", "justify": "centerLeft", "height": 0.0625,
+                            },
+                        },
+                    ],
+                    "wires": [],
+                    "labels": [],
+                },
+            ],
+            "symbols": {},
+        }
+
+        annotated, stats = inject_rnl_geometry(netlist, oa_geom)
+        self.assertTrue(stats["applied"])
+        self.check_paired_core(annotated, {})
+        self.assertEqual(stats["ports"], 4)
+        self.assertIn(
+            '%port_0 @TEXT("VREFP", key="name", halign="end", valign="middle") => @PLACE(-18.5, -47)',
+            annotated,
+        )
+        self.assertIn(
+            '%port_1 @TEXT("VREFN", key="name", halign="end", valign="middle") => @PLACE(-18.5, -49)',
+            annotated,
+        )
+        self.assertIn(
+            '%port_2 @TEXT("PHI2P", key="name", halign="start", valign="middle", rotate=90) => @PLACE(22, 19)',
+            annotated,
+        )
+        self.assertIn(
+            '%port_3 @TEXT("DN", key="name", halign="start", valign="middle") => @PLACE(44.5, 0)',
+            annotated,
+        )
+
+        # The justification belongs to the text's own OA frame, not to the
+        # untouched RNL scene frame: mirroring and rotation can swap its side.
+        self.assertEqual(_rnl_label_text_options("centerRight", "R0"), ("end", "middle", 0))
+        self.assertEqual(_rnl_label_text_options("centerRight", "R270"), ("start", "middle", 90))
+        self.assertEqual(_rnl_label_text_options("centerRight", "R90"), ("end", "middle", 90))
+        self.assertEqual(_rnl_label_text_options("centerLeft", "R180"), ("end", "middle", 0))
+        self.assertEqual(_rnl_label_text_options("centerRight", "MY"), ("start", "middle", 0))
+        self.assertEqual(_rnl_label_text_options("upperLeft", "MX"), ("start", "bottom", 0))
+
     def test_multi_level_subckt_bundle_junction_and_line2_header(self):
         from spiceowl.onboarding.virtuoso_rnl import inject_rnl_geometry
 

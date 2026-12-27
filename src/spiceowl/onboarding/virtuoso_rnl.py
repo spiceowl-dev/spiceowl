@@ -230,6 +230,35 @@ procedure(soDumpSymbolJson(sym lib cell view)
   )
 )
 
+procedure(soPinLabelJson(p0)
+  let((out pf ch txt)
+    out = "null"
+    when(p0 && p0~>figs
+      foreach(pf p0~>figs
+        when(out == "null" && pf && pf~>children
+          foreach(ch pf~>children
+            when(out == "null" && ch && stringp(ch~>objType) && ch~>objType == "textDisplay"
+              txt = if(stringp(ch~>theLabel) ch~>theLabel "")
+              when(txt == "" || txt == "name"
+                out = strcat(
+                  "{\"text\":" soJsonStr(txt)
+                  ",\"xy\":" if(listp(ch~>xy) soPtJson(ch~>xy) "null")
+                  ",\"bBox\":" soBoxJson(ch~>bBox)
+                  ",\"orient\":" soJsonStr(if(stringp(ch~>orient) ch~>orient "R0"))
+                  ",\"justify\":" soJsonStr(if(stringp(ch~>justify) ch~>justify ""))
+                  ",\"height\":" soNum(if(numberp(ch~>height) ch~>height 0.0))
+                  "}"
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+    out
+  )
+)
+
 """
 
 REMOTE_OA_DUMP_SKILL = OA_SYMBOL_PROCEDURES + r"""
@@ -354,6 +383,7 @@ let((visitedCells visitedSyms queue cellJsons symJsons maxCells
             ",\"xy\":" if(pfig && pfig~>xy soPtJson(pfig~>xy) "null")
             ",\"bBox\":" if(pfig soBoxJson(pfig~>bBox) "null")
             ",\"orient\":" soJsonStr(if(pfig && stringp(pfig~>orient) pfig~>orient "R0"))
+            ",\"label\":" soPinLabelJson(p0)
             "}"
           )
         )
@@ -474,6 +504,96 @@ def _transform_point(px: float, py: float, ox: float, oy: float, orient: str) ->
     else:
         rx, ry = px, py
     return (ox + rx, oy + ry)
+
+
+_ORIENT_AXES: dict[str, tuple[tuple[float, float], tuple[float, float]]] = {
+    "R0": ((1.0, 0.0), (0.0, 1.0)),
+    "R90": ((0.0, 1.0), (-1.0, 0.0)),
+    "R180": ((-1.0, 0.0), (0.0, -1.0)),
+    "R270": ((0.0, -1.0), (1.0, 0.0)),
+    "MX": ((1.0, 0.0), (0.0, -1.0)),
+    "MY": ((-1.0, 0.0), (0.0, 1.0)),
+    "MXR90": ((0.0, 1.0), (1.0, 0.0)),
+    "MYR90": ((0.0, -1.0), (-1.0, 0.0)),
+}
+
+
+def _flip_halign(value: str) -> str:
+    return {"start": "end", "end": "start"}.get(value, value)
+
+
+def _flip_valign(value: str) -> str:
+    return {"top": "bottom", "bottom": "top"}.get(value, value)
+
+
+def _rnl_label_text_options(justify: str, orient: str) -> tuple[str, str, int]:
+    """Translate Virtuoso's textDisplay justification/orientation to RNL text parameters.
+
+    RNL scene texts do not inherit the port's orientation: their glyphs stay upright
+    and only ``rotate`` turns the text box.  Map the OA local alignment through the
+    orientation matrix instead of copying ``justify``/``orient`` verbatim, so R180,
+    R270 and mirrored pin labels extend to the same side of the anchor as in Virtuoso.
+    """
+    name = str(justify or "lowerLeft").lower()
+    for sep in ("_", "-", " "):
+        name = name.replace(sep, "")
+
+    if name.endswith("left"):
+        halign = "start"
+    elif name.endswith("right"):
+        halign = "end"
+    elif name.endswith("center") or name.endswith("centre"):
+        halign = "middle"
+    else:
+        halign = "start"
+
+    if name.startswith("upper") or name.startswith("top"):
+        valign = "top"
+    elif name.startswith("lower") or name.startswith("bottom"):
+        valign = "bottom"
+    elif name.startswith("base"):
+        valign = "baseline"
+    else:
+        valign = "middle"
+
+    axes = _ORIENT_AXES.get(orient) or _ORIENT_AXES["R0"]
+    (ax, ay) = axes  # images of local +x (baseline) and +y (ascender) in the scene
+    if abs(ax[0]) >= 0.5:  # horizontal text
+        rotate = 0
+        if ax[0] < 0:
+            halign = _flip_halign(halign)
+        if ay[1] < 0:
+            valign = _flip_valign(valign)
+    else:  # vertical text: RNL always draws it reading bottom-to-top
+        rotate = 90
+        if ax[1] < 0:
+            halign = _flip_halign(halign)
+        if valign != "middle" and valign != "baseline" and ay[0] != 0:
+            valign = "top" if ay[0] < 0 else "bottom"
+    return halign, valign, rotate
+
+
+def _terminal_label_placement(
+    tm: dict[str, Any],
+    scale: float,
+) -> tuple[float, float, str, str, int] | None:
+    label = tm.get("label")
+    if not isinstance(label, dict):
+        return None
+    xy = label.get("xy")
+    if not isinstance(xy, (list, tuple)) or len(xy) < 2:
+        return None
+    try:
+        lx, ly = _scale_val(float(xy[0]), scale), _scale_val(float(xy[1]), scale)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(lx) and math.isfinite(ly)):
+        return None
+    orient = str(label.get("orient") or "R0")
+    if orient not in VALID_ORIENTS:
+        orient = "R0"
+    halign, valign, rotate = _rnl_label_text_options(str(label.get("justify") or ""), orient)
+    return lx, ly, halign, valign, rotate
 
 
 def _snap_key(x: float, y: float) -> tuple[int, int]:
@@ -1173,7 +1293,16 @@ def _build_cell_rnl_block(
                 f"  {pvar} = {port_kind} @ATTACH &{_rnl_quote(display_name)} => @PLACE({_fmt_num(px)}, {_fmt_num(py)}) => @ORIENT({_rnl_quote(orient)})"
             )
             statements.append(f"  {pvar} @SET-SYMBOL {psym}")
-            statements.append(f"  {pvar} @TEXT({_rnl_quote(raw_tname)}, key=\"name\")")
+            label_placement = _terminal_label_placement(tm, scale)
+            if label_placement is None:
+                statements.append(f"  {pvar} @TEXT({_rnl_quote(raw_tname)}, key=\"name\")")
+            else:
+                lx, ly, halign, valign, rotate = label_placement
+                rotate_arg = f", rotate={rotate}" if rotate else ""
+                statements.append(
+                    f"  {pvar} @TEXT({_rnl_quote(raw_tname)}, key=\"name\", halign=\"{halign}\", valign=\"{valign}\"{rotate_arg})"
+                    f" => @PLACE({_fmt_num(lx)}, {_fmt_num(ly)})"
+                )
             port_world_lookup[_snap_key(px, py)] = (pvar, display_name)
             stats["ports"] += 1
 
