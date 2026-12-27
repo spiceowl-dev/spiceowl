@@ -18,15 +18,15 @@ description: Iterate analog IC designs on referenced library Cells, verify froze
 
 ## 阶段二：一版多测、实时波形同步与精准迭代（R1 → R_final）
 
-1. 受管工程先用 `read_state`、`workspace_status` 和 `read_design` 确认根与共享子 Cell。每层直接 include 独立定义。新建独立草稿才用 `new_project`。保留已有布局，交付时逐层检查 `check_delivery` 和可读性。
+1. 受管工程先用 `read_state`、`workspace_info` 和 `read_design` 确认根与共享子 Cell。每层直接 include 独立定义。保留已有布局，交付时逐层检查 `check_delivery` 和可读性。
 2. **单次网表打包全套分析（避免拆多次跑）**：在同一份测试台网表中按需一次性放齐 `dcOp` + `dcOpInfo` + `stb`（或 `ac`）+ `noise` + `tran`，每次仿真 1 趟拿齐全部指标。
 3. **优先使用 `output_format="psfbin"`**：体积更小、传输与索引更快，且天然覆盖全部分析域；无需为了对比格式再额外重跑一次相同网表。
 4. **排查什么就同步展示什么波形（`chipdock-live-waveform-story`）**：
    - 每轮仿真拿到瓶颈后，调用 1 次零审批 `chipdock_workbench(operation="open_waveforms", arguments={"mode": "debug", ...})` 把**当下正在排查的波形**实时推给用户（例如 PM 不足推 `stbSim.stb` 的 `db20(loopGain)`/`phase(loopGain)` 并标出 `PM`；噪声高推 `noiseSim.noise` 双对数谱；过冲/建立慢推局部放大 `tranSim.tran.tran`），让用户与 Agent 所见完全同步！
 5. **工作树、验证与版本**（`spiceowl-circuit-vcs-ci`）
-   - 用活动 `read_source` 原文双哈希和目标执行 `edit_design_vars` 或 `load_rnl`。跨文件修改用 `apply_changes` 和磁盘哈希。核对共享定义、全体父层和 `impact` 列出的待验证 TB。
+   - 用原生文件工具编辑共享定义，检查 impact 列出的父层和待验证 TB。无直接权限时用 apply_changes 修改已登记文件。
    - 按 `spiceowl-sim-submit` 核对当前 TB 的 `workspace_ref`，获授权后运行磁盘草稿。按 `run_id` 核实冻结输入、量测定义与工况，调用 `run_tb_ci` 关联有效证据。不要沿用历史分数。
-   - 按需 `log_milestone` 记录进度。仅按授权 `commit_preview` 后 `commit`，再按需 `submit_pr` 评审。回档先 `restore_preview`，核对影响后 `restore` 到工作树。编辑、提交和创建本地评审都不自动启动仿真。
+   - 按需用 log_milestone 记录进度。编辑后用 check_library，授权提交前检查 source_mode=index，再用 git commit。review 仅创建本地评审。restore_design 默认预览，核对影响后再按授权执行。
 
 ## 阶段三：PVT / 工艺角并发批量签核（`spiceowl-pvt-mc-signoff`）
 
@@ -61,7 +61,7 @@ description: Iterate analog IC designs on referenced library Cells, verify froze
 确认库入口可读、画布与磁盘对应，分别列出写盘路径、实际提交、受影响 TB、已验证范围和待验证项。运行中的历史版本与当前工作树分开报告。
 
 1. **工作台终版精选波形与 DC 标注就位（1～2 次调用）**：
-   - 保持当前最终原理图已在画布上（**严禁**来回 `switch_project` / `new_project` / `load_rnl` 折腾）；
+   - 保持当前最终原理图已在画布上（**严禁**来回 `switch_project` 折腾）；
    - 调用 1 次 `chipdock_workbench(operation="open_waveforms", arguments={"mode": "gallery", "run_id": "<final_run_id>", "title": "...", "specs": [...], "views": [...]})` 由 Agent 自主策展最终展示的波形集（**不写死，普通小电路一般 3～5 组，硬上限 ≤ 10 组**）；按需调用 1 次 `set_dc_annotation(enabled=true, preset="compact", run_id="<final_run_id>")`。
 2. **1 次零审批生成高质量 HTML 报告**：
    - 直接调用 `spiceowl_direct_control(operation="render_fast_report", ...)`（或 `render_fast_scope_report`），在内存直接组装参数并填齐 `spec_table`、`kpis`、`iterations`、`tables`、`dimensions` 与由 Agent 自主精选的 `plots`（一般 3～5 张，最多 ≤ 10 张；原生支持 `stb`/`noise`/`tran` 与多角 `runs` 叠加）；

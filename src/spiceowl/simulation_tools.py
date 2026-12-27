@@ -106,7 +106,7 @@ _OWNER = [
             'preserve_rnl': {'type': 'boolean'},
             'cds_lib': {'type': 'string', 'maxLength': 2048},
         }, ('mode', 'remote_path')), 'read'),
-    _definition('spiceowl_ui_configure', 'Update any option on the active SpiceOwl webpage immediately (target server, simulator, backend, CPUs, memory, wall time, output format, run name, netlist text, surgical netlist_edits, or appended statements, include dirs, remote env, LSF/Slurm scheduler, overnight recovery policy, or active page/tab: setup, recovery on direct; overview for run history & control). Only updates UI drafts and view options. For managed source edits use chipdock_workbench. This tool neither writes library files nor launches simulation.',
+    _definition('spiceowl_ui_configure', 'Update any option on the active SpiceOwl webpage immediately (target server, simulator, backend, CPUs, memory, wall time, output format, run name, netlist text, surgical netlist_edits, or appended statements, include dirs, remote env, LSF/Slurm scheduler, overnight recovery policy, or active page/tab: setup, recovery on direct; overview for run history & control). Only updates UI drafts and view options. For managed source edits prefer native files. With no native access use chipdock_workbench apply_changes. This tool neither writes library files nor launches simulation.',
         _object({
             'page': {'type': 'string', 'enum': ['quickstart', 'hosts', 'direct', 'overview', 'agents']},
             'direct_tab': {'type': 'string', 'enum': ['setup', 'runs', 'recovery', 'watch', 'monitor', 'waveforms', 'batch']},
@@ -147,11 +147,11 @@ _OWNER = [
             'run_id': _ID,
             'open_browser': {'type': 'boolean'},
         }), 'read'),
-    _definition('chipdock_workbench', 'AInalog circuit, canvas, working tree, Git, reviews and TB CI. Always pass arguments ({} if empty). help {name:"operation",tool?:full_name} gives inputs. read_state shows active_circuit.workspace_ref when bound. For managed roots use workspace_status and read_design (working by default). Active read_source view=manifest or summary locates a child. Read raw by instance_path, file or cell and pass the same target, sha256 and design_sha256 to load_rnl/edit_design_vars. For apply_changes use library read_source with library_id + cell_id and canonical hashes. Disk edits affect all parents. Check impact, diff and check_delivery. Commit only with authorization after commit_preview. Use matched run evidence for CI.',
+    _definition('chipdock_workbench', 'AInalog circuit, canvas, working tree, Git, reviews and TB CI. Always pass arguments ({} if empty). help {name:"operation",tool?:full_name} gives inputs. read_state shows active_circuit.workspace_ref when bound. For managed roots use workspace_info and read_design (working by default). Prefer native file tools on the managed working tree. Use read_source view=electrical for text without layout, raw for canonical paths and hashes, apply_changes for registered files when native access is unavailable. Disk edits affect all parents. Check impact, check_library and check_delivery. Use native Git. Before an authorized commit check_library source_mode=index. review is local only. Use matched run evidence for CI.',
         _object({
-            'operation': {'type': 'string', 'enum': ['help', 'read_source', 'check_delivery', 'read_state', 'new_project', 'switch_project', 'load_rnl', 'edit_design_vars', 'sync_to_sim', 'open_waveforms', 'set_dc_annotation', 'focus_panel', 'manage_panels', 'log_milestone', 'submit_pr', 'list_versions', 'rollback_version', 'save_tb_ci', 'run_tb_ci', 'workspace_status', 'read_design', 'apply_changes', 'impact', 'diff', 'commit_preview', 'commit', 'restore_preview', 'restore', 'create_branch', 'switch_branch', 'history', 'register_cell', 'rename_cell', 'restore_checkpoint', 'preview_unregistered']},
+            'operation': {'type': 'string', 'enum': ['help', 'read_source', 'check_delivery', 'read_state', 'switch_project', 'sync_to_sim', 'open_waveforms', 'set_dc_annotation', 'focus_panel', 'manage_panels', 'log_milestone', 'run_tb_ci', 'workspace_info', 'read_design', 'check_library', 'apply_changes', 'impact', 'review', 'restore_design', 'restore_checkpoint']},
             'arguments': _JSON,
-        }, ('operation', 'arguments')), 'read'),
+        }, ('operation', 'arguments')), 'approval'),
 ]
 
 
@@ -252,6 +252,16 @@ class SimulationToolDispatcher:
     def policy(self, name, arguments):
         entry = self._definitions.get(name)
         if entry is None: return 'deny'
+        if name == 'chipdock_workbench' and isinstance(arguments, dict):
+            op = arguments.get('operation')
+            params = arguments.get('arguments') or {}
+            if not isinstance(params, dict):
+                return 'deny'
+            if (op in ('apply_changes', 'restore_checkpoint', 'run_tb_ci')
+                    or (op == 'restore_design' and params.get('apply') is True)
+                    or (op == 'review' and params.get('action') == 'create')):
+                return 'approval'
+            return 'read'
         if name == 'spiceowl_onboarding' and isinstance(arguments, dict):
             if arguments.get('operation') in getattr(self._handlers[name], 'read_operations', ()):
                 return 'read'

@@ -22,7 +22,7 @@ description: Fast two-stage PVT & Monte Carlo signoff SOP: converge rapidly at T
 
 ### Step 1　准备批量矩阵（`batch_prepare`）
 
-先核实授权、工况和并发预算。受管设计用 `read_state`、`workspace_status` 和目标 TB 的 `read_design` 检查磁盘版本。显式传入匹配的 `workspace_ref` 对象（根三项、工作区、分支、基线、修订和库设计哈希）。省略 `netlist_template` 与 `support_files`，确保活动 TB 与目标一致。核对各子任务冻结的依赖、配置与模型。批量报告不能直接代替受管 CI 证据。
+先核实授权、工况和并发预算。受管设计用 `read_state`、`workspace_info` 和目标 TB 的 `read_design` 检查磁盘版本。显式传入匹配的 `workspace_ref` 对象（根三项、工作区、分支、基线、修订和库设计哈希）。省略 `netlist_template` 与 `support_files`，确保活动 TB 与目标一致。核对各子任务冻结的依赖、配置与模型。批量报告不能直接代替受管 CI 证据。
 
 以下模板示例仅用于独立项目。
 ```json

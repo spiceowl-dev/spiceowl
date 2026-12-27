@@ -682,6 +682,11 @@ document.addEventListener('submit', async event => {
   if (event.target.id !== 'direct-batch-form') return;
   event.preventDefault();
   if (isPublicDemo() || directState.batchBusy) return;
+  const managed = simSourceState.origin==='circuitgit' && simSourceState.workspaceRef;
+  if (managed && directDraft.netlist_text!==simSourceState.workingText) {
+    toast('请先将网表修改应用到工作树再启动批量仿真。');
+    return;
+  }
   const tpl = directDraft.netlist_text.trim();
   if (!tpl) { toast('请先在上方「1. 冻结并准备实验」中填入或导入网表模板。'); return; }
   directState.batchBusy = true; directState.batchError = null; render();
@@ -691,9 +696,8 @@ document.addEventListener('submit', async event => {
     const payload = {
       batch_id: batchDraft.batch_id.trim(),
       kind: batchDraft.kind,
-      ...(simSourceState.origin==='circuitgit'&&simSourceState.workspaceRef?{workspace_ref:simSourceState.workspaceRef}:{}),
-      netlist_template: tpl,
-      support_files: {...simSourceState.supportFiles},
+      ...(managed ? {workspace_ref:simSourceState.workspaceRef}
+                  : {netlist_template:tpl,support_files:{...simSourceState.supportFiles}}),
       process_corners: parseStrs(batchDraft.corners),
       voltages: parseNums(batchDraft.voltages),
       temperatures: parseNums(batchDraft.temps),

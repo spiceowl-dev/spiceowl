@@ -52,19 +52,16 @@ class AgentRnlTests(unittest.TestCase):
 
         for guide in (MCP_GUIDANCE, ACP_INIT, *(_acp_system_guidance(mode)
                       for mode in ('safe', 'supervised', 'full_access'))):
-            for term in ('workspace_status', 'workspace_ref', 'read_design', 'apply_changes', 'impact'):
+            for term in ('workspace_info', 'workspace_ref', 'read_design', 'apply_changes', 'impact'):
                 self.assertIn(term, guide)
         requirements = {
-            'read_source': ['library_id', 'canonical', 'raw', 'instance_path'],
+            'read_source': ['library_id', 'canonical', 'raw', 'instance_path', 'electrical', 'source_sha256'],
             'read_design': ['working', 'commit', 'run_id', 'design_sha256'],
             'apply_changes': ['workspace_revision', 'design_sha256', 'changes', 'hashes', 'file_edit'],
-            'commit_preview': ['paths', 'versions', 'preview_id'],
-            'commit': ['paths', 'versions', 'preview_id', 'message'],
-            'restore': ['target', 'scope', 'preview_id'],
-            'submit_pr': ['base_commit_for_review', 'publish:true', 'base_branch'],
+            'check_library': ['index', 'diagnostics', 'coverage'],
+            'restore_design': ['target_commit', 'scope', 'preview_id', 'apply:true'],
+            'review': ['base_commit', 'target_commit', 'review_id'],
             'run_tb_ci': ['run_id', 'measurement', 'submit_sim:true', 'run_key'],
-            'save_tb_ci': ['Standalone only', 'apply_changes'],
-            'rollback_version': ['Standalone only', 'restore_preview'],
         }
         for op, terms in requirements.items():
             description = self.op('help', name=op)['arguments']
@@ -74,7 +71,7 @@ class AgentRnlTests(unittest.TestCase):
             self.assertNotIn('PR on every circuit revision', row['summary'])
         loop = self.dispatcher.dispatch('spiceowl_direct_read', dict(
             operation='skill', arguments={'name': 'spiceowl-analog-design-loop'}))['content']
-        self.assertIn('commit_preview', loop)
+        self.assertIn('check_library', loop)
         self.assertNotIn('submit_pr=true', loop)
         self.assertNotIn('自动提 PR', loop)
 
@@ -114,11 +111,71 @@ class AgentRnlTests(unittest.TestCase):
             'operation':{'enum':['run','submit','collect','status']}}}}]
         self.assertEqual(mcp_tools(tools)[0]['inputSchema']['properties']['operation']['enum'], ['status'])
 
-    def test_source_roundtrip_dependencies_and_atomic_edit(self):
-        out = self.op('new_project', netlist_text=DRAFT, support_files={'dev.va':'module dev; endmodule'})
-        self.assertTrue(out['iteration_draft'])
-        self.assertTrue(self.patches[-1]['payload']['iteration_draft'])
-        self.assertFalse(out['render_ok'])
+    def test_workspace_policy_separates_previews_from_writes(self):
+        def policy(operation, **params):
+            return self.dispatcher.policy("chipdock_workbench", dict(operation=operation, arguments=params))
+
+        self.assertEqual(policy("restore_design"), "read")
+        self.assertEqual(policy("restore_design", apply=True), "approval")
+        self.assertEqual(policy("review", action="get"), "read")
+        self.assertEqual(policy("review", action="create"), "approval")
+        self.assertEqual(policy("check_library", source_mode="index"), "read")
+        self.assertEqual(policy("restore_checkpoint"), "approval")
+
+    def test_removed_operations_are_not_discoverable_or_callable(self):
+        spec = next(t for t in self.dispatcher.definitions() if t['name'] == 'chipdock_workbench')
+        for op in ['load_rnl', 'edit_design_vars', 'register_model_symbols', 'register_cell', 'preview_unregistered', 'save_design', 'new_project', 'save_tb_ci', 'list_versions', 'rollback_version',
+                   'history', 'diff', 'create_branch', 'switch_branch', 'commit', 'commit_preview',
+                   'workspace_status', 'submit_pr', 'restore_preview', 'restore', 'rename_cell']:
+            self.assertNotIn(op, spec['inputSchema']['properties']['operation']['enum'])
+            self.assertNotIn(op, HELP)
+            with self.assertRaises(DomainError):
+                self.op(op)
+            with self.assertRaises(DomainError):
+                self.op('help', name=op)
+
+    def test_electrical_read_keeps_notes_and_intent_in_mixed_geometry(self):
+        header = '// Comparator\n// @RNL(type="header") { @VERSION("0.4"); @USE-PACKAGE(name="std") }\n'
+        notes = '// 开发笔记 @WIRE { keep; }  \nR1 (in out) resistor r=1k // trim\n'
+        layout = """// @RNL {
+// %s = @DEFINE-SYMBOL(box=[-1,-1,1,1]) {
+//   (0,1) @PIN(terminal=1); ? @TEXT("${name}") => @PLACE(1,0)
+// };
+// #R1 @SET-SYMBOL %s; #R1 @PLACE(1,2) => @ORIENT("MX");
+// %j = (1,2); %w = &out @WIRE {#R1:2 %j}; %w @TEXT("out") => @PLACE(1,2);
+// #R1 @TEXT("bias; } @WIRE", key="role", dy=3) => @PLACE(1,3);
+// {#R1 #R2} @AS $MATCHED
+// }
+"""
+        raw = header + notes + layout + '// next iteration\n'
+        self.active.update(netlist_text=raw)
+        page = self.op('read_source', view='electrical', limit=15)
+        rest = self.op('read_source', view='electrical', offset=page['next_offset'],
+                       sha256=page['sha256'], design_sha256=page['design_sha256'])
+        text = page['text'] + rest['text']
+        self.assertEqual(text, header + notes +
+                         '// @RNL { #R1 @TEXT("bias; } @WIRE", key="role"); {#R1 #R2} @AS $MATCHED }\n'
+                         '// next iteration\n')
+        self.assertEqual(page['sha256'], sha(text))
+        self.assertEqual(page['source_sha256'], sha(raw))
+        self.assertEqual(self.op('read_source')['text'], raw)
+        self.assertEqual(self.op('read_state')['active_circuit']['netlist_preview'], text.strip())
+        self.assertTrue(self.op('read_source', view='electrical', find='bias')['text'].startswith('bias'))
+        self.active['netlist_text'] = raw.replace('MX', 'MY')
+        with self.assertRaises(DomainError):
+            self.op('read_source', view='electrical', design_sha256=page['design_sha256'])
+
+    def test_spice_electrical_preserves_line_endings_and_incomplete_drafts(self):
+        from spiceowl.rnl_electrical import electrical_text
+        before = '* Example\r\n* @RNL(type="header") { @VERSION("0.3") }\r\n* @PLACE is a note\r\n'
+        after = 'R1 a b 1k\r\n* @RNL { #R1 @PLACE(1,2)\r\n.end'
+        self.assertEqual(electrical_text(before + '* @RNL { #R1 @PLACE(0,0) }\r\n' + after), before + after)
+        package = '@RNL { %s = @DEFINE-SYMBOL { @LINE {(0,0) (1,1)} } }\n'
+        self.assertEqual(electrical_text(package, package=True), '')
+        self.assertEqual(electrical_text(package), package)
+
+    def test_source_roundtrip_dependencies(self):
+        self.active.update(netlist_text=DRAFT, support_files={'dev.va':'module dev; endmodule'})
         self.assertIn('@TEXT', self.op('read_state')['active_circuit']['netlist_preview'])
         first = self.op('read_source', limit=12)
         rest = self.op('read_source', offset=first['next_offset'], sha256=first['sha256'])
@@ -129,47 +186,35 @@ class AgentRnlTests(unittest.TestCase):
             self.op('read_source', file='../dev.va')
         self.active['maestro_config'] = {'corner':'TT'}
         self.assertIn('TT', self.op('read_source', view='maestro')['text'])
-        edits = [{'name':'W1','value':'5u'}, {'name':'missing','value':'0'}]
-        miss = self.op('edit_design_vars', edits=edits)
-        self.assertFalse(miss['applied'])
-        self.assertEqual(miss['missing'], ['missing'])
-        self.assertEqual(self.op('read_source')['text'], DRAFT)
-        result = self.op('edit_design_vars', edits=edits[:1])
-        self.assertEqual(result['changes'][0]['old'], '10u')
+        self.active['netlist_text'] = DRAFT.replace('10u','5u')
         self.assertTrue(self.op('read_source', find='W1=')['text'].startswith('W1=5u'))
         with self.assertRaises(DomainError):
             self.op('read_source', sha256=first['sha256'])
-        self.assertTrue(self.op('load_rnl', auto_layout=True, netlist_text=DRAFT)['auto_layout_expected'])
 
     def test_shared_cell_edit_by_instance_is_atomic_and_invalidates_old_receipt(self):
         root = 'include "A.scs"\ninclude "B.scs"\nX1 (a b) A\nX2 (a b) B\n'
         children = {n+'.scs': f'include "C.scs"\nsubckt {n} p n\nXC (p n) C\nends {n}\n' for n in 'AB'}
         children['C.scs'] = 'subckt C p n\nR1 (p n) resistor r=1k\nends C\n'
-        self.op('new_project', netlist_text=root, support_files=children)
+        self.active.update(netlist_text=root, support_files=children)
         info = self.op('read_source', instance_path='X1.XC')
         self.assertEqual(info['file'], 'C.scs')
         old = self.op('read_state')['active_circuit']
         self.assertNotIn('R1', old['netlist_preview'])
         self.assertEqual(len(old['instances']), 2)
         self.canvas['status'] = {'status':'ready', 'source_sha256':sha(root), 'design_sha256':old['design_sha256']}
-        args = dict(cell='C', sha256=info['sha256'], design_sha256=info['design_sha256'],
-                    netlist_edits=[{'find':'1k','replace':'2k'}], wait_for_render=False)
-        with self.assertRaises(DomainError):
-            self.op('load_rnl', **{**args, 'netlist_edits':[{'find':'C p n','replace':'C n p'}]})
-        result = self.op('load_rnl', **args)
-        self.assertNotEqual(result['design_sha256'], old['design_sha256'])
+        children['C.scs'] = children['C.scs'].replace('1k','2k')
+        self.assertNotEqual(self.op('read_source')['design_sha256'], old['design_sha256'])
         self.assertFalse(self.op('check_delivery')['checks']['matching_design'])
         self.assertIn('2k', self.op('read_source', instance_path=['X2','XC'])['text'])
         self.assertEqual(self.op('read_source')['text'], root)
         with self.assertRaises(DomainError):
-            self.op('load_rnl', **args)
-        self.assertEqual(self.op('read_source', cell='C')['sha256'], result['file_sha256'])
+            self.op('read_source', cell='C', sha256=info['sha256'])
 
     def test_delivery_needs_saved_geometry_and_matching_receipt(self):
-        self.op('new_project', netlist_text=DRAFT)
+        self.active.update(netlist_text=DRAFT)
         self.assertIn('wiring_in_file', self.op('check_delivery')['issues'])
-        out = self.op('load_rnl', netlist_text=DRAFT + LAYOUT)
-        self.assertFalse(out['iteration_draft'])
+        self.active.update(netlist_text=DRAFT + LAYOUT)
+        out = self.op('read_state')['active_circuit']
         status = validate_chipdock_schematic_status({
             'status':'ready', 'source_sha256':out['source_sha256'], 'error_count':0,
             'stats':{'instances':2, 'placed_instances':2, 'unplaced_instances':0, 'wire_segments':1, 'unrouted':0}})
