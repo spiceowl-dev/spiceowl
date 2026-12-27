@@ -14,7 +14,7 @@ description: Quick controls for resources, watches, reports and standalone draft
 | **开/关夜间值守、改夜间内存上限/排队超时/重试次数/优先主机/默认报告模式** | `spiceowl_direct_control(operation="update_watch_config", arguments={"enabled": false, "note": "关闭夜间值守"})`（零审批，支持 `enabled`、`auto_push_to_agent`、`max_memory_gib`、`queue_timeout_seconds`、`max_resubmissions`、`license_retry_delay_seconds`、`preferred_hosts`、`auto_report_mode`） | 严禁先读完整 `watch_script`、严禁手拼 `edits`、严禁为改开关跑 `test_watch_script` Dry-Run |
 | **一键恢复默认夜间值守脚本** | `spiceowl_direct_control(operation="save_watch_script", arguments={"reset": true})`（零审批） | 无需先读原脚本、无需 Dry-Run |
 | **换目标服务器 / 改 CPU 核数 / 改内存 / 改时长 / 改波形格式** | `spiceowl_ui_configure(host_id="...", cpus=4, memory_gib=16, output_format="psfbin")`（零审批） | 严禁重扫主机 `spiceowl_scan_resources` |
-| **受管库参数** | `workspace_status` 和活动 `read_source` 原文定位目标，带 `file`、`sha256`、`design_sha256` 执行 `edit_design_vars` 或 `load_rnl` | 核实写盘与 `impact`，按需查 `chipdock-workbench-ops` |
+| **受管库参数** | 定位工作树文件，使用原生工具精确修改参数，回读并检查 impact | 未核对目标就写入 |
 | **独立仿真草稿参数** | `spiceowl_ui_configure(netlist_edits=[{"find":"...","replace":"..."}])` | 仅改 UI 草稿 |
 | **查哪台服务器最空闲 / 查 SPICE License 余量** | 直接读消息附带的 `[SPICEOWL_CTX]`（**0 次工具调用**）；仅在缺少时调用 1 次只读 `spiceowl_recommend_hosts` | 严禁循环调用 `spiceowl_probe_host` 或 `spiceowl_scan_resources` |
 | **查单次任务状态 / 取消任务 / 拉取结果 / 删除草稿** | `spiceowl_direct_control(operation="status" \| "cancel" \| "collect" \| "delete", arguments={"run_id": "<run_id>"})` | 严禁循环轮询（后台每 4 秒已自动巡检与自动拉取） |

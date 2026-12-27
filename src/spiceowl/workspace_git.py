@@ -12,6 +12,7 @@ import tempfile
 from pathlib import Path
 
 from .domain.common import DomainError
+from .library_check import validate
 from .local_library_deps import inventory, resolve_design, save_design, find_dependents
 from .local_library_templates import (
     branch_name,
@@ -198,53 +199,6 @@ def impact(s, paths):
     )
 
 
-def validate(s, files):
-    """Validate candidate tree, never consult unselected worktree files."""
-    wf = WorkspaceSnapshot(s.w, files=files, base=s.base).view
-    cat, libs = wf._load_all_manifests(s.head)
-    registered, _, _ = inventory(libs)
-    for p in registered:
-        conflict(p in files, "Candidate missing " + p + "; include its source and manifest")
-    conflict(len({p.casefold() for p in registered}) == len(registered), "Case collision")
-    for lib, m in libs.items():
-        conflict(
-            sum(x["id"] == lib and x["manifest"] == f"lib/{lib}/library.json" for x in cat["libraries"]) == 1,
-            "Invalid catalog entry " + lib,
-        )
-        conflict(len({c["id"].casefold() for c in m["cells"]}) == len(m["cells"]), "Duplicate cell")
-        for c in m["cells"]:
-            for v in c["views"]:
-                path = v["entry"]
-                if v["kind"] == "json":
-                    try:
-                        json.loads(files[path])
-                    except ValueError as ex:
-                        raise LocalLibraryError("invalid_design", path + ": " + str(ex), 409) from ex
-                if v["kind"] not in ("rnl", "spectre", "veriloga"):
-                    continue
-                if v["kind"] == "rnl":
-                    resolve_design(wf, dict(library_id=lib, cell_id=c["id"], view_id=v["id"]))
-                unit = scan(path, files[path].decode())
-                if path in s.base and files[path] != s.base[path]:
-                    try:
-                        old = scan(path, s.base[path].decode())
-                    except DomainError:
-                        continue  # Explicit migration from legacy inline definitions.
-                    if old.name and (old.name, old.ports) != (unit.name, unit.ports):
-                        for parent in registered:
-                            if not parent.endswith(".scs") or parent == path:
-                                continue
-                            if files[parent] == s.base.get(parent):
-                                src = scan(parent, files[parent].decode())
-                                conflict(
-                                    not any(
-                                        i["model"].casefold() == old.name.casefold() for i in src.instances
-                                    ),
-                                    "Update parent interface: " + parent,
-                                )
-    return registered
-
-
 def candidate(s, a, commit=False):
     w = s.w
     require(s.branch and isinstance(a.get("paths"), list) and a["paths"], "Select paths on a branch")
@@ -414,10 +368,25 @@ def restore(s, a):
                 "lib/" + lib + "/library.json", json.dumps(current[lib], ensure_ascii=False, indent=2) + "\n"
             )
     changes = sorted(s.changes())
+    proposed = WorkspaceSnapshot(s.w, files=s.files, base=s.initial)
+    scope = impact(proposed, changes)
+    conflicts = []
+    try:
+        validate(s, s.files)
+    except (ValueError, DomainError) as exc:
+        conflicts.append(str(exc))
+    others = [r for r in scope["dependents"] if (r["library_id"], r["cell_id"]) not in selected]
+    shared = []
+    for lib, name in sorted(selected):
+        own = [p for p in changes if p.startswith(f"lib/{lib}/{name}/")]
+        if own and any((r["library_id"], r["cell_id"]) not in selected
+                       for r in impact(proposed, own)["dependents"]):
+            shared.append(dict(library_id=lib, cell_id=name))
     return dict(
-        files=changes,
-        preview_id=digest([s.rev, a["target"], mode, changes, s.info()["workspace_revision"]]),
-        **impact(s, changes),
+        files=changes, shared_cells=shared, affected_designs=others, conflicts=conflicts,
+        dirty_files=[p for p in changes if s.initial.get(p) != s.base.get(p)],
+        preview_id=digest([s.w.workspace_id, s.rev, a["target"], lid, cid, a.get("view_id"), mode, changes, s.info()["workspace_revision"]]),
+        **scope,
     )
 
 
@@ -435,11 +404,12 @@ def git_read(s, op, a):
             return {"history": []}
         rows = s.w._git("log", "-100", "--format=%H%x09%at%x09%s", "--", "lib").stdout.decode().splitlines()
         return {"history": [dict(zip(("commit", "timestamp", "title"), r.split("\t", 2))) for r in rows]}
+    if op == "impact":
+        from .library_analysis import impact_query
+        return impact_query(s, a)
     paths = [relative_path(p) for p in a.get("paths", sorted(s.changes_from_base()))]
     if op == "diff":
         return {"files": changeset(s, paths)}
-    if op == "impact":
-        return impact(s, paths)
     from .workspace_tree import pending
 
     def records(prefix):
@@ -518,7 +488,12 @@ def git_write(s, op, a):
     if op == "restore_checkpoint":
         key = a.get("checkpoint", "")
         require(re.fullmatch("[0-9a-f]{32}", key), "Invalid checkpoint")
-        old, new = unpack(json.loads((w.journal / (key + ".json")).read_bytes()))
+        path = w.journal / (key + ".json")
+        require(path.is_file(), "Unknown checkpoint")
+        checkpoint = json.loads(path.read_bytes())
+        conflict(checkpoint["branch"] == s.branch and checkpoint["head"] == s.head,
+                 "Checkpoint belongs to a different branch or commit")
+        old, new = unpack(checkpoint)
         for p, v in old.items():
             conflict(s.files.get(p) == new[p], "Source changed: " + p)
             if v is None:
