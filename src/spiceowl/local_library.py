@@ -13,7 +13,7 @@ from spiceowl._platform import default_state_dir, windows_no_window_kwargs
 from spiceowl.local_library_deps import (
     DELETE_SCOPES,
     collect_view_removable_paths,
-    find_dependents, clone_text, plan_import, resolve_design, save_design,
+    find_dependents, clone_text, plan_import, resolve_design, save_design, split_embedded_entry,
 )
 from spiceowl.local_library_templates import (
     CATALOG_SCHEMA,
@@ -434,34 +434,87 @@ class LocalLibraryWorkflow:
         scs_text = default_cell_netlist(cid) if content is None else content
         readme_text = f"# {cell_name}\n\n{description.strip() or 'Circuit cell created in ChipDock.'}\n" if readme is None else readme
         validate_text_content(scs_path, scs_text)
-        children, dependencies, attachments = [], {}, []
-        if args.get("support_files"):
-            scs_text, children, dependencies, attachments = plan_import(
-                self, head, manifest, cid, scs_path, scs_text, args["support_files"])
-        from spiceowl.rnl_design import scan
-        from spiceowl.domain.common import DomainError
-        try:
-            definition = scan(scs_path, scs_text)
-        except DomainError as exc:
-            raise LocalLibraryError("invalid_design", str(exc), 409) from exc
         validate_text_content(readme_path, readme_text)
-
-        schematic_view: dict = {"id": "schematic", "label": "Schematic", "kind": "rnl", "entry": scs_path, "files": [scs_path, *attachments]}
-        if definition.name:
-            schematic_view["level"] = definition.name
+        scs_text, support_files, embedded = split_embedded_entry(scs_text, args.get("support_files") or {})
+        children, dependencies, attachments = [], {}, []
+        testbench = None
+        primary_embedded = embedded.get(cid.casefold())
+        if primary_embedded:
+            existing_ids = {c["id"].casefold() for c in manifest["cells"]}
+            reserved_ids = set(embedded)
+            tb_stem = cid[:88]
+            suffix = 1
+            while True:
+                tb_id = identifier(f"{tb_stem}_tb" if suffix == 1 else f"{tb_stem}_tb_{suffix}")
+                tb_dir = f"lib/{lid}/{tb_id}"
+                tb_scs_path, tb_readme_path = f"{tb_dir}/schematic/{tb_id}.scs", f"{tb_dir}/README.md"
+                if (tb_id.casefold() not in existing_ids and tb_id.casefold() not in reserved_ids
+                        and self._file(tb_scs_path) is None and self._file(tb_readme_path) is None):
+                    break
+                suffix += 1
+            tb_text, children, dependencies, attachments = plan_import(
+                self, head, manifest, tb_id, tb_scs_path, scs_text, support_files)
+            primary_child = next((c for c in children if c["id"].casefold() == cid.casefold()), None)
+            require(primary_child is not None, "Imported assembly is missing its circuit Cell", "invalid_design", 409)
+            children = [c for c in children if c is not primary_child]
+            directory = primary_child["directory"]
+            scs_path = primary_child["views"][0]["entry"]
+            readme_path = primary_child["readme"]
+            require(scs_path in dependencies and readme_path in dependencies,
+                    "Imported circuit Cell was not planned", "invalid_design", 409)
+            dependencies[readme_path] = readme_text
+            tb_readme_text = f"# {tb_id}\n\nTestbench separated from imported Cell {cid}.\n"
+            validate_text_content(tb_scs_path, tb_text)
+            validate_text_content(tb_readme_path, tb_readme_text)
+            tb_view = {"id": "schematic", "label": "Schematic", "kind": "rnl",
+                       "entry": tb_scs_path, "files": [tb_scs_path, *attachments]}
+            testbench = {
+                "id": tb_id, "name": tb_id,
+                "description": f"Testbench separated from imported Cell {cid}.",
+                "directory": tb_dir, "kind": "testbench", "readme": tb_readme_path,
+                "project_id": None, "requires_external_models": req_ext,
+                "views": [tb_view, {"id": "docs", "label": "Documentation", "kind": "markdown",
+                                    "entry": tb_readme_path, "files": [tb_readme_path]}],
+            }
+            schematic_view = primary_child["views"][0]
+            schematic_view["files"] = [scs_path, *[p for p in schematic_view.get("files", []) if p != scs_path]]
+        elif support_files or embedded:
+            scs_text, children, dependencies, attachments = plan_import(
+                self, head, manifest, cid, scs_path, scs_text, support_files)
+        if testbench is None:
+            from spiceowl.rnl_design import scan
+            from spiceowl.domain.common import DomainError
+            try:
+                definition = scan(scs_path, scs_text)
+            except DomainError as exc:
+                raise LocalLibraryError("invalid_design", str(exc), 409) from exc
+            schematic_view: dict = {"id": "schematic", "label": "Schematic", "kind": "rnl", "entry": scs_path, "files": [scs_path, *attachments]}
+            if definition.name:
+                schematic_view["level"] = definition.name
         new_cell = {
             "id": cid, "name": cell_name, "description": description.strip(), "directory": directory,
             "kind": kind, "readme": readme_path, "project_id": None, "requires_external_models": req_ext,
             "views": [schematic_view, {"id": "docs", "label": "Documentation", "kind": "markdown", "entry": readme_path, "files": [readme_path]}],
         }
-        updated_manifest = {**manifest, "cells": [*manifest["cells"], new_cell, *children]}
+        added = [new_cell] + ([testbench] if testbench is not None else [])
+        updated_manifest = {**manifest, "cells": [*manifest["cells"], *added, *children]}
         self._write_repo_file(manifest_path, json.dumps(updated_manifest, indent=2, ensure_ascii=False) + "\n")
-        self._write_repo_file(scs_path, scs_text)
-        self._write_repo_file(readme_path, readme_text)
-        for path, body in dependencies.items():
-            self._write_repo_file(path, body)
-        files = [manifest_path, scs_path, readme_path, *dependencies]
-        return {"schema": SCHEMA, "state": "complete", "status": "complete", "operation": "create_cell", "library_id": lid, "cell_id": cid, "directory": directory, "entry": scs_path, "base_commit": head,  "files": files}
+        if testbench is not None:
+            self._write_repo_file(tb_scs_path, tb_text)
+            self._write_repo_file(tb_readme_path, tb_readme_text)
+            for path, body in dependencies.items():
+                self._write_repo_file(path, body)
+            files = list(dict.fromkeys([manifest_path, scs_path, readme_path, tb_scs_path, tb_readme_path, *dependencies]))
+        else:
+            self._write_repo_file(scs_path, scs_text)
+            self._write_repo_file(readme_path, readme_text)
+            for path, body in dependencies.items():
+                self._write_repo_file(path, body)
+            files = [manifest_path, scs_path, readme_path, *dependencies]
+        result = {"schema": SCHEMA, "state": "complete", "status": "complete", "operation": "create_cell", "library_id": lid, "cell_id": cid, "directory": directory, "entry": scs_path, "base_commit": head,  "files": files}
+        if testbench is not None:
+            result["testbench_cell_id"] = testbench["id"]
+        return result
 
     def _clone_cell_impl(self, args: dict) -> dict:
         src_lid, src_cid = identifier(args.get("source_library_id")), identifier(args.get("source_cell_id"))

@@ -7,7 +7,7 @@ import posixpath
 import re
 
 from spiceowl.domain.common import DomainError
-from spiceowl.rnl_design import Design, scan
+from spiceowl.rnl_design import Design, scan, split_export, statements, SUB, ENDS, INST
 from spiceowl.local_library_templates import identifier, relative_path, safe_subckt_id, require, LocalLibraryError
 
 DELETE_SCOPES = frozenset({"library", "cell", "view"})
@@ -247,6 +247,52 @@ def save_design(workflow, args):
     saved = resolve_design(workflow,args)
     return {"state": "complete", "operation": "save_design", "base_commit": saved["base_commit"],
             "files": list(changes), "owners": saved["owners"], "manifest": saved["manifest"], "dependents": affected["dependents"]}
+
+
+def _mixed_entry(text: str) -> bool:
+    """Whether one source embeds a subcircuit definition and also holds top-level instances."""
+    has_subckt = has_top = inside = False
+    try:
+        rows = statements(text)
+        for _, _, line in rows:
+            if SUB.match(line):
+                inside = True
+                has_subckt = True
+                continue
+            if inside:
+                if ENDS.match(line):
+                    inside = False
+                continue
+            if INST.match(line):
+                has_top = True
+    except (AttributeError, TypeError):
+        return False
+    return has_subckt and has_top
+
+
+def split_embedded_entry(text: str, support: dict | None = None):
+    """Split a file mixing embedded subcircuits with top-level instances into a TB entry + cell files.
+
+    The normal library import accepts an already-valid entry (a top-level testbench or a single
+    cell file) plus support sources. Agent exports can instead put a cell definition and its
+    testbench into the same file. Return the unchanged pair when that mixed shape is absent;
+    otherwise reuse SpiceOwl's bounded export splitter and report the extracted cell names.
+    """
+    files = dict(support or {})
+    if not _mixed_entry(text):
+        return text, files, {}
+    try:
+        top, result = split_export(text, files)
+    except DomainError as exc:
+        raise LocalLibraryError("invalid_design", str(exc), 409) from exc
+    embedded = {}
+    for path in result:
+        if path in files:
+            continue
+        matched = re.fullmatch(r"cells/([^/]+)\.scs", path)
+        if matched:
+            embedded[identifier(matched[1]).casefold()] = matched[1]
+    return top, result, embedded
 
 
 def plan_import(workflow, head, manifest, root_id, entry, text, support):

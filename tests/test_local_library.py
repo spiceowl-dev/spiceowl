@@ -148,6 +148,96 @@ class LocalLibraryUnitTests(unittest.TestCase):
             self.assertIn("lib/analog/Amp/schematic/Amp.scs", tree["sources"])
             self.assertEqual(len(tree["sources"]), 2)
 
+    def test_create_cell_splits_one_file_with_embedded_subcircuit_and_top_level_testbench(self):
+        head = self.wf.execute(
+            "create_library",
+            {"library_id": "folded", "name": "Folded Cascode", "base_commit": self.head},
+            "mix-lib-0001",
+        )["base_commit"]
+        mixed = (
+            '// @RNL(type="header") { @VERSION("0.3") }\n'
+            "simulator lang=spectre\n"
+            "subckt folded_cell (inp inn out)\n"
+            "R1 (inp out) resistor r=1k\n"
+            "R2 (inn out) resistor r=2k\n"
+            "ends folded_cell\n"
+            "XDUT (inp inn out) folded_cell\n"
+            "V1 (inp 0) vsource dc=1\n"
+            "V2 (inn 0) vsource dc=0\n"
+            "dcOp dc\n"
+        )
+
+        # The imported cell id matches the embedded definition, so the top-level TB gets its own cell id.
+        result = self.wf.execute(
+            "create_cell",
+            {
+                "library_id": "folded", "cell_id": "folded_cell", "name": "Folded Cell",
+                "kind": "circuit", "base_commit": head, "content": mixed,
+            },
+            "mix-cell-same-0001",
+        )
+        self.assertEqual(result["state"], "complete")
+        self.assertEqual(result["cell_id"], "folded_cell")
+        self.assertEqual(result["testbench_cell_id"], "folded_cell_tb")
+        self.assertEqual(result["entry"], "lib/folded/folded_cell/schematic/folded_cell.scs")
+        cat = self.wf.read("catalog", {})
+        cells = cat["libraries"][0]["cells"]
+        self.assertEqual({c["id"] for c in cells}, {"folded_cell", "folded_cell_tb"})
+        primary = self.wf.read("read_file", {
+            "library_id": "folded", "cell_id": "folded_cell",
+            "path": "lib/folded/folded_cell/schematic/folded_cell.scs",
+        })["text"]
+        tb = self.wf.read("read_file", {
+            "library_id": "folded", "cell_id": "folded_cell_tb",
+            "path": "lib/folded/folded_cell_tb/schematic/folded_cell_tb.scs",
+        })["text"]
+        self.assertIn("subckt folded_cell", primary)
+        self.assertNotIn("XDUT", primary)
+        self.assertNotIn("subckt folded_cell", tb)
+        self.assertIn("XDUT", tb)
+        self.assertIn("folded_cell.scs", tb)
+        self.assertEqual(
+            self.wf.read("describe", {"library_id": "folded", "cell_id": "folded_cell_tb"})["cell"]["kind"],
+            "testbench",
+        )
+
+        # Both the standalone Cell and the generated TB must read cleanly through the strict Design path.
+        cell_tree = self.wf.read("read_design", {"library_id": "folded", "cell_id": "folded_cell"})
+        self.assertEqual(list(cell_tree["sources"]), ["lib/folded/folded_cell/schematic/folded_cell.scs"])
+        tb_tree = self.wf.read("read_design", {"library_id": "folded", "cell_id": "folded_cell_tb"})
+        self.assertEqual(len(tb_tree["sources"]), 2)
+        self.assertIn("lib/folded/folded_cell/schematic/folded_cell.scs", tb_tree["sources"])
+
+        # A caller supplied id different from the embedded Cell keeps that id as the TB and extracts the child.
+        other = (
+            "simulator lang=spectre\n"
+            "subckt embedded_cell (a b)\n"
+            "R1 (a b) resistor r=1k\n"
+            "ends embedded_cell\n"
+            "XDUT (a b) embedded_cell\n"
+            "V1 (a 0) vsource dc=1\n"
+        )
+        head = self.wf.execute(
+            "create_cell",
+            {
+                "library_id": "folded", "cell_id": "top_tb", "name": "Top TB",
+                "kind": "testbench", "base_commit": result["base_commit"], "content": other,
+            },
+            "mix-cell-other-0001",
+        )
+        self.assertEqual(head["entry"], "lib/folded/top_tb/schematic/top_tb.scs")
+        cat = self.wf.read("catalog", {})
+        ids = {c["id"] for c in cat["libraries"][0]["cells"]}
+        self.assertIn("embedded_cell", ids)
+        self.assertIn("top_tb", ids)
+        self.assertEqual(
+            self.wf.read("describe", {"library_id": "folded", "cell_id": "top_tb"})["cell"]["kind"],
+            "testbench",
+        )
+        top_tree = self.wf.read("read_design", {"library_id": "folded", "cell_id": "top_tb"})
+        self.assertEqual(len(top_tree["sources"]), 2)
+        self.assertIn("lib/folded/embedded_cell/schematic/embedded_cell.scs", top_tree["sources"])
+
     def test_manager_auto_initializes_managed_workspace_and_binds_explicit_repo(self):
         mgr = LocalLibraryManager(self.data_dir)
         info = mgr.get_workspace_info()
