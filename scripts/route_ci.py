@@ -11,7 +11,7 @@ RULES = [
     (r"README(\.zh-CN)?\.md$", "packaging"),
     (r"skills/|src/spiceowl/(skills|agent_reference)\.py$", "guidance"),
     (r"src/spiceowl/(acp_bridge/|codex_bridge/|agent/|agent_|standalone_agent)", "agent library contracts web platform"),
-    (r"src/spiceowl/(workspace_|local_library|circuit_vcs|rnl_design)", "library agent execution contracts web"),
+    (r"src/spiceowl/(workspace_|local_library|circuit_vcs|rnl_design|rnl_headers)", "library agent execution contracts web"),
     (r"src/spiceowl/web/static/|tests/.*\.mjs$|scripts/build_pages", "web packaging"),
     (r"src/spiceowl/onboarding/pdk", "pdk execution remote"),
     (r"src/spiceowl/(onboarding/|hosts|remote_|server_|host_)", "remote library execution web platform"),

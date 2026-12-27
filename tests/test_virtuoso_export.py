@@ -1,9 +1,48 @@
 from __future__ import annotations
+import json
+import os
+import subprocess
 import unittest
+
 from spiceowl.domain.common import DomainError
 
 
 class TestVirtuosoRnlInjection(unittest.TestCase):
+    def check_paired_core(self, root, support):
+        """Compile raw generated files without the viewer's legacy upgrader."""
+        checkout = os.environ.get("CIRCUITGIT_ROOT")
+        if not checkout:
+            return
+        script = """
+import {readFileSync} from 'node:fs';
+import {loadCore} from './apps/web/vendor/rnl-viewer/core/core.js';
+const core = await loadCore(readFileSync('./apps/web/vendor/rnl-viewer/core/rnl_runtime_wasm.wasm'));
+const doc = core.build({entry:'/input.scs', dialect:'spectre', files:JSON.parse(readFileSync(0, 'utf8'))});
+const errors = doc.diagnostics.filter(d => d.severity === 'error');
+if (doc.failed || errors.length) throw Error(JSON.stringify([doc.failed, errors]));
+"""
+        files = {"/input.scs": root, **{"/" + path: text for path, text in support.items()}}
+        result = subprocess.run(["node", "--input-type=module", "-e", script], cwd=checkout,
+                                input=json.dumps(files), capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(os.environ.get("CIRCUITGIT_ROOT"), "Set CIRCUITGIT_ROOT for paired RNL compilation")
+    def test_starter_and_symbol_compile_in_paired_core(self):
+        from spiceowl.local_library_templates import default_cell_netlist, default_view_content
+
+        starter = default_cell_netlist("Stage")
+        symbol = default_view_content("demo", "Stage", "Stage", "symbol")
+        self.check_paired_core(starter, {})
+        root = """// Generated package consumer
+// @RNL(type="header") { @VERSION("0.4"); @USE-PACKAGE(name="rnl-std-all", version="0.4");
+//   @USE-PACKAGE(name="stage_symbol", version="0.1", path="Stage.rnl") }
+simulator lang=spectre
+include "Stage.scs"
+I0 (in out vdd 0) Stage
+// @RNL { #I0 @SET-SYMBOL $STAGE; #I0 @PLACE(0, 0) }
+"""
+        self.check_paired_core(root, {"Stage.scs": starter, "Stage.rnl": symbol})
+
     def test_remote_dump_uses_dedicated_master_symbol_handle(self):
         # Accessing an instance's master through inst~>master made the local
         # schematic `cv` in Virtuoso resolve to trans_ulvt_mac/symbol.  Their
@@ -117,11 +156,15 @@ class TestVirtuosoRnlInjection(unittest.TestCase):
         self.assertEqual(stats["placed"], 4)  # M0_0, M0_1 (bundled), I0, R0
         lines = annotated.splitlines()
         self.assertEqual(lines[0], "// Generated for: spectre")
-        self.assertEqual(lines[1], '// @RNL(type="header") { @VERSION("0.3") }')
+        self.assertEqual(lines[1], '// @RNL(type="header") { @VERSION("0.4"); @USE-PACKAGE(name="rnl-std-all", version="0.4") }')
         self.assertIn("%block_symbol = @DEFINE-SYMBOL", annotated)
         self.assertIn("# @SET-SYMBOL %block_symbol", annotated)
         self.assertIn('@BUNDLE', annotated)
         self.assertIn('$IO_PORT @ATTACH &"OUT"', annotated)
+        self.assertIn('%pin = (0, 0) @PIN(terminal="p", direction="left")', annotated)
+        self.assertIn('%port_1::pin', annotated)
+        self.assertIn('%_pin_3 = (0, 8) @PIN(terminal=3, direction="up")', annotated)
+        self.assertIn('%_pin_4 = (0, -8) @PIN(terminal=4, direction="down")', annotated)
         self.assertIn('$JUNCTION @ATTACH %p', annotated)
         self.assertIn('#"I0":2', annotated)
         # Keep the real device rectangle but omit the OA instance/selection box
@@ -134,7 +177,12 @@ class TestVirtuosoRnlInjection(unittest.TestCase):
         self.assertIn('=> @PLACE(0, -12)', annotated)
         from spiceowl.rnl_design import split_export, Design
         root, children = split_export(annotated, {})
+        self.check_paired_core(root, children)
         self.assertNotIn('subckt InvBlock', root)
+        child = children['cells/InvBlock.scs']
+        self.assertEqual(child.splitlines()[1], lines[1])
+        self.assertEqual(root.splitlines()[1], lines[1])
+        self.assertIn(child[child.index("subckt InvBlock"):], annotated)
         self.assertIn('# @SET-SYMBOL %block_symbol', children['cells/InvBlock.scs'])
         self.assertEqual(Design(root, children, external=['nch']).target(instance_path='I0'), 'cells/InvBlock.scs')
         from spiceowl.domain.common import DomainError
@@ -144,6 +192,35 @@ class TestVirtuosoRnlInjection(unittest.TestCase):
                 {"cells/InvBlock.scs": children["cells/InvBlock.scs"].replace("terminal=3", 'terminal="bad"')},
                 external=['nch'],
             )
+
+    def test_flat_oa_pins_and_supply_taps_are_not_subckt_ports(self):
+        from spiceowl.onboarding.virtuoso_rnl import inject_rnl_geometry
+
+        src = "simulator lang=spectre\nR0 (OUT 0) resistor r=1k\nR1 (VDD OUT) resistor r=1k\n"
+        cell = {
+            "cell": "Flat",
+            "terminals": [{"name": "OUT", "dir": "output", "xy": [1, 0]}],
+            "instances": [
+                {"lib": "basic", "cell": name, "view": "symbol", "xy": [0, y], "instTerms": [["p", net]]}
+                for name, y, net in [("gnd", 0, "0"), ("vdd", 1, "VDD")]
+            ],
+            "wires": [{"net": "0", "pts": [[0, 0], [0, -1]]}, {"net": "OUT", "pts": [[1, 0], [2, 0]]}],
+        }
+        symbols = {f"basic/{name}/symbol": {"terms": [{"name": "p", "bBox": [-0.1, -0.1, 0.1, 0.1]}]}
+                   for name in ("gnd", "vdd")}
+        text, stats = inject_rnl_geometry(src, {
+            "ok": True, "top": {"cell": "Flat"}, "cells": [cell], "symbols": symbols,
+        })
+        self.assertEqual(stats["ports"], 3)
+        self.assertIn('@VERSION("0.4")', text.splitlines()[1])
+        self.assertIn(src, text)
+        self.assertIn('%tap_0 = $GROUND @ATTACH &"0"', text)
+        self.assertIn('%tap_1 = $SUPPLY @ATTACH &"VDD"', text)
+        self.assertIn('%port_0 = $NET_LABEL @ATTACH &"OUT"', text)
+        self.assertNotIn("$IO_PORT", text)
+        self.assertIn('%tap_0::pin', text)
+        self.assertIn('%port_0::pin', text)
+        self.check_paired_core(text, {})
 
     def test_failed_oa_geometry_returns_original_netlist(self):
         from spiceowl.onboarding.virtuoso_rnl import inject_rnl_geometry
@@ -258,9 +335,11 @@ class TestVirtuosoRnlInjection(unittest.TestCase):
         annotated, stats = inject_rnl_geometry(netlist, oa_geom)
 
         self.assertTrue(stats["applied"])
+        from spiceowl.rnl_design import split_export
+        self.check_paired_core(*split_export(annotated, {}))
         # The vector symbol pin bundles its two flattened subcircuit ports and
         # exposes both terminal ids.  No synthetic fill-port remains for them.
-        self.assertIn('@PIN(terminal=[1, 2], label="VIN<1:0>");', annotated)
+        self.assertIn('%_pin_1 = (-8, 1.6) @PIN(terminal=[1, 2], label="VIN<1:0>", direction="left");', annotated)
         # A vector pin is one visible tag at its OA anchor. Other flattened
         # bits remain subcircuit ports but are excluded from automatic fill,
         # so a wide bus does not become a wall of generated arrowheads.

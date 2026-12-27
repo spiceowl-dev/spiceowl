@@ -10,6 +10,7 @@ import re
 
 from spiceowl.domain.common import DomainError
 from .experiments.source import PRIMITIVES
+from .rnl_headers import SPECTRE_HEADER
 
 DESIGN_LOCK = threading.RLock()
 ROOT = "input.scs"
@@ -449,7 +450,7 @@ def split_export(text, support):
         top = top.rstrip() + "\n" + add_edges(root, "cells/") + root
     for name, body in blocks.items():
         key = checked_path(f'cells/{name}.scs')
-        data = (f'// {name}\n// @RNL(type="header") {{ @VERSION("0.3") }}\n'
+        data = (f'// {name}\n{SPECTRE_HEADER}\n'
                 'simulator lang=spectre\n' + add_edges(body, '') + body)
         if key in result and result[key] != data:
             fail(f"Conflicting imported source {key}")
