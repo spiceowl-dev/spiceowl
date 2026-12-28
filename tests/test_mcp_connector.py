@@ -354,10 +354,42 @@ class McpHttpServerTests(unittest.TestCase):
         self.assertTrue(r_wr["result"]["isError"])
         self.assertIn("mcp_write_requires_elevated_mode", r_wr["result"]["content"][0]["text"])
 
-        # Switching permission mode to supervised flips writes_allowed=True
+        # Switching permission mode to supervised flips writes_allowed=True (legacy fallback before explicit MCP mode)
         self.assertEqual(self.req("POST", "/api/codex/permission", {"permission_mode": "supervised"}, csrf=True)[0], 202)
         _, setup2 = self.req("GET", "/api/mcp/status")
         self.assertTrue(setup2["writes_allowed"])
+        self.assertEqual(setup2["mcp_access_mode"], "read_write")
+
+        # 4. Standard MCP tool annotations (readOnlyHint / destructiveHint) are forwarded in tools/list
+        tools_by_name = {t["name"]: t for t in r_list["result"]["tools"]}
+        self.assertIn("annotations", tools_by_name["spiceowl_status"])
+        self.assertTrue(tools_by_name["spiceowl_status"]["annotations"].get("readOnlyHint"))
+        self.assertIn("annotations", tools_by_name["spiceowl_probe_host"])
+        self.assertFalse(tools_by_name["spiceowl_probe_host"]["annotations"].get("readOnlyHint"))
+
+        # 5. Dedicated 2-level MCP access endpoint (/api/mcp/access) decouples MCP from ACP 3-tier mode
+        self.assertEqual(self.req("POST", "/api/mcp/access", {"mcp_access_mode": "read_only"})[0], 403)
+        self.assertEqual(self.req("POST", "/api/mcp/access", {"mcp_access_mode": "supervised"}, csrf=True)[0], 400)
+        self.assertEqual(self.req("POST", "/api/mcp/access", {"mcp_access_mode": "read_only", "extra": 1}, csrf=True)[0], 400)
+
+        code_ro, res_ro = self.req("POST", "/api/mcp/access", {"mcp_access_mode": "read_only"}, csrf=True)
+        self.assertEqual(code_ro, 200)
+        self.assertEqual(res_ro["mcp_access_mode"], "read_only")
+        self.assertFalse(res_ro["writes_allowed"])
+        # ACP mode stays supervised while MCP is explicitly locked read-only
+        _, acp_status = self.req("GET", "/api/codex/status")
+        self.assertEqual(acp_status["permission_mode"], "supervised")
+        c_wr2, r_wr2 = self.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "spiceowl_probe_host", "arguments": {"host_id": "demo-host"}}}, headers=auth_h)
+        self.assertEqual(c_wr2, 200)
+        self.assertTrue(r_wr2["result"]["isError"])
+        self.assertIn("mcp_write_requires_elevated_mode", r_wr2["result"]["content"][0]["text"])
+
+        # Switching MCP to read_write enables write tools while preserving ACP mode independently
+        code_rw, res_rw = self.req("POST", "/api/mcp/access", {"mcp_access_mode": "read_write"}, csrf=True)
+        self.assertEqual(code_rw, 200)
+        self.assertEqual(res_rw["mcp_access_mode"], "read_write")
+        self.assertTrue(res_rw["writes_allowed"])
+        self.assertEqual(res_rw["setup"]["mcp_access_modes"], ["read_only", "read_write"])
 
 
 if __name__ == "__main__":

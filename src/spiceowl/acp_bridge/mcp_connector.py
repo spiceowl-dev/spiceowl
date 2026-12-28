@@ -159,6 +159,29 @@ def open_spiceowl_ui(
     }
 
 
+MCP_ACCESS_MODES = ("read_only", "read_write")
+
+
+def normalize_mcp_access_mode(mode: str | None = None, *, fallback_permission_mode: str = "safe") -> str:
+    """Map MCP 2-tier modes (or legacy 3-tier ACP modes) into read_only / read_write.
+
+    In MCP mode, per-call confirmation is owned by the external MCP client/harness
+    (using standard tool annotations such as ``readOnlyHint``), so SpiceOwl only
+    needs a clean 2-level boundary: ``read_only`` vs ``read_write``.
+    """
+    raw = str(mode or "").strip().lower()
+    if raw in MCP_ACCESS_MODES:
+        return raw
+    if raw == "safe":
+        return "read_only"
+    if raw in ("supervised", "full_access", "full-access"):
+        return "read_write"
+    fb = str(fallback_permission_mode or "safe").strip().lower()
+    if fb in ("read_write", "supervised", "full_access", "full-access"):
+        return "read_write"
+    return "read_only"
+
+
 def dispatch_streamable_mcp_request(
     body: dict,
     *,
@@ -198,14 +221,16 @@ def dispatch_streamable_mcp_request(
         return 200, {"jsonrpc": "2.0", "id": rid, "result": {}}
 
     if method == "tools/list":
-        tools_payload = [
-            {
+        tools_payload = []
+        for row in definitions:
+            item = {
                 "name": row["name"],
                 "description": str(row.get("description") or ""),
                 "inputSchema": copy.deepcopy(row.get("inputSchema") or {"type": "object", "properties": {}}),
             }
-            for row in definitions
-        ]
+            if isinstance(row.get("annotations"), dict):
+                item["annotations"] = copy.deepcopy(row["annotations"])
+            tools_payload.append(item)
         return 200, {"jsonrpc": "2.0", "id": rid, "result": {"tools": mcp_tools(tools_payload)}}
 
     if method == "resources/list":
@@ -244,8 +269,9 @@ def dispatch_streamable_mcp_request(
                 },
             }
 
-        perm_mode = str(permission_mode_fn() or "safe") if callable(permission_mode_fn) else "safe"
-        if policy == "approval" and perm_mode == "safe":
+        raw_perm = str(permission_mode_fn() or "read_only") if callable(permission_mode_fn) else "read_only"
+        access_mode = normalize_mcp_access_mode(raw_perm)
+        if policy == "approval" and access_mode == "read_only":
             ui_url = build_ui_url(ui_base_url, view="direct")
             return 200, {
                 "jsonrpc": "2.0",
@@ -255,9 +281,10 @@ def dispatch_streamable_mcp_request(
                         "type": "text",
                         "text": json.dumps({
                             "code": "mcp_write_requires_elevated_mode",
+                            "mcp_access_mode": "read_only",
                             "message": (
-                                f"SpiceOwl 当前处于「安全托管 (safe)」模式，已拦截来自外部 MCP 的写/远程执行操作（{name}）。"
-                                f"请先在 SpiceOwl 网页（{ui_url}）将权限模式切换为「满血受控」或「满血全权」后重试。"
+                                f"SpiceOwl MCP 当前处于「只读 (read_only)」模式，已拦截写/远程执行操作（{name}）。"
+                                f"请先在 SpiceOwl 网页（{ui_url}）将 MCP 权限切换为「读写 (read_write)」后重试（具体调用确认由外部客户端管理）。"
                             ),
                             "ui_url": ui_url,
                         }, ensure_ascii=False),
@@ -682,10 +709,12 @@ def build_mcp_setup_payload(
     token: str,
     tool_count: int,
     permission_mode: str,
+    mcp_access_mode: str | None = None,
     home_dir: Path | None = None,
 ) -> dict:
     """Build live MCP gateway status + per-backend installation state and snippets."""
     home = Path(home_dir).expanduser() if home_dir is not None else Path.home()
+    eff_access = normalize_mcp_access_mode(mcp_access_mode, fallback_permission_mode=permission_mode)
     clients: dict[str, dict] = {}
     for bid in ("gemini", "codex", "claude", "deepseek", "cursor", "opencode", "kimi"):
         target_path, fmt, display_path = _client_config_target(bid, home)
@@ -713,7 +742,9 @@ def build_mcp_setup_payload(
         "ui_url": ui_url,
         "tool_count": int(tool_count),
         "permission_mode": permission_mode,
-        "writes_allowed": permission_mode in ("supervised", "full_access"),
+        "mcp_access_mode": eff_access,
+        "mcp_access_modes": list(MCP_ACCESS_MODES),
+        "writes_allowed": eff_access == "read_write",
         "starter_prompt": MCP_STARTER_PROMPT,
         "clients": clients,
     }

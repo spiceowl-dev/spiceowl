@@ -123,6 +123,30 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
     agent_ui_state: dict[str, object] = {"revision": 0, "patches": []}
     last_direct_run_patch_sig: dict[str, tuple] = {}
     workspace_source_box: dict = {}
+    mcp_access_file = controller.store.directory / "mcp_access_mode.json"
+    mcp_access_box: dict[str, str | None] = {"mode": None}
+    try:
+        if mcp_access_file.is_file():
+            saved_mcp = json.loads(mcp_access_file.read_text(encoding="utf-8"))
+            if isinstance(saved_mcp, dict) and saved_mcp.get("mcp_access_mode") in ("read_only", "read_write"):
+                mcp_access_box["mode"] = saved_mcp["mcp_access_mode"]
+    except (OSError, ValueError):
+        pass
+
+    def _get_mcp_access_mode(fallback_perm: str = "safe") -> str:
+        from spiceowl.acp_bridge.mcp_connector import normalize_mcp_access_mode
+        return normalize_mcp_access_mode(mcp_access_box.get("mode"), fallback_permission_mode=fallback_perm)
+
+    def _set_mcp_access_mode(mode: str) -> str:
+        if mode not in ("read_only", "read_write"):
+            raise DomainError("mcp_access_mode must be 'read_only' or 'read_write'.")
+        mcp_access_box["mode"] = mode
+        try:
+            mcp_access_file.parent.mkdir(parents=True, exist_ok=True)
+            mcp_access_file.write_text(json.dumps({"mcp_access_mode": mode}, indent=2) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+        return mode
 
     def _sync_workspace_source(res: dict, *, host_id: str | None = None, source_origin: str = "ssh") -> None:
         if not isinstance(res, dict):
@@ -878,10 +902,12 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 if self.command == "POST":
                     from spiceowl.acp_bridge.mcp_connector import dispatch_streamable_mcp_request
                     req_body = self.body(max_bytes=1024 * 1024 + 8192)
-                    perm_fn = lambda: (controller.codex.status().get("permission_mode", "safe") if controller.codex else "safe")
+                    perm_fn = lambda: _get_mcp_access_mode(
+                        controller.codex.status().get("permission_mode", "safe") if controller.codex else "safe"
+                    )
                     status_code, payload = dispatch_streamable_mcp_request(
                         req_body,
-                        definitions=definitions,
+                        definitions=dispatcher.definitions(),
                         dispatch_tool=dispatcher.dispatch,
                         tool_policy=dispatcher.policy,
                         permission_mode_fn=perm_fn,
@@ -908,6 +934,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 live_mcp = f"{live_ui}/mcp"
                 live_tok = _get_mcp_token()
                 cur_perm = controller.codex.status().get("permission_mode", "safe") if controller.codex else "safe"
+                cur_mcp_access = _get_mcp_access_mode(cur_perm)
                 if self.command == "GET" and sub_mcp == "status":
                     return self.reply(build_mcp_setup_payload(
                         mcp_url=live_mcp,
@@ -915,7 +942,24 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                         token=live_tok,
                         tool_count=len(definitions),
                         permission_mode=cur_perm,
+                        mcp_access_mode=cur_mcp_access,
                     ))
+                if self.command == "POST" and sub_mcp == "access":
+                    req = self.body(max_bytes=2048)
+                    if set(req) != {"mcp_access_mode"}:
+                        raise DomainError("MCP access update requires only mcp_access_mode.")
+                    next_access = _set_mcp_access_mode(str(req["mcp_access_mode"]))
+                    setup = build_mcp_setup_payload(
+                        mcp_url=live_mcp, ui_url=live_ui, token=live_tok,
+                        tool_count=len(definitions), permission_mode=cur_perm,
+                        mcp_access_mode=next_access,
+                    )
+                    return self.reply({
+                        "ok": True,
+                        "mcp_access_mode": next_access,
+                        "writes_allowed": next_access == "read_write",
+                        "setup": setup,
+                    })
                 if self.command == "POST" and sub_mcp == "install":
                     req = self.body(max_bytes=2048)
                     if set(req) != {"backend"}:
@@ -924,6 +968,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     res["setup"] = build_mcp_setup_payload(
                         mcp_url=live_mcp, ui_url=live_ui, token=live_tok,
                         tool_count=len(definitions), permission_mode=cur_perm,
+                        mcp_access_mode=cur_mcp_access,
                     )
                     return self.reply(res)
                 if self.command == "POST" and sub_mcp == "uninstall":
@@ -934,6 +979,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     res["setup"] = build_mcp_setup_payload(
                         mcp_url=live_mcp, ui_url=live_ui, token=live_tok,
                         tool_count=len(definitions), permission_mode=cur_perm,
+                        mcp_access_mode=cur_mcp_access,
                     )
                     return self.reply(res)
                 if self.command == "POST" and sub_mcp == "launch":
@@ -1342,7 +1388,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                 from pathlib import Path as _Path
                 from spiceowl.onboarding.ssh_import import export_remote_schematic
                 body = self.body()
-                allowed_fields = {"host_id", "ssh_target", "path", "include_maestro", "preserve_rnl", "maestro_view", "maestro_test", "cds_lib"}
+                allowed_fields = {"host_id", "ssh_target", "path", "include_maestro", "preserve_rnl", "export_as_subckt", "maestro_view", "maestro_test", "cds_lib"}
                 if set(body) - allowed_fields or "path" not in body:
                     raise DomainError("Schematic export requires path and either host_id or ssh_target.")
                 if not body.get("host_id") and not body.get("ssh_target"):
@@ -1361,6 +1407,7 @@ def make_server(controller, port=0, live_client_config=None, *, codex_executable
                     body["path"],
                     include_maestro=body.get("include_maestro", True),
                     preserve_rnl=body.get("preserve_rnl", True),
+                    export_as_subckt=body.get("export_as_subckt"),
                     maestro_view=body.get("maestro_view"),
                     maestro_test=body.get("maestro_test"),
                     cds_lib=body.get("cds_lib"),

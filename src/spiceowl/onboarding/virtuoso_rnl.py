@@ -1042,21 +1042,31 @@ def _build_cell_rnl_block(
                     members.append(actual)
         return tuple(members)
 
-    # 1. If this cell is a subcircuit and has its own symbol view, emit %block_symbol
+    # 1. If this cell is a subcircuit and has its own symbol view covering all ports, emit %block_symbol
     if not is_top:
         self_sym_key = f"{cell_data.get('lib')}/{cell_data.get('cell')}/symbol"
         self_sym = symbols_by_key.get(self_sym_key)
         ports = scope.get("ports") or []
         if self_sym and ports:
             port_binding = _bind_subckt_terminals(self_sym.get("terms") or [], ports)
-            blk_def, _ = _build_symbol_definition(
-                self_sym,
-                "%block_symbol",
-                terminal_binding=port_binding,
-                is_block_symbol=True,
-            )
-            statements.append(blk_def)
-            statements.append("  # @SET-SYMBOL %block_symbol")
+            emitted_indices: set[int] = set()
+            for tm in self_sym.get("terms") or []:
+                tname = str(tm.get("name") or "").strip()
+                if not tname or tname not in port_binding:
+                    continue
+                val = port_binding[tname]
+                for item in (val if isinstance(val, list) else [val]):
+                    if isinstance(item, int) and 1 <= item <= len(ports):
+                        emitted_indices.add(item)
+            if emitted_indices == set(range(1, len(ports) + 1)):
+                blk_def, _ = _build_symbol_definition(
+                    self_sym,
+                    "%block_symbol",
+                    terminal_binding=port_binding,
+                    is_block_symbol=True,
+                )
+                statements.append(blk_def)
+                statements.append("  # @SET-SYMBOL %block_symbol")
 
     # 2. Emit symbols and placements for every electrical instance matching the Spectre netlist
     sym_cache: dict[Any, tuple[str, dict[int | str, tuple[float, float]]]] = {}
@@ -1480,3 +1490,287 @@ def inject_rnl_geometry(
             for blk in insertions[idx]:
                 out_lines.append(blk)
     return "\n".join(out_lines) + "\n", totals
+
+
+_TB_STIMULUS_MODELS = frozenset({
+    "vsource", "isource", "port", "vdc", "idc", "vsin", "isin",
+    "vpulse", "ipulse", "vpwl", "ipwl", "vexp", "iexp", "vsffm",
+    "isffm", "balun", "iprobe", "diffstbprobe",
+})
+
+_ANALYSIS_HEAD_KEYWORDS = frozenset({
+    "tran", "dc", "ac", "stb", "noise", "sp", "pss", "pac", "pnoise",
+    "hb", "hbac", "hbnoise", "envlp", "montecarlo", "sweep", "xf", "sens",
+})
+
+_EXTERNAL_INCLUDE_RE = re.compile(
+    r'^\s*(include|ahdl_include|\.include|\.inc|\.lib)\s+(?:"([^"]+)"|\'([^\']+)\'|([^\s;]+))(?:\s+(.*))?$',
+    re.IGNORECASE,
+)
+_SECTION_ARG_RE = re.compile(r'\bsection\s*=\s*([^\s;]+)', re.IGNORECASE)
+_SAFE_SUBCKT_NAME_RE = re.compile(r'^[\w.-]+$')
+
+
+def _safe_subckt_name(cell_name: str) -> str:
+    raw = str(cell_name or "").strip()
+    if not raw:
+        return ""
+    if _SAFE_SUBCKT_NAME_RE.fullmatch(raw):
+        return raw
+    return re.sub(r"[^\w.-]+", "_", raw).strip("_")
+
+
+def extract_top_oa_ports(
+    oa_geometry: dict[str, Any] | None,
+    top_cell_name: str,
+    known_nets: set[str] | None = None,
+) -> list[str]:
+    """Extract ordered scalar Spectre subcircuit port names for the top OA schematic cell."""
+    if not isinstance(oa_geometry, dict) or not oa_geometry.get("ok"):
+        return []
+    cells = oa_geometry.get("cells") or []
+    top_meta = oa_geometry.get("top") if isinstance(oa_geometry.get("top"), dict) else {}
+    target_cell = str(top_cell_name or top_meta.get("cell") or "").strip()
+    top_cell_data: dict[str, Any] | None = None
+    for item in cells:
+        if isinstance(item, dict) and str(item.get("cell") or "").strip() == target_cell:
+            top_cell_data = item
+            break
+    if top_cell_data is None:
+        return []
+
+    lower_known = {n.lower(): n for n in (known_nets or set())}
+
+    def resolve_pin(raw_name: str) -> list[str]:
+        raw = str(raw_name or "").strip()
+        if not raw or any(ch.isspace() or ch in "()" for ch in raw):
+            return []
+        if raw.lower() in ("0", "gnd!"):
+            return []
+        expanded = _indexed_terminal_members(raw)
+        if expanded:
+            out: list[str] = []
+            for member in expanded:
+                actual = lower_known.get(member.lower(), member) if known_nets else member
+                if actual and actual != "0":
+                    out.append(actual)
+            return out
+        if known_nets:
+            if raw in known_nets:
+                return [raw]
+            if raw.lower() in lower_known:
+                actual = lower_known[raw.lower()]
+                return [] if actual == "0" else [actual]
+            if raw.endswith("!") and raw[:-1].lower() in lower_known:
+                actual = lower_known[raw[:-1].lower()]
+                return [] if actual == "0" else [actual]
+        clean = raw[:-1] if raw.endswith("!") else raw
+        return [] if not clean or clean == "0" else [clean]
+
+    ordered_raw: list[str] = []
+    symbols = oa_geometry.get("symbols") if isinstance(oa_geometry.get("symbols"), dict) else {}
+    top_lib = str(top_cell_data.get("lib") or top_meta.get("lib") or "").strip()
+    self_sym = symbols.get(f"{top_lib}/{target_cell}/symbol") if top_lib and target_cell else None
+    if isinstance(self_sym, dict):
+        for t in self_sym.get("termOrder") or []:
+            ts = str(t or "").strip()
+            if ts:
+                ordered_raw.append(ts)
+    for tm in top_cell_data.get("terminals") or []:
+        if isinstance(tm, dict):
+            ts = str(tm.get("name") or "").strip()
+            if ts:
+                ordered_raw.append(ts)
+
+    ports: list[str] = []
+    seen_lower: set[str] = set()
+    for raw in ordered_raw:
+        for scalar in resolve_pin(raw):
+            key = scalar.lower()
+            if key not in seen_lower:
+                seen_lower.add(key)
+                ports.append(scalar)
+    return ports
+
+
+def _has_top_level_analysis(netlist_text: str) -> bool:
+    """Return True when the top-level scope contains a Spectre/SPICE simulation analysis."""
+    in_subckt = 0
+    for _, _, line in _join_spectre_logical_lines(netlist_text):
+        stripped = line.split("//", 1)[0].strip()
+        if not stripped or stripped.startswith("*"):
+            continue
+        if _SUBCKT_RE.match(stripped):
+            in_subckt += 1
+            continue
+        if _ENDS_RE.match(stripped) and in_subckt > 0:
+            in_subckt -= 1
+            continue
+        if in_subckt > 0:
+            continue
+        tokens = stripped.split()
+        if not tokens:
+            continue
+        t0 = tokens[0].lower().lstrip(".")
+        if t0 in _ANALYSIS_HEAD_KEYWORDS:
+            return True
+        if len(tokens) >= 2 and not tokens[1].startswith("(") and tokens[1].lower() in _ANALYSIS_HEAD_KEYWORDS:
+            return True
+    return False
+
+
+def should_auto_wrap_as_subckt(
+    netlist_text: str,
+    cell_name: str,
+    oa_geometry: dict[str, Any] | None,
+    *,
+    maestro_applied: bool = False,
+) -> bool:
+    """Decide whether an exported flat Virtuoso schematic represents a reusable subcircuit cell.
+
+    Returns True for pure circuit cells (OA schematic pins present, no Maestro setup,
+    no top-level simulation analyses, and no bench stimulus sources) so that saving to
+    the local circuit library produces a directly instantiable ``subckt`` cell.
+    """
+    if maestro_applied or not cell_name:
+        return False
+    safe_name = _safe_subckt_name(cell_name)
+    if not safe_name:
+        return False
+    scopes = _parse_spectre_scopes(netlist_text)
+    if safe_name in scopes or cell_name in scopes:
+        return False
+    top_scope = scopes.get("__top__") or {}
+    top_instances = top_scope.get("instances") or {}
+    if not top_instances:
+        return False
+    for inst in top_instances.values():
+        if str(inst.get("model") or "").strip().lower() in _TB_STIMULUS_MODELS:
+            return False
+    if _has_top_level_analysis(netlist_text):
+        return False
+    known_nets: set[str] = set()
+    for inst in top_instances.values():
+        for net in inst.get("nets") or []:
+            known_nets.add(net)
+    ports = extract_top_oa_ports(oa_geometry, cell_name, known_nets)
+    return len(ports) > 0
+
+
+def wrap_top_cell_as_subckt(
+    netlist_text: str,
+    cell_name: str,
+    ports: list[str],
+) -> tuple[str, bool]:
+    """Wrap top-level Spectre instances into ``subckt <cell_name> <ports> ... ends <cell_name>``.
+
+    Keeps title comments, ``simulator lang=``, ``global``, ``include``/``ahdl_include``,
+    ``parameters``, ``model``, and all child ``subckt ... ends`` definitions outside the
+    new root ``subckt`` so ``inject_rnl_geometry`` emits ``$IO_PORT`` / ``%block_symbol``
+    and ``split_export`` cleanly separates child cells into ``cells/*.scs``.
+    """
+    safe_name = _safe_subckt_name(cell_name)
+    clean_ports = [str(p).strip() for p in (ports or []) if str(p).strip() and str(p).strip() != "0"]
+    if not safe_name or not clean_ports:
+        return netlist_text, False
+    scopes = _parse_spectre_scopes(netlist_text)
+    if safe_name in scopes or cell_name in scopes:
+        return netlist_text, False
+    top_instances = (scopes.get("__top__") or {}).get("instances") or {}
+    if not top_instances:
+        return netlist_text, False
+
+    raw_lines = netlist_text.splitlines()
+    logical = _join_spectre_logical_lines(netlist_text)
+    before_lines: list[str] = []
+    after_lines: list[str] = []
+    body_lines: list[str] = []
+    in_subckt = 0
+    seen_first_top_inst = False
+
+    for start_idx, end_idx, line in logical:
+        chunk = raw_lines[start_idx:end_idx + 1]
+        stripped = line.strip()
+        if not stripped or stripped.startswith("//") or stripped.startswith("*"):
+            (after_lines if seen_first_top_inst and in_subckt == 0 else before_lines).extend(chunk)
+            continue
+        if _SUBCKT_RE.match(line):
+            in_subckt += 1
+            before_lines.extend(chunk)
+            continue
+        if _ENDS_RE.match(line) and in_subckt > 0:
+            in_subckt -= 1
+            before_lines.extend(chunk)
+            continue
+        if in_subckt > 0:
+            before_lines.extend(chunk)
+            continue
+        first_tok = stripped.split()[0].lower()
+        if first_tok not in _SKIP_STMT_KW and _INST_RE.match(line):
+            seen_first_top_inst = True
+            for raw_ln in chunk:
+                body_lines.append(raw_ln if raw_ln.startswith((" ", "\t")) else f"    {raw_ln}")
+        else:
+            (after_lines if seen_first_top_inst else before_lines).extend(chunk)
+
+    if not body_lines:
+        return netlist_text, False
+
+    while before_lines and not before_lines[-1].strip():
+        before_lines.pop()
+    while after_lines and not after_lines[0].strip():
+        after_lines.pop(0)
+
+    port_list = " ".join(clean_ports)
+    subckt_block = [f"subckt {safe_name} {port_list}", *body_lines, f"ends {safe_name}"]
+    out_parts: list[str] = []
+    if before_lines:
+        out_parts.append("\n".join(before_lines))
+    out_parts.append("\n".join(subckt_block))
+    if after_lines:
+        out_parts.append("\n".join(after_lines))
+    return "\n\n".join(out_parts) + "\n", True
+
+
+def extract_external_model_includes(
+    netlist_text: str,
+    maestro_config: dict[str, Any] | None = None,
+) -> list[dict[str, str]]:
+    """Return deduplicated external/PDK model includes referenced by the netlist or Maestro config."""
+    found: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(path: str, section: str = "", directive: str = "include") -> None:
+        clean_path = str(path or "").strip()
+        clean_sec = str(section or "").strip()
+        if not clean_path:
+            return
+        key = (clean_path, clean_sec)
+        if key in seen:
+            return
+        seen.add(key)
+        found.append({"path": clean_path, "section": clean_sec, "directive": directive})
+
+    for _, _, line in _join_spectre_logical_lines(netlist_text):
+        stripped = line.split("//", 1)[0].strip()
+        if not stripped or stripped.startswith("*"):
+            continue
+        m = _EXTERNAL_INCLUDE_RE.match(stripped)
+        if not m:
+            continue
+        directive = m.group(1).lower()
+        ref = (m.group(2) or m.group(3) or m.group(4) or "").strip()
+        rest = (m.group(5) or "").strip()
+        sec_match = _SECTION_ARG_RE.search(rest)
+        section = sec_match.group(1).strip() if sec_match else (rest.split()[0] if directive == ".lib" and rest else "")
+        is_abs = ref.startswith(("/", "~", "$")) or bool(re.match(r"^[A-Za-z]:[\\/]", ref))
+        is_pdk_section = bool(section) and not ref.startswith("cells/")
+        if is_abs or is_pdk_section:
+            _add(ref, section, directive)
+
+    if isinstance(maestro_config, dict):
+        for item in maestro_config.get("model_files") or []:
+            if isinstance(item, dict) and item.get("path"):
+                _add(str(item["path"]), str(item.get("section") or ""), "include")
+
+    return found[:32]

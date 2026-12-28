@@ -356,3 +356,84 @@ class TestSshBrowseAndImportExecution(unittest.TestCase):
             # Original design directory and even its stale lock file were never modified!
             self.assertEqual((sch_dir / "sch.oa").read_bytes(), b"OA_UNTOUCHED")
             self.assertTrue((sch_dir / "sch.oa.cdslck").exists())
+
+    def test_virtuoso_circuit_cell_auto_subckt_recursive_includes_and_veriloga_view(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            lib_dir = root / "my_analog_lib"
+            cell_dir = lib_dir / "amp_core"
+            sch_dir = cell_dir / "schematic"
+            va_dir = cell_dir / "veriloga"
+            sub_dir = cell_dir / "helpers"
+            bin_dir = root / "bin"
+            for d in (sch_dir, va_dir, sub_dir, bin_dir):
+                d.mkdir(parents=True)
+            (root / "cds.lib").write_text(f"DEFINE my_analog_lib {lib_dir}\n", encoding="utf-8")
+            (sch_dir / "sch.oa").write_bytes(b"OA")
+            (va_dir / "veriloga.va").write_text("module amp_core(IN, OUT);\nendmodule\n", encoding="utf-8")
+            (cell_dir / "lvl1.inc").write_text('include "helpers/lvl2.inc"\nparameters r_ext=2k\n', encoding="utf-8")
+            (sub_dir / "lvl2.inc").write_text("parameters c_ext=1p\n", encoding="utf-8")
+
+            fake_si = bin_dir / "si"
+            fake_si.write_text(
+                "#!/bin/sh\n"
+                "cat > netlistHeader <<'H'\n"
+                "// Generated for: spectre\n"
+                "simulator lang=spectre\n"
+                "global 0\n"
+                'include "/opt/pdk/models.scs" section=tt\n'
+                'include "lvl1.inc"\n'
+                "H\n"
+                "cat > netlist <<'N'\n"
+                "R0 (IN OUT) resistor r=r_ext\n"
+                "N\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            fake_si.chmod(0o755)
+
+            fake_db = bin_dir / "dbAccess"
+            fake_db.write_text(
+                "#!/bin/sh\n"
+                "cat > oa_geometry.json <<'J'\n"
+                "{\"ok\":true,\"top\":{\"lib\":\"my_analog_lib\",\"cell\":\"amp_core\",\"view\":\"schematic\"},"
+                "\"cells\":[{\"lib\":\"my_analog_lib\",\"cell\":\"amp_core\",\"view\":\"schematic\",\"dbu\":160.0,"
+                "\"instances\":[{\"name\":\"R0\",\"lib\":\"analogLib\",\"cell\":\"res\",\"view\":\"symbol\",\"purpose\":\"\",\"xy\":[0.0,0.0],\"orient\":\"R0\",\"nlAction\":\"\",\"instTerms\":[[\"PLUS\",\"IN\"],[\"MINUS\",\"OUT\"]]}],"
+                "\"terminals\":[{\"name\":\"IN\",\"dir\":\"input\",\"xy\":[-1.0,0.0],\"bBox\":null,\"orient\":\"R0\"},{\"name\":\"OUT\",\"dir\":\"output\",\"xy\":[1.0,0.0],\"bBox\":null,\"orient\":\"R0\"}],"
+                "\"wires\":[],\"labels\":[]}],\"symbols\":{}}\n"
+                "J\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            fake_db.chmod(0o755)
+
+            def runner(argv, *, input=b"", capture_output=True, timeout=25):
+                env = dict(os.environ)
+                env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+                return subprocess.run(["/bin/sh", "-s"], input=input, capture_output=capture_output, timeout=timeout, env=env)
+
+            res = export_remote_schematic(
+                "sim-node-a", None, str(sch_dir), include_maestro=False, preserve_rnl=True, runner=runner
+            )
+            self.assertTrue(res["wrapped_as_subckt"])
+            self.assertEqual(res["top_terminals"], ["IN", "OUT"])
+            self.assertIn("subckt amp_core IN OUT", res["text"])
+            self.assertIn('$IO_PORT @ATTACH &"IN"', res["text"])
+            # Recursive relative support_files (2 levels deep)
+            self.assertIn("lvl1.inc", res["support_files"])
+            self.assertIn("helpers/lvl2.inc", res["support_files"])
+            # Sibling Verilog-A view & external PDK model detection
+            self.assertIn("module amp_core", res["veriloga_text"] or "")
+            self.assertIn("veriloga", res["sibling_views"])
+            self.assertEqual(len(res["external_model_includes"]), 1)
+            self.assertEqual(res["external_model_includes"][0]["path"], "/opt/pdk/models.scs")
+
+            # Explicit export_as_subckt=False keeps flat top-level netlist
+            flat = export_remote_schematic(
+                "sim-node-a", None, str(sch_dir), include_maestro=False, preserve_rnl=True,
+                export_as_subckt=False, runner=runner,
+            )
+            self.assertFalse(flat["wrapped_as_subckt"])
+            self.assertNotIn("subckt amp_core", flat["text"])
+            self.assertIn('$NET_LABEL @ATTACH &"IN"', flat["text"])

@@ -1094,6 +1094,21 @@ document.addEventListener('click', async event => {
     render();
     return;
   }
+  if (action === 'mcp-set-access') {
+    const mode = button.dataset.mode;
+    if (codexPanelState.mcpBusy || !['read_only', 'read_write'].includes(mode)) return;
+    codexPanelState.mcpBusy = true; render();
+    try {
+      const res = await api('/api/mcp/access', {method: 'POST', body: {mcp_access_mode: mode}});
+      if (res?.setup) codexPanelState.mcpSetup = res.setup;
+      toast(mode === 'read_write' ? '⚡ MCP 已切换为「读写（由外部客户端审批）」。' : '🔒 MCP 已切换为「只读」。');
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      codexPanelState.mcpBusy = false; render();
+    }
+    return;
+  }
   if (action === 'mcp-install') {
     const bid = button.dataset.backend || effectiveAgentBackendId();
     if (codexPanelState.mcpBusy || !bid) return;

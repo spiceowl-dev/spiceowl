@@ -1072,9 +1072,13 @@ function renderMcpModePanel({compact = false} = {}) {
         ${compact ? '<a class="button secondary small" href="#direct">进入工作台 →</a>' : '<button type="button" class="button secondary small" data-action="mcp-test-open-ui">🌐 测试唤起浏览器界面</button>'}
       </div>
     </div>
+    <div class="sim-perm-bar" role="group" aria-label="MCP 访问级别" style="margin-top:8px">
+      <button type="button" class="sim-perm-btn${!setup.writes_allowed ? ' is-active' : ''}" data-action="mcp-set-access" data-mode="read_only" aria-pressed="${!setup.writes_allowed ? 'true' : 'false'}" ${codexPanelState.mcpBusy ? 'disabled' : ''}>🔒 MCP 只读</button>
+      <button type="button" class="sim-perm-btn is-supervised${setup.writes_allowed ? ' is-active' : ''}" data-action="mcp-set-access" data-mode="read_write" aria-pressed="${setup.writes_allowed ? 'true' : 'false'}" ${codexPanelState.mcpBusy ? 'disabled' : ''}>⚡ MCP 读写（由外部客户端审批）</button>
+    </div>
     ${!setup.writes_allowed
-      ? `<small class="subtle-note">🔒 当前为「安全托管」：外部 MCP 支持只读查库、打开原理图、调网页配置、快速报告与 <code>spiceowl_open_ui</code>；如需从外部 Agent 直接提交远端仿真，请将上方权限切至「满血受控」或「满血全权」。</small>`
-      : `<small class="subtle-note">⚡ 当前为「${setup.permission_mode === 'full_access' ? '满血全权' : '满血受控'}」：外部 MCP 已开放完整仿真提交与控制工具，操作结果将实时同步到右侧工作台。</small>`}
+      ? `<small class="subtle-note">🔒 当前为「MCP 只读 (read_only)」：仅开放查库、波形读取、快速报告与 <code>spiceowl_open_ui</code>，服务端直接拦截所有写文件与远端仿真提交。</small>`
+      : `<small class="subtle-note">⚡ 当前为「MCP 读写 (read_write)」：已向外部客户端暴露完整工具及 <code>readOnlyHint</code> 注解，由外部 Agent 客户端统一管控确认弹窗。</small>`}
     <details class="mcp-snippet-box"${compact ? '' : ' open'}>
       <summary>配置文件路径 <code>${escape(client.config_path)}</code> · 展开查看配置片段与开场指令</summary>
       <pre>${escape(client.config_snippet)}</pre>

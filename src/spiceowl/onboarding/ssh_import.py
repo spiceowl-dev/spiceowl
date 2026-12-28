@@ -25,7 +25,15 @@ from typing import Any
 from spiceowl._platform import ssh_client_options, windows_no_window_kwargs
 from spiceowl.adapters.executors.ssh import is_local_ssh_target, resolve_ssh_executable
 from spiceowl.domain.common import DomainError
-from spiceowl.onboarding.virtuoso_rnl import REMOTE_OA_DUMP_SKILL, inject_rnl_geometry
+from spiceowl.onboarding.virtuoso_rnl import (
+    REMOTE_OA_DUMP_SKILL,
+    _parse_spectre_scopes,
+    extract_external_model_includes,
+    extract_top_oa_ports,
+    inject_rnl_geometry,
+    should_auto_wrap_as_subckt,
+    wrap_top_cell_as_subckt,
+)
 
 BROWSE_SCHEMA = "ic.onboarding.ssh-browse.v1"
 FIND_SCHEMA = "ic.onboarding.ssh-find.v1"
@@ -1583,7 +1591,7 @@ def do_export_schematic():
 
         oa_geometry = None
         oa_tool = None
-        if PAYLOAD.get('preserve_rnl', True) and PAYLOAD.get('oa_skill_b64'):
+        if PAYLOAD.get('oa_skill_b64'):
             try:
                 raw_skill = base64.b64decode(PAYLOAD['oa_skill_b64']).decode('utf-8')
                 skill_filled = (
@@ -1633,24 +1641,80 @@ def do_export_schematic():
         if len(final_text.encode('utf-8')) > max_file:
             return {'error': 'Exported schematic netlist exceeds 1 MiB transfer limit'}
 
-        # Collect any local relative ahdl_include / include files referenced inside the exported netlist
+        # Recursively collect local relative ahdl_include / include files within cell_dir
         support = {}
         total_bytes = len(final_text.encode('utf-8'))
         max_total = int(PAYLOAD['max_total_bytes'])
         max_support = int(PAYLOAD['max_support_files'])
-        for ref in collect_includes(body_text):
-            if ref.startswith('/') or ref.startswith('~') or '$' in ref or '\\' in ref:
+        max_depth = int(PAYLOAD.get('max_depth', 4))
+        cell_dir_real = os.path.realpath(cell_dir)
+        queue = [(os.path.join(cell_dir_real, cell_name + '.scs'), final_text, 0)]
+        seen_support = set()
+        while queue:
+            cur_path, cur_text, depth = queue.pop(0)
+            if depth >= max_depth:
                 continue
-            cand = os.path.realpath(os.path.join(cell_dir, ref))
-            if os.path.isfile(cand) and circuit_file(os.path.basename(cand)) and len(support) < max_support:
+            cur_dir = os.path.dirname(cur_path)
+            search_dirs = [cur_dir]
+            if depth == 0 and os.path.realpath(sch_dir) != cur_dir:
+                search_dirs.append(os.path.realpath(sch_dir))
+            for ref in collect_includes(cur_text):
+                if ref.startswith('/') or ref.startswith('~') or '$' in ref or '\\' in ref:
+                    continue
+                cand = None
+                for base_d in search_dirs:
+                    probe = os.path.realpath(os.path.join(base_d, ref))
+                    if os.path.isfile(probe):
+                        cand = probe
+                        break
+                if not cand or cand in seen_support or sensitive_path(cand):
+                    continue
+                try:
+                    rel = os.path.relpath(cand, cell_dir_real)
+                except ValueError:
+                    continue
+                if rel.startswith('..') or os.path.isabs(rel):
+                    continue
+                rel_posix = rel.replace(os.sep, '/')
+                if any(sensitive_name(part) for part in rel_posix.split('/')):
+                    continue
+                if not circuit_file(os.path.basename(cand)) or len(support) >= max_support:
+                    continue
                 try:
                     dt = read_utf8(cand, max_file)
                     db = len(dt.encode('utf-8'))
                     if total_bytes + db <= max_total:
-                        support[ref] = dt
+                        seen_support.add(cand)
+                        support[rel_posix] = dt
                         total_bytes += db
+                        queue.append((cand, dt, depth + 1))
                 except Exception:
                     pass
+
+        # Discover sibling Virtuoso views (e.g. symbol, veriloga, layout, maestro) and capture veriloga.va if present
+        sibling_views = []
+        veriloga_text = None
+        try:
+            for vname in sorted(os.listdir(cell_dir_real)):
+                if sensitive_name(vname):
+                    continue
+                vpath = os.path.join(cell_dir_real, vname)
+                if not os.path.isdir(vpath):
+                    continue
+                sibling_views.append(vname)
+                if veriloga_text is None:
+                    va_cand = os.path.realpath(os.path.join(vpath, 'veriloga.va'))
+                    if os.path.isfile(va_cand) and not sensitive_path(va_cand):
+                        try:
+                            vt = read_utf8(va_cand, max_file)
+                            vb = len(vt.encode('utf-8'))
+                            if total_bytes + vb <= max_total:
+                                veriloga_text = vt
+                                total_bytes += vb
+                        except Exception:
+                            pass
+        except OSError:
+            pass
 
         return {
             'ok': True,
@@ -1666,6 +1730,8 @@ def do_export_schematic():
             'maestro_applied': maestro_applied,
             'maestro_config': maestro_cfg,
             'detected_maestro': [{'name': m['name'], 'kind': m['kind'], 'path': m['path']} for m in mviews],
+            'sibling_views': sibling_views[:32],
+            'veriloga_text': veriloga_text,
             'si_tool': os.path.basename(si_tool) if si_tool else 'si',
             'oa_tool': oa_tool,
             'oa_geometry': oa_geometry,
@@ -2145,19 +2211,22 @@ def export_remote_schematic(
     *,
     include_maestro: bool = True,
     preserve_rnl: bool = True,
+    export_as_subckt: bool | None = None,
     maestro_view: str | None = None,
     maestro_test: str | None = None,
     cds_lib: str | None = None,
     ssh_hostname: str | None = None,
     runner=None,
 ) -> dict[str, Any]:
-    """Export a Spectre/RNL netlist directly from a remote Virtuoso OA schematic view (with optional Maestro & RNL geometry)."""
+    """Export a Spectre/RNL netlist directly from a remote Virtuoso OA schematic view (with optional Maestro, subckt wrapping & RNL geometry)."""
     target = validate_ssh_target(ssh_target)
     clean_path = validate_remote_path(path, allow_empty=False, require_circuit_ext=False)
     if not isinstance(include_maestro, bool):
         raise DomainError("include_maestro must be an explicit boolean.")
     if not isinstance(preserve_rnl, bool):
         raise DomainError("preserve_rnl must be an explicit boolean.")
+    if export_as_subckt is not None and not isinstance(export_as_subckt, bool):
+        raise DomainError("export_as_subckt must be a boolean or null.")
     clean_cds = validate_remote_path(cds_lib, allow_empty=True, require_circuit_ext=False) if cds_lib else ""
     if maestro_view is not None and (
         not isinstance(maestro_view, str) or len(maestro_view) > 120 or "/" in maestro_view or ".." in maestro_view
@@ -2165,18 +2234,20 @@ def export_remote_schematic(
         raise DomainError("Invalid maestro_view name.")
     if maestro_test is not None and (not isinstance(maestro_test, str) or len(maestro_test) > 240):
         raise DomainError("Invalid maestro_test name.")
+    need_oa = preserve_rnl or (export_as_subckt is True)
     payload = {
         "action": "export_schematic",
         "path": clean_path,
         "include_maestro": include_maestro,
         "preserve_rnl": preserve_rnl,
-        "oa_skill_b64": base64.b64encode(REMOTE_OA_DUMP_SKILL.encode("utf-8")).decode("ascii") if preserve_rnl else "",
+        "oa_skill_b64": base64.b64encode(REMOTE_OA_DUMP_SKILL.encode("utf-8")).decode("ascii") if need_oa else "",
         "maestro_view": maestro_view or "",
         "maestro_test": maestro_test or "",
         "cds_lib": clean_cds,
         "max_file_bytes": MAX_FILE_BYTES,
         "max_total_bytes": MAX_TOTAL_IMPORT_BYTES,
         "max_support_files": MAX_SUPPORT_FILES,
+        "max_depth": MAX_INCLUDE_DEPTH,
         "allowed_exts": sorted(ALLOWED_CIRCUIT_EXTS),
         "sensitive_exact": sorted(_SENSITIVE_EXACT),
         "sensitive_suffixes": list(_SENSITIVE_SUFFIXES),
@@ -2195,9 +2266,40 @@ def export_remote_schematic(
     support = data.get("support_files")
     if not isinstance(file_name, str) or not isinstance(text, str) or not isinstance(support, dict):
         raise DomainError("Incomplete remote schematic export payload.")
+    cell_name = str(data.get("cell_name") or "")
+    maestro_applied = bool(data.get("maestro_applied"))
+    maestro_config = data.get("maestro_config") if isinstance(data.get("maestro_config"), dict) else None
     rnl_stats: dict[str, Any] = {"applied": False, "cells": 0, "placed": 0, "wires": 0, "ports": 0, "labels": 0}
     warnings = list(data.get("warnings") or [])
     oa_geom = data.get("oa_geometry")
+
+    # Determine top-level OA terminals & optionally wrap reusable circuit cells as `subckt <cell> <ports>`
+    scopes = _parse_spectre_scopes(text)
+    if cell_name and cell_name in scopes:
+        top_terminals = list(scopes[cell_name].get("ports") or [])
+    else:
+        top_known_nets: set[str] = set()
+        for nl_inst in ((scopes.get("__top__") or {}).get("instances") or {}).values():
+            for nn in nl_inst.get("nets") or []:
+                top_known_nets.add(nn)
+        top_terminals = extract_top_oa_ports(oa_geom, cell_name, top_known_nets)
+
+    if export_as_subckt is True:
+        do_wrap = True
+    elif export_as_subckt is False:
+        do_wrap = False
+    else:
+        do_wrap = should_auto_wrap_as_subckt(text, cell_name, oa_geom, maestro_applied=maestro_applied)
+
+    wrapped_as_subckt = False
+    if do_wrap:
+        if top_terminals:
+            text, wrapped_as_subckt = wrap_top_cell_as_subckt(text, cell_name, top_terminals)
+        elif export_as_subckt is True:
+            warnings.append(
+                "Requested subckt export, but no OA schematic terminals were found for top cell; exported flat top-level netlist."
+            )
+
     if preserve_rnl and isinstance(oa_geom, dict) and oa_geom.get("ok"):
         annotated, rnl_stats = inject_rnl_geometry(text, oa_geom)
         text = annotated
@@ -2208,11 +2310,14 @@ def export_remote_schematic(
         raise DomainError("Hierarchical export exceeds import budget. No Cell was dropped.", "too_large")
     if len(text.encode("utf-8")) > MAX_FILE_BYTES:
         raise DomainError("Exported schematic netlist exceeds 1 MiB import limit.", "too_large")
+    external_model_includes = extract_external_model_includes(text, maestro_config)
+    veriloga_text = data.get("veriloga_text") if isinstance(data.get("veriloga_text"), str) else None
+    sibling_views = [str(v) for v in (data.get("sibling_views") or [])[:32]]
     return {
         "schema": SCHEMATIC_EXPORT_SCHEMA,
         "ssh_target": target,
         "lib_name": str(data.get("lib_name") or ""),
-        "cell_name": str(data.get("cell_name") or ""),
+        "cell_name": cell_name,
         "view_name": str(data.get("view_name") or "schematic"),
         "remote_path": str(data.get("remote_path") or clean_path),
         "remote_dir": str(data.get("remote_dir") or ""),
@@ -2220,9 +2325,14 @@ def export_remote_schematic(
         "file_name": file_name,
         "text": text,
         "support_files": {str(k): str(v) for k, v in support.items()},
-        "maestro_applied": bool(data.get("maestro_applied")),
-        "maestro_config": data.get("maestro_config") if isinstance(data.get("maestro_config"), dict) else None,
+        "maestro_applied": maestro_applied,
+        "maestro_config": maestro_config,
         "detected_maestro": list(data.get("detected_maestro") or [])[:16],
+        "wrapped_as_subckt": wrapped_as_subckt,
+        "top_terminals": top_terminals,
+        "external_model_includes": external_model_includes,
+        "veriloga_text": veriloga_text,
+        "sibling_views": sibling_views,
         "rnl_applied": bool(rnl_stats.get("applied")),
         "rnl_stats": rnl_stats,
         "si_tool": str(data.get("si_tool") or "si"),

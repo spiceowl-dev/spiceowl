@@ -471,3 +471,111 @@ I0 (in out vdd 0) Stage
         self.assertIn('{&"A_1" &"A_0"} @WIRE(mode="straight")', annotated)
         self.assertNotIn('&"VIN<0:1>"', annotated)
         self.assertEqual(stats["ports"], 3)  # VIN<0:1> (one bus tag), VOUT, VSS
+
+    def test_wrap_top_cell_as_subckt_and_external_model_detection(self):
+        from spiceowl.onboarding.virtuoso_rnl import (
+            extract_external_model_includes,
+            extract_top_oa_ports,
+            inject_rnl_geometry,
+            should_auto_wrap_as_subckt,
+            wrap_top_cell_as_subckt,
+        )
+        from spiceowl.rnl_design import split_export
+
+        flat_ota = "\n".join([
+            "// Generated for: spectre",
+            "simulator lang=spectre",
+            "global 0",
+            'include "/opt/pdk/t28/models.scs" section=tt_mos',
+            "subckt BiasGen VDD VSS IBIAS",
+            "    R0 (VDD IBIAS) resistor r=10k",
+            "ends BiasGen",
+            "I0 (VDD VSS NB) BiasGen",
+            "M1 (OUT INP VSS VSS) nch l=180n w=2u",
+            "M2 (OUT NB VDD VDD) pch l=180n w=4u",
+        ]) + "\n"
+        oa_geom = {
+            "ok": True,
+            "top": {"lib": "analog_lib", "cell": "OtaCore", "view": "schematic"},
+            "cells": [
+                {
+                    "lib": "analog_lib", "cell": "BiasGen", "view": "schematic", "dbu": 160.0,
+                    "instances": [
+                        {"name": "R0", "lib": "analogLib", "cell": "res", "view": "symbol", "purpose": "",
+                         "xy": [1.0, 1.0], "orient": "R0", "nlAction": "",
+                         "instTerms": [["PLUS", "VDD"], ["MINUS", "IBIAS"]]},
+                    ],
+                    "terminals": [
+                        {"name": "VDD", "dir": "inputOutput", "xy": [0.0, 2.0], "bBox": None, "orient": "R0"},
+                        {"name": "VSS", "dir": "inputOutput", "xy": [0.0, 0.0], "bBox": None, "orient": "R0"},
+                        {"name": "IBIAS", "dir": "output", "xy": [2.0, 1.0], "bBox": None, "orient": "R0"},
+                    ],
+                    "wires": [],
+                    "labels": [],
+                },
+                {
+                    "lib": "analog_lib", "cell": "OtaCore", "view": "schematic", "dbu": 160.0,
+                    "instances": [
+                        {"name": "I0", "lib": "analog_lib", "cell": "BiasGen", "view": "symbol", "purpose": "",
+                         "xy": [0.0, 0.0], "orient": "R0", "nlAction": "",
+                         "instTerms": [["VDD", "VDD"], ["VSS", "VSS"], ["IBIAS", "NB"]]},
+                    ],
+                    "terminals": [
+                        {"name": "INP", "dir": "input", "xy": [-2.0, 0.0], "bBox": None, "orient": "R0"},
+                        {"name": "OUT", "dir": "output", "xy": [3.0, 0.0], "bBox": None, "orient": "R0"},
+                        {"name": "VDD", "dir": "inputOutput", "xy": [0.0, 2.0], "bBox": None, "orient": "R0"},
+                        {"name": "VSS", "dir": "inputOutput", "xy": [0.0, -2.0], "bBox": None, "orient": "R0"},
+                        {"name": "gnd!", "dir": "inputOutput", "xy": [1.0, -2.0], "bBox": None, "orient": "R0"},
+                    ],
+                    "wires": [],
+                    "labels": [],
+                },
+            ],
+            "symbols": {
+                "analog_lib/OtaCore/symbol": {
+                    "lib": "analog_lib", "cell": "OtaCore", "view": "symbol", "dbu": 160.0,
+                    "bBox": [-0.5, -0.5, 0.5, 0.5],
+                    "termOrder": ["INP", "OUT", "VDD", "VSS"],
+                    "terms": [
+                        {"name": "INP", "dir": "input", "bBox": [-0.55, -0.05, -0.45, 0.05]},
+                        {"name": "OUT", "dir": "output", "bBox": [0.45, -0.05, 0.55, 0.05]},
+                        {"name": "VDD", "dir": "inputOutput", "bBox": [-0.05, 0.45, 0.05, 0.55]},
+                        {"name": "VSS", "dir": "inputOutput", "bBox": [-0.05, -0.55, 0.05, -0.45]},
+                    ],
+                    "shapes": [{"type": "rect", "layer": "device", "purpose": "drawing", "bBox": [-0.5, -0.5, 0.5, 0.5]}],
+                },
+            },
+        }
+
+        self.assertTrue(should_auto_wrap_as_subckt(flat_ota, "OtaCore", oa_geom, maestro_applied=False))
+        self.assertFalse(should_auto_wrap_as_subckt(flat_ota, "OtaCore", oa_geom, maestro_applied=True))
+        self.assertFalse(should_auto_wrap_as_subckt(flat_ota + "tran tran stop=10n\n", "OtaCore", oa_geom))
+        self.assertFalse(should_auto_wrap_as_subckt(flat_ota + "V0 (VDD 0) vsource dc=1.2\n", "OtaCore", oa_geom))
+
+        ports = extract_top_oa_ports(oa_geom, "OtaCore", {"INP", "OUT", "VDD", "VSS", "NB", "0"})
+        self.assertEqual(ports, ["INP", "OUT", "VDD", "VSS"])
+        wrapped, did_wrap = wrap_top_cell_as_subckt(flat_ota, "OtaCore", ports)
+        self.assertTrue(did_wrap)
+        self.assertIn("subckt OtaCore INP OUT VDD VSS", wrapped)
+        self.assertIn("ends OtaCore", wrapped)
+        self.assertLess(wrapped.index("ends BiasGen"), wrapped.index("subckt OtaCore"))
+
+        annotated, stats = inject_rnl_geometry(wrapped, oa_geom)
+        self.assertTrue(stats["applied"])
+        self.assertIn('$IO_PORT @ATTACH &"INP"', annotated)
+        self.assertIn('$IO_PORT @ATTACH &"OUT"', annotated)
+        self.assertIn("# @SET-SYMBOL %block_symbol", annotated)
+
+        root, children = split_export(annotated, {})
+        self.assertIn('include "cells/BiasGen.scs"', root)
+        self.assertIn("subckt OtaCore INP OUT VDD VSS", root)
+        self.assertIn("cells/BiasGen.scs", children)
+        # Strip the external PDK include only for standalone RNL WASM check (file not on local disk)
+        root_no_pdk = "\n".join(ln for ln in root.splitlines() if "/opt/pdk/" not in ln) + "\n"
+        self.check_paired_core(root_no_pdk, children)
+
+        ext = extract_external_model_includes(flat_ota, {"model_files": [{"path": "/eda/pdk/res.scs", "section": "nom"}]})
+        self.assertEqual(len(ext), 2)
+        self.assertEqual(ext[0]["path"], "/opt/pdk/t28/models.scs")
+        self.assertEqual(ext[0]["section"], "tt_mos")
+        self.assertEqual(ext[1]["path"], "/eda/pdk/res.scs")
