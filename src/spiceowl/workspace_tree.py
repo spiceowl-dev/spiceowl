@@ -148,7 +148,11 @@ class WorkspaceSnapshot:
         f._remove_repo_files = self.remove
 
     def put(self, p, text):
-        self.files[relative_path(p)] = text.replace("\r\n", "\n").encode()
+        rel = relative_path(p)
+        if rel not in self.files:
+            colliding = next((k for k in self.files if k.casefold() == rel.casefold()), None)
+            conflict(colliding is None, f"Case-colliding path already exists: {colliding}")
+        self.files[rel] = text.replace("\r\n", "\n").encode()
 
     def remove(self, paths, **_):
         for p in paths:

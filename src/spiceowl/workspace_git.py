@@ -547,7 +547,7 @@ def manage_cell(s, op, a):
             record["id"] == cid and record["directory"] == prefix[:-1] and record["views"],
             "Provide complete cell registration",
         )
-        require(not any(c["id"] == cid for c in m["cells"]), "Cell exists")
+        require(not any(c["id"].casefold() == cid.casefold() for c in m["cells"]), "Cell exists", "conflict", 409)
         for f in s.w._cell_paths(record):
             require(f.startswith(prefix) and f in s.files, "Missing source " + f)
         m["cells"].append(record)

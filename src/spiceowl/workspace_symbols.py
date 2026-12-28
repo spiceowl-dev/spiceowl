@@ -7,6 +7,7 @@ from .local_library_templates import digest, require
 from .onboarding.oa_symbols import master
 from .onboarding.virtuoso_rnl import _build_symbol_definition, _rnl_quote
 from .rnl_design import scan
+from .rnl_headers import SPECTRE_HEADER
 
 _MARK = "// spiceowl-oa-begin "
 _END = "// spiceowl-oa-end\n"
@@ -41,13 +42,16 @@ def definition(sym, row, var, modern):
 
     def pin(m):
         index = int(m[2])
-        x, y = pins[index]
-        side = min(((abs(x-left), "left"), (abs(right-x), "right"),
-                    (abs(y-bottom), "down"), (abs(top-y), "up")), key=lambda pair: pair[0])[1]
+        body = m[1]
+        if "direction=" not in body:
+            x, y = pins[index]
+            side = min(((abs(x-left), "left"), (abs(right-x), "right"),
+                        (abs(y-bottom), "down"), (abs(top-y), "up")), key=lambda pair: pair[0])[1]
+            body = f'{body[:-1]}, direction="{side}")'
         prefix = f"{var}_p{index} = " if modern else ""
-        return f'    {prefix}{m[1]}, direction="{side}")'
+        return f"    {prefix}{body}"
 
-    return re.sub(r"(?m)^    (\([^\n]+? @PIN\(terminal=(\d+))\)", pin, text)
+    return re.sub(r"(?m)^    (?:%[\w.-]+\s*=\s*)?(\([^\n]+? @PIN\(terminal=(\d+)[^\n]*\))", pin, text)
 
 
 def annotate(text, unit, bindings, fetch):
@@ -116,7 +120,7 @@ def annotate(text, unit, bindings, fetch):
     require(not re.search(r"@VERSION\b", raw) or re.search(r'@VERSION\s*\(\s*"0\.[34]"', raw),
             "Expected RNL 0.3 or 0.4")
     if "@VERSION" not in raw:
-        raw = '// Spectre\n// @RNL(type="header") { @VERSION("0.4") }\n' + raw
+        raw = f"// Spectre\n{SPECTRE_HEADER}\n" + raw
     end = re.search(r"(?im)^[ \t]*\.?ends\b", raw) if unit.name else re.search(r"(?im)^[ \t]*\.end\b", raw)
     at = end.start() if end else len(raw)
     before = raw[:at]

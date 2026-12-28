@@ -256,7 +256,7 @@ class SimulationToolDispatcher:
             params = arguments.get('arguments') or {}
             if not isinstance(params, dict):
                 return 'deny'
-            if (op in ('apply_changes', 'restore_checkpoint', 'run_tb_ci')
+            if (op in ('apply_changes', 'restore_checkpoint', 'run_tb_ci', 'sync_pdk_symbols')
                     or (op == 'restore_design' and params.get('apply') is True)
                     or (op == 'review' and params.get('action') == 'create')):
                 return 'approval'

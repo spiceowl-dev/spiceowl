@@ -971,6 +971,16 @@ class TestRemoteSpiceOwlServer(unittest.TestCase):
                 ips = server_cli.detect_lan_ipv4()
                 self.assertIsInstance(ips, list)
 
+            # Top-level flags placed before a subcommand must not be clobbered by subparser defaults.
+            parsed = server_cli.build_parser().parse_args(
+                ["--local-only", "--data-dir", "/tmp/custom-spw", "--port", "19999", "--jump-host", "10.0.0.1", "start"]
+            )
+            self.assertEqual(parsed.action, "start")
+            self.assertTrue(parsed.local_only)
+            self.assertEqual(parsed.data_dir, "/tmp/custom-spw")
+            self.assertEqual(parsed.port, 19999)
+            self.assertEqual(parsed.jump_host, "10.0.0.1")
+
 
 if __name__ == "__main__":
     unittest.main()

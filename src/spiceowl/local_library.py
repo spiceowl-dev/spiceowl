@@ -397,7 +397,7 @@ class LocalLibraryWorkflow:
         require(isinstance(description, str) and len(description) <= 2000 and "\0" not in description and not PRIVATE_RE.search(name + "\n" + description), "Invalid library description")
         catalog, _ = self._json_blob(head, "lib/catalog.json")
         require(catalog.get("schema") == CATALOG_SCHEMA and isinstance(catalog.get("libraries"), list), "Invalid workspace catalog")
-        require(not any(isinstance(item, dict) and item.get("id") == lid for item in catalog["libraries"]), "Library already exists", "conflict", 409)
+        require(not any(isinstance(item, dict) and str(item.get("id", "")).casefold() == lid.casefold() for item in catalog["libraries"]), "Library already exists", "conflict", 409)
         manifest_path = f"lib/{lid}/library.json"
         require(self._file(manifest_path) is None, "Library manifest already exists", "conflict", 409)
 
@@ -424,7 +424,7 @@ class LocalLibraryWorkflow:
         require(any(isinstance(item, dict) and item.get("id") == lid and item.get("manifest") == manifest_path for item in catalog.get("libraries", [])), "Library is not registered", "not_found", 404)
         manifest, _ = self._json_blob(head, manifest_path)
         require(manifest.get("schema") == LIBRARY_SCHEMA and manifest.get("id") == lid and isinstance(manifest.get("cells"), list), "Invalid library manifest")
-        require(not any(isinstance(c, dict) and c.get("id") == cid for c in manifest["cells"]), "Cell already exists in library", "conflict", 409)
+        require(not any(isinstance(c, dict) and str(c.get("id", "")).casefold() == cid.casefold() for c in manifest["cells"]), "Cell already exists in library", "conflict", 409)
 
         directory = f"lib/{lid}/{cid}"
         scs_path, readme_path = f"{directory}/schematic/{cid}.scs", f"{directory}/README.md"
@@ -440,6 +440,7 @@ class LocalLibraryWorkflow:
         testbench = None
         primary_embedded = embedded.get(cid.casefold())
         if primary_embedded:
+            cid = identifier(primary_embedded)
             existing_ids = {c["id"].casefold() for c in manifest["cells"]}
             reserved_ids = set(embedded)
             tb_stem = cid[:88]
@@ -493,7 +494,8 @@ class LocalLibraryWorkflow:
                 schematic_view["level"] = definition.name
         new_cell = {
             "id": cid, "name": cell_name, "description": description.strip(), "directory": directory,
-            "kind": kind, "readme": readme_path, "project_id": None, "requires_external_models": req_ext,
+            "kind": "circuit" if testbench is not None and kind == "testbench" else kind,
+            "readme": readme_path, "project_id": None, "requires_external_models": req_ext,
             "views": [schematic_view, {"id": "docs", "label": "Documentation", "kind": "markdown", "entry": readme_path, "files": [readme_path]}],
         }
         added = [new_cell] + ([testbench] if testbench is not None else [])
@@ -526,7 +528,7 @@ class LocalLibraryWorkflow:
         manifest_path = f"lib/{dst_lid}/library.json"
         require(any(isinstance(item, dict) and item.get("id") == dst_lid and item.get("manifest") == manifest_path for item in catalog.get("libraries", [])), "Target library is not registered", "not_found", 404)
         manifest, _ = self._json_blob(head, manifest_path)
-        require(not any(isinstance(c, dict) and c.get("id") == dst_cid for c in manifest.get("cells", [])), "Target cell already exists", "conflict", 409)
+        require(not any(isinstance(c, dict) and str(c.get("id", "")).casefold() == dst_cid.casefold() for c in manifest.get("cells", [])), "Target cell already exists", "conflict", 409)
 
         src_dir, dst_dir = str(src_cell.get("directory") or f"lib/{src_lid}/{src_cid}"), f"lib/{dst_lid}/{dst_cid}"
         owned = sorted(p for p in self._cell_paths(src_cell) if p.startswith(src_dir + "/") and not p.endswith(("/docs/provenance.json", "/provenance.json")))

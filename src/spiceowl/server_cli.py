@@ -1028,21 +1028,21 @@ def build_parser() -> argparse.ArgumentParser:
         ("info", "Print the full saved connection summary (connection-info.txt)."),
     ):
         sp = sub.add_parser(name, help=help_text)
-        sp.add_argument("--data-dir", default=None, help="Override persistent state directory.")
+        sp.add_argument("--data-dir", default=argparse.SUPPRESS, help="Override persistent state directory.")
         if name in ("run", "start", "status", "code"):
-            sp.add_argument("--port", type=int, default=None, help="TCP port (default: auto per-user port).")
+            sp.add_argument("--port", type=int, default=argparse.SUPPRESS, help="TCP port (default: auto per-user port).")
         if name in ("run", "start", "code"):
-            sp.add_argument("--jump-host", default=None, help="Optional lab jump host baked into connect codes (or 'none' to clear).")
-            sp.add_argument("--bind", default=None, help="Bind address (default: 0.0.0.0).")
-            sp.add_argument("--local-only", action="store_true", help="Bind 127.0.0.1 only (SSH tunnel only).")
+            sp.add_argument("--jump-host", default=argparse.SUPPRESS, help="Optional lab jump host baked into connect codes (or 'none' to clear).")
+            sp.add_argument("--bind", default=argparse.SUPPRESS, help="Bind address (default: 0.0.0.0).")
+            sp.add_argument("--local-only", action="store_true", default=argparse.SUPPRESS, help="Bind 127.0.0.1 only (SSH tunnel only).")
         if name in ("run", "start"):
-            sp.add_argument("--reset-token", action="store_true", help="Rotate login token / short pairing code before starting.")
-            sp.add_argument("--set-password", action="store_true", help="Interactively set a custom login password before starting.")
-            sp.add_argument("--demo", action="store_true", help="Seed synthetic demo runs.")
+            sp.add_argument("--reset-token", action="store_true", default=argparse.SUPPRESS, help="Rotate login token / short pairing code before starting.")
+            sp.add_argument("--set-password", action="store_true", default=argparse.SUPPRESS, help="Interactively set a custom login password before starting.")
+            sp.add_argument("--demo", action="store_true", default=argparse.SUPPRESS, help="Seed synthetic demo runs.")
         if name == "passwd":
             sp.add_argument("--password-stdin", action="store_true", help="Read custom password from stdin (1 line; safe for automation).")
             sp.add_argument("--clear", action="store_true", help="Clear custom password and switch back to an 8-char short pairing code.")
-            sp.add_argument("--reset-token", action="store_true", help="Also rotate the persistent API token (invalidates existing sessions).")
+            sp.add_argument("--reset-token", action="store_true", default=argparse.SUPPRESS, help="Also rotate the persistent API token (invalidates existing sessions).")
         if name == "logs":
             sp.add_argument("--lines", type=int, default=40, help="Number of trailing lines to show.")
         if name == "token":

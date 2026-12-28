@@ -122,7 +122,7 @@ def proof(state, host, models, lut=None):
         if not (
             row.get("verified") is True
             and re.fullmatch(r"[a-f0-9]{64}", row.get("fingerprint") or "")
-            and all(row.get(k) == v for k, v in decl.items() if v is not None)
+            and all(row.get(k) == v for k, v in decl.items() if v is not None and k != "symbol")
             and re.fullmatch(r"/[\w./+-]+", row.get("path", ""))
             and re.fullmatch(r"[\w.-]*", row.get("section") or "")
         ):

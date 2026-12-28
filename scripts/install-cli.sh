@@ -114,7 +114,7 @@ check_python() {
   py="$1"
   [ -n "$py" ] || return 1
   if [ -x "$py" ] || command -v "$py" >/dev/null 2>&1; then
-    "$py" -X utf8 -c "import ssl, sqlite3, sys, venv; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" >/dev/null 2>&1
+    "$py" -X utf8 -c "import ensurepip, ssl, sqlite3, sys, venv; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" >/dev/null 2>&1
     return $?
   fi
   return 1
@@ -168,10 +168,11 @@ else
   echo "[1/3] Using Python runtime: $PY_BIN"
   echo "[2/3] Creating isolated CLI virtualenv at $VENV_DIR..."
   mkdir -p "$(dirname "$VENV_DIR")"
-  if ! "$VENV_DIR/bin/python" -X utf8 -c "import ssl, sqlite3, sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" >/dev/null 2>&1; then
+  if ! "$VENV_DIR/bin/python" -X utf8 -c "import pip, ssl, sqlite3, sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" >/dev/null 2>&1; then
     "$PY_BIN" -m venv --clear "$VENV_DIR"
   fi
 fi
+VENV_DIR="$(cd "$VENV_DIR" && pwd)"
 
 INSTALL_SPEC="$SOURCE"
 if [ "$FROM_PYPI" -eq 1 ]; then

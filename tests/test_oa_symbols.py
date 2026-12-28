@@ -63,6 +63,7 @@ class Symbols(unittest.TestCase):
         self.assertFalse(errors)
         self.assertIn("(4, 0) @PIN(terminal=1, direction=\"right\")", text)
         self.assertNotIn("_p1 =", text)
+        self.assertNotIn("%_pin_", text)
         with self.assertRaises(LocalLibraryError):
             run(raw + '// #"I0" @PLACE(0,0)\n', explicit)
         with self.assertRaises(LocalLibraryError):
@@ -113,6 +114,7 @@ class Symbols(unittest.TestCase):
             text = (root / parent).read_text()
             self.assertEqual(text.count("@DEFINE-SYMBOL"), 1)
             self.assertEqual(text.count("@SET-SYMBOL"), 2)
+            self.assertIn('@USE-PACKAGE(name="rnl-std-all", version="0.4")', text)
             self.assertIn("_p2 = (4, 0) @PIN(terminal=2, direction=\"right\")", text)
             self.assertEqual(sync("again")["status"], "unchanged")
             self.assertEqual(sync("child-sync", "C")["files"], [child])
@@ -120,3 +122,17 @@ class Symbols(unittest.TestCase):
             with self.assertRaises(LocalLibraryError):
                 sync("recursive", recursive=True)
             self.assertEqual(head, w._head())
+
+            # Adding visual OA "symbol" metadata to model_bindings must not break proof().
+            from spiceowl.workspace_sim import proof
+            receipt_dir = Path(tmp) / "state" / "model-bindings"
+            receipt_dir.mkdir(parents=True, exist_ok=True)
+            fp = "a" * 64
+            (receipt_dir / "eda.json").write_text(json.dumps({
+                "buf1": {
+                    "verified": True, "kind": "standard_cell", "library": "Logic",
+                    "port_count": 2, "fingerprint": fp, "path": "/pdk/logic.scs", "section": "",
+                },
+            }), encoding="utf-8")
+            verified = proof(Path(tmp) / "state", "eda", {"buf1": BIND})
+            self.assertEqual(verified["buf1"]["fingerprint"], fp)

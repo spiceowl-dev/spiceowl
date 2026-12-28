@@ -238,6 +238,66 @@ class LocalLibraryUnitTests(unittest.TestCase):
         self.assertEqual(len(top_tree["sources"]), 2)
         self.assertIn("lib/folded/embedded_cell/schematic/embedded_cell.scs", top_tree["sources"])
 
+        # Case-colliding cell/library ids must fail cleanly with 409 without wedging pending.json.
+        with self.assertRaises(LocalLibraryError) as dup_lib:
+            self.wf.execute("create_library", {"library_id": "FOLDED", "base_commit": head["base_commit"]}, "dup-lib-0001")
+        self.assertEqual(dup_lib.exception.status, 409)
+        with self.assertRaises(LocalLibraryError) as dup_cell:
+            self.wf.execute("create_cell", {"library_id": "folded", "cell_id": "FOLDED_CELL", "base_commit": head["base_commit"]}, "dup-cell-0001")
+        self.assertEqual(dup_cell.exception.status, 409)
+        self.assertFalse((self.wf.journal / "pending.json").exists())
+
+        # Mixed import with different cell_id casing + external support include must stay owned,
+        # classify the extracted cell as circuit (not testbench), and pass check_library.
+        bias_src = "simulator lang=spectre\nsubckt bias_gen (a b)\nR0 (a b) resistor r=10k\nends bias_gen\n"
+        amp_mixed = (
+            "simulator lang=spectre\n"
+            'include "bias_gen.scs"\n'
+            "subckt cascode_amp (inp out)\n"
+            "I0 (inp out) bias_gen\n"
+            "ends cascode_amp\n"
+            "XDUT (inp out) cascode_amp\n"
+            "V1 (inp 0) vsource dc=1\n"
+        )
+        res_case = self.wf.execute(
+            "create_cell",
+            {
+                "library_id": "folded", "cell_id": "Cascode_Amp", "kind": "testbench",
+                "base_commit": head["base_commit"], "content": amp_mixed,
+                "support_files": {"bias_gen.scs": bias_src},
+            },
+            "mix-case-support-0001",
+        )
+        self.assertEqual(res_case["cell_id"], "cascode_amp")
+        self.assertEqual(
+            self.wf.read("describe", {"library_id": "folded", "cell_id": "cascode_amp"})["cell"]["kind"],
+            "circuit",
+        )
+        amp_design = self.wf.read("read_design", {"library_id": "folded", "cell_id": "cascode_amp"})
+        self.assertIsNotNone(amp_design["owners"].get("lib/folded/cascode_amp/schematic/cascode_amp.scs"))
+        self.assertIn("lib/folded/bias_gen/schematic/bias_gen.scs", amp_design["sources"])
+        check = self.wf.read("check_library", {})
+        self.assertTrue(check["valid"], check["diagnostics"])
+        self.assertEqual(check["diagnostics"], [])
+
+        # agent_operation must forward direct_manager from LocalLibraryManager for run_tb_ci.
+        from unittest.mock import patch
+        from spiceowl.library_analysis import agent_operation
+        mgr = LocalLibraryManager(self.data_dir)
+        mgr.set_workspace(workspace_dir=str(self.repo_dir))
+        sentinel = object()
+        mgr.direct_manager = sentinel
+        with patch.object(LocalLibraryWorkflow, "execute", return_value={"status": "ok"}) as mocked_exec:
+            wf_resolved = mgr._resolve_workflow()
+            ws = wf_resolved.read("workspace_status", {})
+            agent_operation(mgr, "run_tb_ci", {
+                "workspace_id": ws["workspace_id"], "branch": ws["branch"],
+                "base_commit": ws["base_commit"], "workspace_revision": ws["workspace_revision"],
+                "library_id": "folded", "cell_id": "cascode_amp_tb", "submit_sim": True, "host_id": "eda",
+            })
+            self.assertIs(wf_resolved.direct_manager, sentinel)
+            mocked_exec.assert_called_once()
+
     def test_manager_auto_initializes_managed_workspace_and_binds_explicit_repo(self):
         mgr = LocalLibraryManager(self.data_dir)
         info = mgr.get_workspace_info()

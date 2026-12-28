@@ -155,6 +155,8 @@ def agent_operation(library, op, params, bound=None, *, local=True):
     w = library._resolve_workflow() if hasattr(library, "_resolve_workflow") else library
     if hasattr(library, "pdk_lut_path"):
         w.pdk_lut_path = library.pdk_lut_path
+    if hasattr(library, "direct_manager"):
+        w.direct_manager = library.direct_manager
     args = dict(params)
     page = args.pop("page", None)
     key = args.pop("idempotency_key", uuid4().hex)

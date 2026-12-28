@@ -568,8 +568,8 @@ def _rnl_label_text_options(justify: str, orient: str) -> tuple[str, str, int]:
         rotate = 90
         if ax[1] < 0:
             halign = _flip_halign(halign)
-        if valign != "middle" and valign != "baseline" and ay[0] != 0:
-            valign = "top" if ay[0] < 0 else "bottom"
+        if ay[0] > 0:
+            valign = _flip_valign(valign)
     return halign, valign, rotate
 
 
@@ -646,7 +646,11 @@ def _parse_spectre_scopes(netlist_text: str) -> dict[str, dict[str, Any]]:
         ms = _SUBCKT_RE.match(line)
         if ms:
             sname = ms.group(1).strip()
-            ports = [p for p in (ms.group(2) or "").split() if p and "=" not in p]
+            ports: list[str] = []
+            for tok in (ms.group(2) or "").strip().strip("()").split():
+                if "=" in tok or tok.lower() in ("parameters", "params:"):
+                    break
+                ports.append(tok)
             scopes[sname] = {
                 "name": sname,
                 "ports": ports,

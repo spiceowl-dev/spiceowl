@@ -351,8 +351,16 @@ def plan_import(workflow, head, manifest, root_id, entry, text, support):
         require(workflow._file(dest) is None,
                 f"Import would overwrite {dest}", "conflict", 409)
     try:
+        relocated_all = dict(relocated)
         result = Design(relocated.pop(entry), relocated, entry=entry,external=manifest.get("model_bindings",{}))
         require(len(result.units) == len(destinations), "Imported design has disconnected files")
+        for child in children:
+            child_view = child["views"][0]
+            if child_view["kind"] != "rnl":
+                continue
+            child_entry = child_view["entry"]
+            child_support = {k: v for k, v in relocated_all.items() if k != child_entry}
+            Design(relocated_all[child_entry], child_support, entry=child_entry, external=manifest.get("model_bindings", {}))
     except DomainError as exc:
         raise LocalLibraryError("invalid_design", str(exc), 409) from exc
     return text, children, writes, attachments

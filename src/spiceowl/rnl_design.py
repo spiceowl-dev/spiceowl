@@ -437,10 +437,43 @@ def split_export(text, support):
         return text, support
     top = ''.join(lines)
     result = dict(support)
+    external_defs = {}
+    for sup_path, sup_text in support.items():
+        if not isinstance(sup_text, str):
+            continue
+        if not sup_path.lower().endswith(('.scs', '.sp', '.spi', '.cir', '.spice', '.va', '.vams', '.v', '.sv')):
+            continue
+        try:
+            sup_unit = scan(sup_path, sup_text)
+        except DomainError:
+            continue
+        if sup_unit.name and sup_unit.name not in blocks:
+            external_defs.setdefault(sup_unit.name.casefold(), checked_path(sup_path))
+
     def add_edges(body, prefix):
         unit = scan('export.scs', body)
-        names = dict.fromkeys(i["model"] for i in unit.instances if i["model"] in blocks)
-        return ''.join(f'include "{prefix}{n}.scs"\n' for n in names)
+        base_dir = '' if prefix else 'cells'
+        seen_inc = {
+            posixpath.normpath(posixpath.join(base_dir, r['target']))
+            for r in unit.references if r.get('target')
+        }
+        edges = []
+        added_names = set()
+        for inst in unit.instances:
+            model = inst["model"]
+            if model in blocks:
+                if model in added_names:
+                    continue
+                added_names.add(model)
+                edges.append(f'include "{prefix}{model}.scs"\n')
+            else:
+                ext_path = external_defs.get(model.casefold())
+                if ext_path and ext_path not in seen_inc:
+                    seen_inc.add(ext_path)
+                    rel = posixpath.relpath(ext_path, base_dir) if base_dir else ext_path
+                    directive = 'ahdl_include' if ext_path.lower().endswith(('.va', '.vams', '.v', '.sv')) else 'include'
+                    edges.append(f'{directive} "{rel}"\n')
+        return ''.join(edges)
     if not scan("export.scs", top).instances:
         children = {i["model"] for body in blocks.values() for i in scan("export.scs", body).instances}
         roots = set(blocks) - children

@@ -156,6 +156,24 @@ I0 (in out vdd 0) Stage
         self.assertEqual(_rnl_label_text_options("centerLeft", "R180"), ("end", "middle", 0))
         self.assertEqual(_rnl_label_text_options("centerRight", "MY"), ("start", "middle", 0))
         self.assertEqual(_rnl_label_text_options("upperLeft", "MX"), ("start", "bottom", 0))
+        # Vertical rotations must preserve vs flip upper/lower valign relative to RNL rotate=90 (ay=(-1, 0)).
+        self.assertEqual(_rnl_label_text_options("upperLeft", "R90"), ("start", "top", 90))
+        self.assertEqual(_rnl_label_text_options("lowerLeft", "R90"), ("start", "bottom", 90))
+        self.assertEqual(_rnl_label_text_options("upperLeft", "R270"), ("end", "bottom", 90))
+        self.assertEqual(_rnl_label_text_options("lowerLeft", "R270"), ("end", "top", 90))
+        self.assertEqual(_rnl_label_text_options("upperLeft", "MXR90"), ("start", "bottom", 90))
+        self.assertEqual(_rnl_label_text_options("lowerLeft", "MXR90"), ("start", "top", 90))
+        self.assertEqual(_rnl_label_text_options("upperLeft", "MYR90"), ("end", "top", 90))
+        self.assertEqual(_rnl_label_text_options("lowerLeft", "MYR90"), ("end", "bottom", 90))
+
+        # Parenthesized subckt port lists and inline `parameters` must parse clean port names.
+        from spiceowl.onboarding.virtuoso_rnl import _parse_spectre_scopes
+        scopes = _parse_spectre_scopes(
+            "subckt Foo (IN OUT VDD VSS)\nR0 (IN OUT) resistor r=1k\nends Foo\n"
+            "subckt Bar A B parameters rval=1k\nR1 (A B) resistor r=rval\nends Bar\n"
+        )
+        self.assertEqual(scopes["Foo"]["ports"], ["IN", "OUT", "VDD", "VSS"])
+        self.assertEqual(scopes["Bar"]["ports"], ["A", "B"])
 
     def test_multi_level_subckt_bundle_junction_and_line2_header(self):
         from spiceowl.onboarding.virtuoso_rnl import inject_rnl_geometry

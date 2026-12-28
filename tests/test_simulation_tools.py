@@ -63,6 +63,9 @@ class SimulationToolsTests(unittest.TestCase):
         self.assertNotIn('spiceowl_status', {row['name'] for row in dispatcher.definitions()})
         self.assertEqual(dispatcher.policy('spiceowl_inspect_agent_source', {}), 'read')
         self.assertEqual(dispatcher.policy('arbitrary_command', {}), 'deny')
+        wb = SimulationToolDispatcher(mode='standalone', owner_handlers={'chipdock_workbench': Mock(return_value={})})
+        self.assertEqual(wb.policy('chipdock_workbench', {'operation': 'sync_pdk_symbols', 'arguments': {}}), 'approval')
+        self.assertEqual(wb.policy('chipdock_workbench', {'operation': 'read_design', 'arguments': {}}), 'read')
 
     def test_unconfigured_remote_calls_are_unavailable_and_bound_calls_keep_context(self):
         handler = Mock(return_value={'execution': 'unknown'})
